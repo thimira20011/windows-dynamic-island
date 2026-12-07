@@ -105,8 +105,8 @@ mod win32 {
     use tokio_util::sync::CancellationToken;
     use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
     use windows::Win32::Graphics::Dwm::{
-        DWMNCRP_DISABLED, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_NCRENDERING_POLICY,
-        DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DwmSetWindowAttribute,
+        DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
+        DwmSetWindowAttribute,
     };
     use windows::Win32::Graphics::Gdi::{
         EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTOPRIMARY, MONITORINFO,
@@ -394,19 +394,15 @@ mod win32 {
         }
     }
 
+    /// Suppresses Windows 11 DWM 1px structural border and rounded-corner frame clipping while
+    /// keeping DWM composition active (avoiding `DWMNCRP_DISABLED`, which causes Windows to paint
+    /// a legacy GDI classic titlebar strip behind the window on activation).
     fn disable_dwm_decorations(hwnd: HWND) {
-        let nc_policy = DWMNCRP_DISABLED;
         let corner_pref = DWMWCP_DONOTROUND;
         let border_color: u32 = DWMWA_COLOR_NONE;
 
         // SAFETY: Each attribute value is stack-allocated with matching exact byte size for `hwnd`.
         unsafe {
-            let _ = DwmSetWindowAttribute(
-                hwnd,
-                DWMWA_NCRENDERING_POLICY,
-                (&raw const nc_policy).cast::<c_void>(),
-                size_of_val(&nc_policy) as u32,
-            );
             let _ = DwmSetWindowAttribute(
                 hwnd,
                 DWMWA_WINDOW_CORNER_PREFERENCE,
@@ -446,6 +442,8 @@ mod win32 {
 
             if desired != current {
                 SetWindowLongPtrW(hwnd, GWL_EXSTYLE, desired);
+                // Intentionally omit `SWP_FRAMECHANGED` on ex-style hit-test/activation toggles so
+                // Windows never triggers non-client frame repaint (`WM_NCPAINT` / `WM_NCCALCSIZE`).
                 let _ = SetWindowPos(
                     hwnd,
                     Some(HWND_TOPMOST),
@@ -453,7 +451,7 @@ mod win32 {
                     0,
                     0,
                     0,
-                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
                 );
             }
         }
