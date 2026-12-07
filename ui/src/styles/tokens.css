@@ -8,7 +8,9 @@
 /* 1. True OLED Pixel-Off Black (0% background subpixel wear) */
 :root,
 :root[data-surface="oledBlack"] {
+  --island-glass-opacity: 0.74;
   --island-shell: #000000;
+  --island-popover: #0b0d12;
   --island-shell-rim: rgba(255, 255, 255, 0.08);
   --island-shell-specular: rgba(255, 255, 255, 0.03);
   --island-surface: #0e1015;
@@ -27,11 +29,12 @@
   --island-backdrop: none;
 }
 
-/* 2. Liquid Glass Dark (Smoked translucent obsidian glass with specular rim) */
+/* 2. Liquid Glass Dark (Smoked translucent obsidian glass with user-adjustable opacity) */
 :root[data-surface="liquidGlassDark"] {
-  --island-shell: rgba(10, 12, 18, 0.74);
-  --island-shell-rim: rgba(255, 255, 255, 0.22);
-  --island-shell-specular: rgba(255, 255, 255, 0.12);
+  --island-shell: rgba(10, 12, 18, var(--island-glass-opacity, 0.74));
+  --island-popover: rgba(13, 16, 24, 0.94);
+  --island-shell-rim: rgba(255, 255, 255, calc(0.14 + var(--island-glass-opacity, 0.74) * 0.14));
+  --island-shell-specular: rgba(255, 255, 255, calc(0.08 + (1 - var(--island-glass-opacity, 0.74)) * 0.14));
   --island-surface: rgba(255, 255, 255, 0.075);
   --island-surface-hover: rgba(255, 255, 255, 0.13);
   --island-surface-active: rgba(255, 255, 255, 0.19);
@@ -50,9 +53,10 @@
 
 /* 3. Frosted Daylight Liquid Glass */
 :root[data-surface="frostedLight"] {
-  --island-shell: rgba(246, 248, 252, 0.84);
-  --island-shell-rim: rgba(255, 255, 255, 0.85);
-  --island-shell-specular: rgba(255, 255, 255, 0.65);
+  --island-shell: rgba(246, 248, 252, var(--island-glass-opacity, 0.84));
+  --island-popover: rgba(246, 248, 252, 0.96);
+  --island-shell-rim: rgba(255, 255, 255, calc(0.55 + var(--island-glass-opacity, 0.84) * 0.35));
+  --island-shell-specular: rgba(255, 255, 255, calc(0.38 + (1 - var(--island-glass-opacity, 0.84)) * 0.35));
   --island-surface: rgba(15, 23, 42, 0.055);
   --island-surface-hover: rgba(15, 23, 42, 0.095);
   --island-surface-active: rgba(15, 23, 42, 0.14);

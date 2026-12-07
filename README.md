@@ -13,12 +13,12 @@ A lightweight, local-first, hardware-friendly **Dynamic Island desktop hub** for
 ## Features
 
 ### Liquid Shell & OLED Burn-In Care
-- **Flush Top-Center Concave Notch (`y = 0`):** Seamless concave shoulder fillets anchored to the top display bezel with Windows 11 DWM border and corner-clip suppression (`WS_POPUP` + `DWMWA_BORDER_COLOR = DWMWA_COLOR_NONE`).
+- **Flush Top-Center Concave Notch (`y = 0`):** Seamless concave shoulder fillets anchored to the top display bezel using DirectComposition (`WS_EX_NOREDIRECTIONBITMAP`) + `WS_POPUP` + `DWMNCRP_DISABLED` for zero titlebar or 1px border artifacts.
 - **60–240 Hz Zero-Rerender Spring Physics:** Sub-stepped damped harmonic oscillator drives SVG notch geometry directly via DOM refs during transitions and halts completely (0% CPU) at rest.
-- **3 Surface Materials:**
+- **3 Surface Materials + Manual Glass Opacity (`25%–96%`):**
   - **OLED Black (`#000000`):** True pixel-off background with collapsed hairline hidden for zero subpixel wear.
-  - **Liquid Glass:** Smoked translucent obsidian surface with specular refraction rim.
-  - **Frosted Daylight:** Translucent light glass for bright workspaces.
+  - **Liquid Glass:** Smoked translucent obsidian surface with adjustable transparency slider and specular refraction rim.
+  - **Frosted Daylight:** Translucent light glass with adjustable transparency for bright workspaces.
 - **Built-In OLED Care Mode:** `±2px` micro pixel shift orbiting compact pill contents every 60 seconds, configurable **Idle Dim** or **Stealth Whisper Collapse** (`15s / 30s / 60s`), and automatic **Fullscreen Auto-Hide** (`SHQueryUserNotificationState`).
 - **Animated Companion:** Optional procedural blinking SVG cat mascot inside the compact pill, plus live audio-reactive bottom wave tinted from active album art.
 
@@ -40,7 +40,7 @@ A lightweight, local-first, hardware-friendly **Dynamic Island desktop hub** for
 ## Installation
 
 ### Download Standalone Executable (Recommended)
-1. Grab **`windows-dynamic-island-v0.3.0-windows-x64.exe`** from the [Releases page](https://github.com/thimira20011/windows-dynamic-island/releases).
+1. Grab **`windows-dynamic-island-v0.3.1-windows-x64.exe`** from the [Releases page](https://github.com/thimira20011/windows-dynamic-island/releases).
 2. Double-click to run — Windows 10/11 includes WebView2 out of the box.
 3. Hover over the top-center pill to expand, click the pill to pin/unpin, or right-click the Windows system tray icon for quick actions.
 

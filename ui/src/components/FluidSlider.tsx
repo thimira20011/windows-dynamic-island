@@ -87,16 +87,21 @@ export function FluidSlider({
         />
       </div>
 
-      {/* Tactile thumb pill */}
+      {/* Tactile thumb pill — uses inline transform ONLY (no Tailwind translate-* utilities,
+          because Tailwind v4 emits the separate CSS `translate` property which stacks with `transform`). */}
       <span
-        className="pointer-events-none absolute top-1/2 h-3 w-3 -translate-x-1/2 -translate-y-1/2 rounded-full shadow-md transition-transform duration-150"
+        className="pointer-events-none absolute top-1/2 h-3 w-3 rounded-full"
         style={{
           left: `${ratio * 100}%`,
           backgroundColor: "#ffffff",
-          boxShadow: "0 1px 4px rgba(0,0,0,0.45)",
+          border: "1px solid rgba(0, 0, 0, 0.22)",
+          boxShadow: "0 1px 4px rgba(0, 0, 0, 0.45)",
           transform: dragging
-            ? "translate(-50%, -50%) scale(1.22)"
-            : "translate(-50%, -50%) scale(0.95)",
+            ? "translate(-50%, -50%) scale(1.18)"
+            : "translate(-50%, -50%) scale(0.96)",
+          transition: dragging
+            ? "transform 120ms ease-out"
+            : "left 90ms ease-out, transform 150ms ease-out",
         }}
       />
     </div>

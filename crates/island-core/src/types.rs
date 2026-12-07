@@ -121,6 +121,9 @@ pub struct IslandSettings {
     pub theme: ThemeMode,
     #[serde(default)]
     pub surface: SurfaceMaterial,
+    /// User-configurable shell opacity for translucent glass surfaces (`0.25..=0.96`).
+    #[serde(default = "default_glass_opacity")]
+    pub glass_opacity: f32,
     #[serde(default)]
     pub oled_care: OledCareSettings,
     #[serde(default = "default_scale")]
@@ -143,6 +146,10 @@ const fn default_scale() -> f32 {
     1.0
 }
 
+const fn default_glass_opacity() -> f32 {
+    0.74
+}
+
 const fn default_true() -> bool {
     true
 }
@@ -156,6 +163,7 @@ impl Default for IslandSettings {
         Self {
             theme: ThemeMode::Dark,
             surface: SurfaceMaterial::OledBlack,
+            glass_opacity: default_glass_opacity(),
             oled_care: OledCareSettings::default(),
             scale: default_scale(),
             auto_hide_fullscreen: true,
@@ -171,6 +179,8 @@ impl Default for IslandSettings {
 impl IslandSettings {
     pub const MIN_SCALE: f32 = 0.85;
     pub const MAX_SCALE: f32 = 1.15;
+    pub const MIN_GLASS_OPACITY: f32 = 0.25;
+    pub const MAX_GLASS_OPACITY: f32 = 0.96;
 
     /// Returns a copy with all numeric bounds safely clamped and theme aligned with surface.
     #[must_use]
@@ -179,6 +189,13 @@ impl IslandSettings {
             self.scale = default_scale();
         } else {
             self.scale = self.scale.clamp(Self::MIN_SCALE, Self::MAX_SCALE);
+        }
+        if !self.glass_opacity.is_finite() {
+            self.glass_opacity = default_glass_opacity();
+        } else {
+            self.glass_opacity = self
+                .glass_opacity
+                .clamp(Self::MIN_GLASS_OPACITY, Self::MAX_GLASS_OPACITY);
         }
         self.oled_care.idle_timeout_secs = self.oled_care.idle_timeout_secs.clamp(10, 300);
         self.theme = match self.surface {
@@ -359,6 +376,7 @@ mod tests {
     fn settings_sanitize_clamps_scale_and_timeout_and_syncs_theme() {
         let s = IslandSettings {
             scale: 4.0,
+            glass_opacity: 0.05,
             surface: SurfaceMaterial::FrostedLight,
             oled_care: OledCareSettings {
                 idle_timeout_secs: 2,
@@ -369,6 +387,7 @@ mod tests {
         .sanitized();
 
         assert!((s.scale - IslandSettings::MAX_SCALE).abs() < f32::EPSILON);
+        assert!((s.glass_opacity - IslandSettings::MIN_GLASS_OPACITY).abs() < f32::EPSILON);
         assert_eq!(s.oled_care.idle_timeout_secs, 10);
         assert_eq!(s.theme, ThemeMode::Light);
     }
@@ -378,6 +397,7 @@ mod tests {
         let legacy = r#"{"theme":"dark","scale":1.0,"autoHideFullscreen":true,"character":"cat","preferredMonitor":null,"launchAtLogin":false,"liquidWaveEnabled":true}"#;
         let parsed: IslandSettings = serde_json::from_str(legacy)?;
         assert_eq!(parsed.surface, SurfaceMaterial::OledBlack);
+        assert!((parsed.glass_opacity - 0.74).abs() < f32::EPSILON);
         assert!(parsed.oled_care.enabled);
         assert!(parsed.oled_care.pixel_shift);
         assert_eq!(parsed.character, CharacterStyle::Cat);

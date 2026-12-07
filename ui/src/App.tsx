@@ -203,7 +203,11 @@ export function App() {
     document.documentElement.setAttribute("data-theme", settings.theme);
     document.documentElement.setAttribute("data-surface", settings.surface);
     document.documentElement.style.setProperty("--island-accent-dynamic", accentHex);
-  }, [settings.theme, settings.surface, accentHex]);
+    document.documentElement.style.setProperty(
+      "--island-glass-opacity",
+      String(Math.max(0.25, Math.min(0.96, settings.glassOpacity ?? 0.74)))
+    );
+  }, [settings.theme, settings.surface, settings.glassOpacity, accentHex]);
 
   // Bootstrap initial state & subscribe to Rust push events.
   useEffect(() => {

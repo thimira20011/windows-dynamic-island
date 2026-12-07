@@ -306,7 +306,7 @@ export function HomeTab({
                 <div
                   className="tab-enter absolute right-0 bottom-8 z-30 min-w-[195px] overflow-hidden rounded-[13px] p-1 shadow-2xl"
                   style={{
-                    backgroundColor: "var(--island-shell)",
+                    backgroundColor: "var(--island-popover)",
                     border: "1px solid var(--island-hairline)",
                   }}
                 >

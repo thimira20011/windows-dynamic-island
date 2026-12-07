@@ -79,6 +79,9 @@ pub fn init_overlay(
         match window.hwnd() {
             Ok(raw_hwnd) => {
                 let hwnd_raw = raw_hwnd.0 as isize;
+                // Harden borderless Win32/DWM attributes synchronously on the UI thread before
+                // the worker loop starts so `WS_CAPTION` / frame edges never linger on screen.
+                win32::harden_window_initial(hwnd_raw, &shared);
                 win32::spawn_overlay_worker(app, hwnd_raw, shared, last_external_hwnd, cancel);
             }
             Err(err) => {
@@ -105,8 +108,8 @@ mod win32 {
     use tokio_util::sync::CancellationToken;
     use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
     use windows::Win32::Graphics::Dwm::{
-        DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
-        DwmSetWindowAttribute,
+        DWMNCRP_DISABLED, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_NCRENDERING_POLICY,
+        DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DwmSetWindowAttribute,
     };
     use windows::Win32::Graphics::Gdi::{
         EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTOPRIMARY, MONITORINFO,
@@ -122,8 +125,9 @@ mod win32 {
         GetWindowRect, HWND_TOPMOST, IsWindow, SW_HIDE, SW_SHOWNOACTIVATE, SWP_FRAMECHANGED,
         SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetForegroundWindow, SetWindowLongPtrW,
         SetWindowPos, ShowWindow, WS_BORDER, WS_CAPTION, WS_DLGFRAME, WS_EX_APPWINDOW,
-        WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
-        WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
+        WS_EX_CLIENTEDGE, WS_EX_DLGMODALFRAME, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_STATICEDGE,
+        WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_EX_WINDOWEDGE, WS_MAXIMIZEBOX,
+        WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
     };
     use windows::core::BOOL;
 
@@ -210,6 +214,19 @@ mod win32 {
         BOOL(1)
     }
 
+    pub fn harden_window_initial(hwnd_raw: isize, shared: &SharedOverlayState) {
+        let hwnd = HWND(hwnd_raw as *mut c_void);
+        let preferred_monitor = shared
+            .lock()
+            .ok()
+            .and_then(|guard| guard.preferred_monitor.clone());
+
+        strip_frame_styles(hwnd);
+        disable_dwm_decorations(hwnd);
+        apply_focus_mode(hwnd, FocusMode::Passthrough);
+        position_top_center(hwnd, preferred_monitor.as_deref());
+    }
+
     pub fn spawn_overlay_worker(
         app: AppHandle,
         hwnd_raw: isize,
@@ -242,12 +259,6 @@ mod win32 {
         let mut last_external_hwnd: Option<HWND> = None;
         let mut last_fullscreen_check = Instant::now();
         let mut last_style_check = Instant::now();
-
-        // Initial borderless + DWM hardening and flush y=0 placement.
-        strip_frame_styles(hwnd);
-        disable_dwm_decorations(hwnd);
-        apply_focus_mode(hwnd, focus_mode);
-        position_top_center(hwnd, None);
 
         while !cancel.is_cancelled() {
             // 1. Read shared overlay configuration quickly without holding the lock across Win32 waits.
@@ -367,7 +378,7 @@ mod win32 {
     fn strip_frame_styles(hwnd: HWND) -> bool {
         // SAFETY: `hwnd` is the live island window handle; style manipulation is safe on a valid HWND.
         unsafe {
-            let current = GetWindowLongPtrW(hwnd, GWL_STYLE);
+            let current_style = GetWindowLongPtrW(hwnd, GWL_STYLE);
             let frame_bits = (WS_CAPTION.0
                 | WS_THICKFRAME.0
                 | WS_BORDER.0
@@ -375,9 +386,26 @@ mod win32 {
                 | WS_SYSMENU.0
                 | WS_MINIMIZEBOX.0
                 | WS_MAXIMIZEBOX.0) as isize;
-            let desired = (current & !frame_bits) | (WS_POPUP.0 as isize);
-            if desired != current {
-                SetWindowLongPtrW(hwnd, GWL_STYLE, desired);
+            let desired_style = (current_style & !frame_bits) | (WS_POPUP.0 as isize);
+
+            let current_ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            let frame_ex_bits = (WS_EX_WINDOWEDGE.0
+                | WS_EX_DLGMODALFRAME.0
+                | WS_EX_CLIENTEDGE.0
+                | WS_EX_STATICEDGE.0
+                | WS_EX_APPWINDOW.0) as isize;
+            let desired_ex = current_ex & !frame_ex_bits;
+
+            let mut changed = false;
+            if desired_style != current_style {
+                SetWindowLongPtrW(hwnd, GWL_STYLE, desired_style);
+                changed = true;
+            }
+            if desired_ex != current_ex {
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, desired_ex);
+                changed = true;
+            }
+            if changed {
                 let _ = SetWindowPos(
                     hwnd,
                     Some(HWND_TOPMOST),
@@ -387,22 +415,27 @@ mod win32 {
                     0,
                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
                 );
-                true
-            } else {
-                false
             }
+            changed
         }
     }
 
-    /// Suppresses Windows 11 DWM 1px structural border and rounded-corner frame clipping while
-    /// keeping DWM composition active (avoiding `DWMNCRP_DISABLED`, which causes Windows to paint
-    /// a legacy GDI classic titlebar strip behind the window on activation).
+    /// Disables DWM non-client frame rendering, Windows 11 rounded-corner clipping, and the
+    /// 1px structural border. Paired with `WS_EX_NOREDIRECTIONBITMAP` (`noRedirectionBitmap: true`
+    /// in `tauri.conf.json`), neither DWM nor legacy GDI `DefWindowProc` can paint a top bar.
     fn disable_dwm_decorations(hwnd: HWND) {
+        let nc_policy = DWMNCRP_DISABLED;
         let corner_pref = DWMWCP_DONOTROUND;
         let border_color: u32 = DWMWA_COLOR_NONE;
 
         // SAFETY: Each attribute value is stack-allocated with matching exact byte size for `hwnd`.
         unsafe {
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_NCRENDERING_POLICY,
+                (&raw const nc_policy).cast::<c_void>(),
+                size_of_val(&nc_policy) as u32,
+            );
             let _ = DwmSetWindowAttribute(
                 hwnd,
                 DWMWA_WINDOW_CORNER_PREFERENCE,
@@ -425,7 +458,11 @@ mod win32 {
             let mut desired = current;
 
             desired |= (WS_EX_TOOLWINDOW.0 | WS_EX_TOPMOST.0 | WS_EX_LAYERED.0) as isize;
-            desired &= !(WS_EX_APPWINDOW.0 as isize);
+            desired &= !((WS_EX_APPWINDOW.0
+                | WS_EX_WINDOWEDGE.0
+                | WS_EX_DLGMODALFRAME.0
+                | WS_EX_CLIENTEDGE.0
+                | WS_EX_STATICEDGE.0) as isize);
 
             match mode {
                 FocusMode::Passthrough => {

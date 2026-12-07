@@ -118,6 +118,34 @@ export function SettingsTab({
           })}
         </div>
 
+        {/* Manual Liquid Glass Transparency Slider (auto-switches from OLED Black if dragged) */}
+        <div className="flex items-center gap-2.5">
+          <span className="shrink-0 text-[11.5px] font-medium text-[var(--island-text-primary)]">
+            Glass Opacity
+          </span>
+          <FluidSlider
+            value={settings.surface === "oledBlack" ? 1 : settings.glassOpacity}
+            min={0.25}
+            max={0.96}
+            step={0.01}
+            ariaLabel="Liquid Glass Opacity"
+            accentColor="var(--island-accent-dynamic)"
+            onChange={(nextOpacity) =>
+              patch({
+                glassOpacity: nextOpacity,
+                ...(settings.surface === "oledBlack"
+                  ? { surface: "liquidGlassDark", theme: "dark" }
+                  : {}),
+              })
+            }
+          />
+          <span className="font-mono-tabular w-11 text-right text-[10.5px] text-[var(--island-text-secondary)]">
+            {settings.surface === "oledBlack"
+              ? "OLED"
+              : `${Math.round(settings.glassOpacity * 100)}%`}
+          </span>
+        </div>
+
         <ToggleRow
           icon={<ShieldCheck className="h-3.5 w-3.5 text-emerald-400" strokeWidth={1.85} />}
           label="OLED Burn-In Care"
@@ -242,7 +270,7 @@ export function SettingsTab({
               }
               className="h-7 max-w-[175px] cursor-pointer rounded-[8px] px-2 text-[11.5px] outline-none"
               style={{
-                backgroundColor: "var(--island-shell)",
+                backgroundColor: "var(--island-popover)",
                 color: "var(--island-text-primary)",
                 border: "1px solid var(--island-hairline)",
               }}
