@@ -40,7 +40,7 @@ A lightweight, local-first, hardware-friendly **Dynamic Island desktop hub** for
 ## Installation
 
 ### Download Standalone Executable (Recommended)
-1. Grab **`windows-dynamic-island-v0.3.1-windows-x64.exe`** from the [Releases page](https://github.com/thimira20011/windows-dynamic-island/releases).
+1. Grab **`windows-dynamic-island-v0.3.2-windows-x64.exe`** from the [Releases page](https://github.com/thimira20011/windows-dynamic-island/releases).
 2. Double-click to run — Windows 10/11 includes WebView2 out of the box.
 3. Hover over the top-center pill to expand, click the pill to pin/unpin, or right-click the Windows system tray icon for quick actions.
 

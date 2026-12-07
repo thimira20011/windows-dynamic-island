@@ -133,7 +133,7 @@ export function ClipboardTab({
                     <Code2 className="h-3.5 w-3.5 shrink-0 text-violet-400" strokeWidth={1.85} />
                   )}
                   <div
-                    className={`line-clamp-2 text-[12px] leading-snug text-[var(--island-text-primary)] ${
+                    className={`line-clamp-2 min-w-0 break-words text-[12px] leading-snug text-[var(--island-text-primary)] ${
                       tag === "code" ? "font-mono-tabular text-[11.5px]" : ""
                     }`}
                   >

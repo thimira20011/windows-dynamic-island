@@ -102,19 +102,19 @@ export function HomeTab({
 
   return (
     <div className="tab-enter flex flex-col gap-2.5">
-      <div className="grid grid-cols-[1.3fr_1fr] gap-2.5">
+      <div className="grid min-w-0 grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)] gap-2.5">
         {/* Left column: Rich Media / Telemetry Card + Custom Hardware WASAPI Bar */}
-        <div className="flex flex-col gap-2.5">
+        <div className="flex min-w-0 flex-col gap-2.5">
           {hasSession ? (
             <div
-              className="relative flex flex-1 flex-col justify-between overflow-hidden rounded-[18px] p-3.5"
+              className="relative flex min-w-0 flex-1 flex-col justify-between overflow-hidden rounded-[18px] p-3.5"
               style={{
                 backgroundColor: "var(--island-surface)",
                 backgroundImage: `radial-gradient(circle at 16% 24%, ${accentHex}30, transparent 62%)`,
                 border: "1px solid var(--island-hairline)",
               }}
             >
-              <div className="flex items-center gap-3.5">
+              <div className="flex min-w-0 items-center gap-3.5">
                 {media.artworkDataUrl ? (
                   <img
                     src={media.artworkDataUrl}
@@ -260,7 +260,7 @@ export function HomeTab({
 
           {/* Custom Hardware WASAPI Volume Bar + Output Device Switcher */}
           <div
-            className="relative flex h-10 items-center gap-2.5 rounded-[13px] px-3"
+            className="relative flex h-10 min-w-0 items-center gap-2.5 rounded-[13px] px-3"
             style={{
               backgroundColor: "var(--island-surface)",
               border: "1px solid var(--island-hairline)",
@@ -351,7 +351,7 @@ export function HomeTab({
         </div>
 
         {/* Right column: Symmetrical 2x4 Tactile Quick Action Grid */}
-        <div className="grid grid-cols-2 gap-2">
+        <div className="grid min-w-0 grid-cols-2 gap-2">
           {QUICK_ACTIONS.map(({ id, label, Icon, phase, live }) => (
             <button
               key={id}
