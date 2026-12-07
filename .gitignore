@@ -5,3 +5,7 @@
 Thumbs.db
 .idea/
 *.swp
+/ui/node_modules
+/ui/dist
+/src-tauri/target
+/src-tauri/gen/schemas
