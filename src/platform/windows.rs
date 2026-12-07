@@ -11,14 +11,20 @@ use std::mem::size_of;
 
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows::Win32::Foundation::{HWND, POINT, RECT};
+use windows::Win32::Graphics::Dwm::{
+    DWMNCRP_DISABLED, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_NCRENDERING_POLICY,
+    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DwmSetWindowAttribute,
+};
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint,
 };
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
-    GWL_EXSTYLE, GetCursorPos, GetWindowLongPtrW, GetWindowRect, HWND_TOPMOST, SWP_FRAMECHANGED,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowLongPtrW, SetWindowPos, WS_EX_APPWINDOW,
-    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+    GWL_EXSTYLE, GWL_STYLE, GetCursorPos, GetWindowLongPtrW, GetWindowRect, HWND_TOPMOST,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowLongPtrW, SetWindowPos,
+    WS_BORDER, WS_CAPTION, WS_DLGFRAME, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP,
+    WS_SYSMENU, WS_THICKFRAME,
 };
 
 use crate::spring::{CANVAS_HEIGHT, CANVAS_WIDTH, TOP_MARGIN_PX};
@@ -26,6 +32,7 @@ use crate::spring::{CANVAS_HEIGHT, CANVAS_WIDTH, TOP_MARGIN_PX};
 pub struct WindowController {
     hwnd: Option<HWND>,
     passthrough: bool,
+    dwm_configured: bool,
 }
 
 impl WindowController {
@@ -44,23 +51,30 @@ impl WindowController {
             hwnd,
             // Start in click-through mode so transparent space outside the pill never intercepts clicks.
             passthrough: true,
+            dwm_configured: false,
         };
 
         controller.ensure_configured();
         controller
     }
 
-    /// Idempotently enforces `WS_EX_TOOLWINDOW`, `HWND_TOPMOST`, `WS_EX_NOACTIVATE`,
-    /// passthrough state, and primary-monitor top-center (`y = 8px`) placement.
+    /// Idempotently enforces pure `WS_POPUP` borderless styling, Windows 11 DWM border/shadow
+    /// suppression, `WS_EX_TOOLWINDOW`, `HWND_TOPMOST`, `WS_EX_NOACTIVATE`, passthrough state,
+    /// and primary-monitor top-center (`y = 8px`) placement.
     ///
-    /// Running a lightweight check each frame protects against `winit` resetting extended styles
-    /// or default window position when it first shows the window after `AppCreator` finishes.
+    /// Running a lightweight check each frame protects against `winit` resetting styles or
+    /// default window position when it first shows the window after `AppCreator` finishes.
     pub fn ensure_configured(&mut self) {
         let Some(hwnd) = self.hwnd else {
             return;
         };
 
+        let style_changed = self.sync_window_style(hwnd);
         self.sync_extended_styles(hwnd);
+        if !self.dwm_configured || style_changed {
+            self.disable_dwm_decorations(hwnd);
+            self.dwm_configured = true;
+        }
         self.sync_top_center_position(hwnd);
     }
 
@@ -102,20 +116,89 @@ impl WindowController {
         }
     }
 
+    /// Strips all standard Win32 non-client frame bits that `winit` leaves on undecorated
+    /// windows so Windows 11 DWM never strokes a resize border or non-client frame around the
+    /// transparent overlay canvas.
+    fn sync_window_style(&self, hwnd: HWND) -> bool {
+        // SAFETY: `hwnd` is a live Win32 window handle owned by this eframe viewport.
+        unsafe {
+            let current = GetWindowLongPtrW(hwnd, GWL_STYLE);
+            let frame_bits = (WS_CAPTION.0
+                | WS_THICKFRAME.0
+                | WS_BORDER.0
+                | WS_DLGFRAME.0
+                | WS_SYSMENU.0
+                | WS_MINIMIZEBOX.0
+                | WS_MAXIMIZEBOX.0) as isize;
+            let desired = (current & !frame_bits) | (WS_POPUP.0 as isize);
+
+            if desired != current {
+                SetWindowLongPtrW(hwnd, GWL_STYLE, desired);
+                let _ = SetWindowPos(
+                    hwnd,
+                    Some(HWND_TOPMOST),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                );
+                true
+            } else {
+                false
+            }
+        }
+    }
+
+    /// Suppresses Windows 11 DWM 1px structural border, rounded-corner clipping, and default
+    /// rectangular non-client drop shadow so only the custom-painted capsule is visible.
+    fn disable_dwm_decorations(&self, hwnd: HWND) {
+        let nc_policy = DWMNCRP_DISABLED;
+        let corner_pref = DWMWCP_DONOTROUND;
+        let border_color: u32 = DWMWA_COLOR_NONE;
+
+        // SAFETY: Each `DwmSetWindowAttribute` call passes a valid stack-allocated attribute value
+        // whose byte size matches the documented Win32 attribute type for `hwnd`.
+        unsafe {
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_NCRENDERING_POLICY,
+                (&raw const nc_policy).cast::<c_void>(),
+                size_of::<u32>() as u32,
+            );
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                (&raw const corner_pref).cast::<c_void>(),
+                size_of::<u32>() as u32,
+            );
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_BORDER_COLOR,
+                (&raw const border_color).cast::<c_void>(),
+                size_of::<u32>() as u32,
+            );
+        }
+    }
+
     fn sync_extended_styles(&self, hwnd: HWND) {
+        // SAFETY: `hwnd` is a live Win32 window handle owned by this eframe viewport.
         unsafe {
             let current = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
             let mut desired = current;
 
-            // Hide from taskbar & Alt+Tab, stay topmost, and avoid stealing keyboard focus.
-            desired |= (WS_EX_TOOLWINDOW.0 | WS_EX_TOPMOST.0 | WS_EX_NOACTIVATE.0) as isize;
+            // Hide from taskbar & Alt+Tab, stay topmost, avoid stealing focus, and keep
+            // WS_EX_LAYERED stable so toggling WS_EX_TRANSPARENT never triggers frame flashes.
+            desired |=
+                (WS_EX_TOOLWINDOW.0 | WS_EX_TOPMOST.0 | WS_EX_NOACTIVATE.0 | WS_EX_LAYERED.0)
+                    as isize;
             desired &= !(WS_EX_APPWINDOW.0 as isize);
 
-            let passthrough_bits = (WS_EX_TRANSPARENT.0 | WS_EX_LAYERED.0) as isize;
+            let transparent_bit = WS_EX_TRANSPARENT.0 as isize;
             if self.passthrough {
-                desired |= passthrough_bits;
+                desired |= transparent_bit;
             } else {
-                desired &= !passthrough_bits;
+                desired &= !transparent_bit;
             }
 
             if desired != current {
