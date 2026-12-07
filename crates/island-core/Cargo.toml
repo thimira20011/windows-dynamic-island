@@ -1,0 +1,18 @@
+[package]
+name = "island-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Zero-unsafe domain core, spring physics, activity queue, and local SQLite persistence for Windows Dynamic Island"
+
+[dependencies]
+chrono.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

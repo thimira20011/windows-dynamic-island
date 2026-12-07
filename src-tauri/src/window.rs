@@ -1,0 +1,543 @@
+//! Win32/DWM borderless top-center overlay controller, 3-state non-focus-stealing machine,
+//! global cursor hit-testing, multi-monitor positioning, and fullscreen auto-hide.
+
+use std::sync::{Arc, Mutex};
+
+use island_core::{HitRect, MonitorDescriptor};
+use tauri::{AppHandle, WebviewWindow};
+use tokio_util::sync::CancellationToken;
+
+/// Logical width of the fixed transparent overlay canvas (logical pixels).
+pub const CANVAS_WIDTH: f32 = 840.0;
+/// Logical height of the fixed transparent overlay canvas (logical pixels).
+pub const CANVAS_HEIGHT: f32 = 460.0;
+
+/// Win32 interaction & focus states for the Dynamic Island overlay window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FocusMode {
+    /// Cursor is outside the active pill/panel bounds; clicks pass straight through.
+    Passthrough,
+    /// Cursor is over the pill/panel; clicks work without stealing keyboard focus.
+    NonActivatingInteractive,
+    /// User explicitly clicked a text input or command bar; island holds keyboard focus until dismissed.
+    ExplicitTyping,
+}
+
+/// Shared runtime state synchronized between Tauri commands and the Win32 overlay loop.
+#[derive(Debug)]
+pub struct OverlayState {
+    pub hit_rect: HitRect,
+    pub typing_focus: bool,
+    pub auto_hide_fullscreen: bool,
+    pub preferred_monitor: Option<String>,
+    pub position_dirty: bool,
+}
+
+impl Default for OverlayState {
+    fn default() -> Self {
+        Self {
+            hit_rect: HitRect {
+                x: (CANVAS_WIDTH - 230.0) * 0.5,
+                y: 0.0,
+                width: 230.0,
+                height: 38.0,
+            },
+            typing_focus: false,
+            auto_hide_fullscreen: true,
+            preferred_monitor: None,
+            position_dirty: true,
+        }
+    }
+}
+
+pub type SharedOverlayState = Arc<Mutex<OverlayState>>;
+
+/// Enumerates connected displays for the Settings monitor selector.
+#[must_use]
+pub fn list_monitors() -> Vec<MonitorDescriptor> {
+    #[cfg(windows)]
+    {
+        win32::enumerate_monitors()
+    }
+    #[cfg(not(windows))]
+    {
+        Vec::new()
+    }
+}
+
+/// Applies initial Win32/DWM borderless hardening and spawns the background cursor/focus monitor.
+pub fn init_overlay(
+    app: AppHandle,
+    window: &WebviewWindow,
+    shared: SharedOverlayState,
+    cancel: CancellationToken,
+) {
+    #[cfg(windows)]
+    {
+        match window.hwnd() {
+            Ok(raw_hwnd) => {
+                let hwnd_raw = raw_hwnd.0 as isize;
+                win32::spawn_overlay_worker(app, hwnd_raw, shared, cancel);
+            }
+            Err(err) => {
+                tracing::error!(error = %err, "failed to acquire native HWND for island window");
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (app, window, shared, cancel);
+    }
+}
+
+#[cfg(windows)]
+mod win32 {
+    use std::ffi::c_void;
+    use std::mem::{size_of, size_of_val};
+    use std::time::{Duration, Instant};
+
+    use island_core::MonitorDescriptor;
+    use tauri::{AppHandle, Emitter};
+    use tokio_util::sync::CancellationToken;
+    use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
+    use windows::Win32::Graphics::Dwm::{
+        DWMNCRP_DISABLED, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_NCRENDERING_POLICY,
+        DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DwmSetWindowAttribute,
+    };
+    use windows::Win32::Graphics::Gdi::{
+        EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTOPRIMARY, MONITORINFO,
+        MONITORINFOEXW, MonitorFromPoint,
+    };
+    use windows::Win32::UI::HiDpi::GetDpiForWindow;
+    use windows::Win32::UI::Shell::{
+        QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
+        SHQueryUserNotificationState,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GWL_EXSTYLE, GWL_STYLE, GetCursorPos, GetForegroundWindow, GetWindowLongPtrW,
+        GetWindowRect, HWND_TOPMOST, IsWindow, SW_HIDE, SW_SHOWNOACTIVATE, SWP_FRAMECHANGED,
+        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetForegroundWindow, SetWindowLongPtrW,
+        SetWindowPos, ShowWindow, WS_BORDER, WS_CAPTION, WS_DLGFRAME, WS_EX_APPWINDOW,
+        WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+        WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
+    };
+    use windows::core::BOOL;
+
+    use super::{CANVAS_HEIGHT, CANVAS_WIDTH, FocusMode, SharedOverlayState};
+
+    const MONITORINFOF_PRIMARY_FLAG: u32 = 1;
+
+    struct MonitorEntry {
+        descriptor: MonitorDescriptor,
+        rect: RECT,
+    }
+
+    pub fn enumerate_monitors() -> Vec<MonitorDescriptor> {
+        collect_monitor_entries()
+            .into_iter()
+            .map(|entry| entry.descriptor)
+            .collect()
+    }
+
+    fn collect_monitor_entries() -> Vec<MonitorEntry> {
+        let mut entries: Vec<MonitorEntry> = Vec::new();
+        let ptr = (&raw mut entries).cast::<c_void>();
+
+        // SAFETY: `monitor_enum_proc` casts `lparam` back to `&mut Vec<MonitorEntry>` only for the
+        // synchronous duration of `EnumDisplayMonitors`, so the pointer remains valid and unique.
+        unsafe {
+            let _ = EnumDisplayMonitors(None, None, Some(monitor_enum_proc), LPARAM(ptr as isize));
+        }
+
+        entries
+    }
+
+    unsafe extern "system" fn monitor_enum_proc(
+        hmonitor: HMONITOR,
+        _hdc: HDC,
+        _rect: *mut RECT,
+        lparam: LPARAM,
+    ) -> BOOL {
+        let mut info = MONITORINFOEXW {
+            monitorInfo: MONITORINFO {
+                cbSize: size_of::<MONITORINFOEXW>() as u32,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+
+        // SAFETY: `info` is properly initialized with `cbSize = size_of::<MONITORINFOEXW>()` and
+        // `hmonitor` is supplied directly by Windows during `EnumDisplayMonitors`.
+        let ok =
+            unsafe { GetMonitorInfoW(hmonitor, (&raw mut info).cast::<MONITORINFO>()).as_bool() };
+
+        if ok {
+            let end = info
+                .szDevice
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(info.szDevice.len());
+            let device_id = String::from_utf16_lossy(&info.szDevice[..end]);
+            let clean_name = device_id.trim_start_matches(r"\\.\").to_owned();
+            let r = info.monitorInfo.rcMonitor;
+            let is_primary = (info.monitorInfo.dwFlags & MONITORINFOF_PRIMARY_FLAG) != 0;
+
+            let descriptor = MonitorDescriptor {
+                id: device_id,
+                name: if is_primary {
+                    format!("{clean_name} (Primary)")
+                } else {
+                    clean_name
+                },
+                width: r.right - r.left,
+                height: r.bottom - r.top,
+                is_primary,
+            };
+
+            // SAFETY: `lparam` was constructed from `&raw mut entries` in `collect_monitor_entries`
+            // on the same thread and outlives this callback invocation.
+            let list = unsafe { &mut *(lparam.0 as *mut Vec<MonitorEntry>) };
+            list.push(MonitorEntry {
+                descriptor,
+                rect: r,
+            });
+        }
+
+        BOOL(1)
+    }
+
+    pub fn spawn_overlay_worker(
+        app: AppHandle,
+        hwnd_raw: isize,
+        shared: SharedOverlayState,
+        cancel: CancellationToken,
+    ) {
+        let spawn_result = std::thread::Builder::new()
+            .name("island-win32-overlay".into())
+            .spawn(move || {
+                let hwnd = HWND(hwnd_raw as *mut c_void);
+                run_overlay_loop(&app, hwnd, &shared, &cancel);
+            });
+
+        if let Err(err) = spawn_result {
+            tracing::error!(error = %err, "failed to spawn win32 overlay worker thread");
+        }
+    }
+
+    fn run_overlay_loop(
+        app: &AppHandle,
+        hwnd: HWND,
+        shared: &SharedOverlayState,
+        cancel: &CancellationToken,
+    ) {
+        let mut focus_mode = FocusMode::Passthrough;
+        let mut last_hover = false;
+        let mut hidden_for_fullscreen = false;
+        let mut last_external_hwnd: Option<HWND> = None;
+        let mut last_fullscreen_check = Instant::now();
+        let mut last_style_check = Instant::now();
+
+        // Initial borderless + DWM hardening and flush y=0 placement.
+        strip_frame_styles(hwnd);
+        disable_dwm_decorations(hwnd);
+        apply_focus_mode(hwnd, focus_mode);
+        position_top_center(hwnd, None);
+
+        while !cancel.is_cancelled() {
+            // 1. Read shared overlay configuration quickly without holding the lock across Win32 waits.
+            let (hit_rect, want_typing, auto_hide, preferred_monitor, position_dirty) =
+                if let Ok(mut guard) = shared.lock() {
+                    let dirty = guard.position_dirty;
+                    guard.position_dirty = false;
+                    (
+                        guard.hit_rect,
+                        guard.typing_focus,
+                        guard.auto_hide_fullscreen,
+                        guard.preferred_monitor.clone(),
+                        dirty,
+                    )
+                } else {
+                    std::thread::sleep(Duration::from_millis(50));
+                    continue;
+                };
+
+            // 2. Periodically re-verify borderless styles & monitor placement against DPI/WebView resets.
+            if position_dirty || last_style_check.elapsed() >= Duration::from_millis(750) {
+                if strip_frame_styles(hwnd) {
+                    disable_dwm_decorations(hwnd);
+                }
+                position_top_center(hwnd, preferred_monitor.as_deref());
+                last_style_check = Instant::now();
+            }
+
+            // 3. Track the last active external foreground window so ExplicitTyping restores focus cleanly.
+            // SAFETY: `GetForegroundWindow` is a thread-safe Win32 query returning the current foreground HWND.
+            let fg = unsafe { GetForegroundWindow() };
+            if !fg.0.is_null() && fg != hwnd {
+                last_external_hwnd = Some(fg);
+            }
+
+            // 4. Fullscreen auto-hide check (~2 Hz).
+            if last_fullscreen_check.elapsed() >= Duration::from_millis(500) {
+                let should_hide = auto_hide && is_fullscreen_app_active();
+                if should_hide != hidden_for_fullscreen {
+                    hidden_for_fullscreen = should_hide;
+                    // SAFETY: `hwnd` is the valid island window handle owned by this application.
+                    unsafe {
+                        let _ = ShowWindow(
+                            hwnd,
+                            if should_hide {
+                                SW_HIDE
+                            } else {
+                                SW_SHOWNOACTIVATE
+                            },
+                        );
+                    }
+                    let _ = app.emit("island://fullscreen-hidden", should_hide);
+                }
+                last_fullscreen_check = Instant::now();
+            }
+
+            if hidden_for_fullscreen {
+                std::thread::sleep(Duration::from_millis(120));
+                continue;
+            }
+
+            // 5. Global cursor hit-testing against live logical pill/panel bounds.
+            let cursor_over = cursor_in_logical_canvas(hwnd)
+                .is_some_and(|(cx, cy)| hit_rect.contains_with_margin(cx, cy, 6.0));
+
+            if cursor_over != last_hover {
+                last_hover = cursor_over;
+                let _ = app.emit("island://cursor-hover", cursor_over);
+            }
+
+            // 6. Advance 3-state Focus Machine.
+            let desired_mode = if want_typing {
+                FocusMode::ExplicitTyping
+            } else if cursor_over {
+                FocusMode::NonActivatingInteractive
+            } else {
+                FocusMode::Passthrough
+            };
+
+            if desired_mode != focus_mode {
+                let was_typing = focus_mode == FocusMode::ExplicitTyping;
+                focus_mode = desired_mode;
+                apply_focus_mode(hwnd, focus_mode);
+
+                if focus_mode == FocusMode::ExplicitTyping {
+                    // SAFETY: `hwnd` is valid; focusing our own window was explicitly requested by clicking a text field.
+                    unsafe {
+                        let _ = SetForegroundWindow(hwnd);
+                    }
+                } else if was_typing {
+                    if let Some(prev) = last_external_hwnd {
+                        // SAFETY: Verify `prev` is still a live window before restoring focus.
+                        unsafe {
+                            if IsWindow(Some(prev)).as_bool() {
+                                let _ = SetForegroundWindow(prev);
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Adaptive polling: responsive 40 Hz while hovered/typing, low-power 20 Hz at rest.
+            let sleep_ms = if cursor_over || want_typing { 25 } else { 50 };
+            std::thread::sleep(Duration::from_millis(sleep_ms));
+        }
+    }
+
+    fn strip_frame_styles(hwnd: HWND) -> bool {
+        // SAFETY: `hwnd` is the live island window handle; style manipulation is safe on a valid HWND.
+        unsafe {
+            let current = GetWindowLongPtrW(hwnd, GWL_STYLE);
+            let frame_bits = (WS_CAPTION.0
+                | WS_THICKFRAME.0
+                | WS_BORDER.0
+                | WS_DLGFRAME.0
+                | WS_SYSMENU.0
+                | WS_MINIMIZEBOX.0
+                | WS_MAXIMIZEBOX.0) as isize;
+            let desired = (current & !frame_bits) | (WS_POPUP.0 as isize);
+            if desired != current {
+                SetWindowLongPtrW(hwnd, GWL_STYLE, desired);
+                let _ = SetWindowPos(
+                    hwnd,
+                    Some(HWND_TOPMOST),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                );
+                true
+            } else {
+                false
+            }
+        }
+    }
+
+    fn disable_dwm_decorations(hwnd: HWND) {
+        let nc_policy = DWMNCRP_DISABLED;
+        let corner_pref = DWMWCP_DONOTROUND;
+        let border_color: u32 = DWMWA_COLOR_NONE;
+
+        // SAFETY: Each attribute value is stack-allocated with matching exact byte size for `hwnd`.
+        unsafe {
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_NCRENDERING_POLICY,
+                (&raw const nc_policy).cast::<c_void>(),
+                size_of_val(&nc_policy) as u32,
+            );
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                (&raw const corner_pref).cast::<c_void>(),
+                size_of_val(&corner_pref) as u32,
+            );
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_BORDER_COLOR,
+                (&raw const border_color).cast::<c_void>(),
+                size_of_val(&border_color) as u32,
+            );
+        }
+    }
+
+    fn apply_focus_mode(hwnd: HWND, mode: FocusMode) {
+        // SAFETY: `hwnd` is the live island window handle owned by this process.
+        unsafe {
+            let current = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            let mut desired = current;
+
+            desired |= (WS_EX_TOOLWINDOW.0 | WS_EX_TOPMOST.0 | WS_EX_LAYERED.0) as isize;
+            desired &= !(WS_EX_APPWINDOW.0 as isize);
+
+            match mode {
+                FocusMode::Passthrough => {
+                    desired |= (WS_EX_NOACTIVATE.0 | WS_EX_TRANSPARENT.0) as isize;
+                }
+                FocusMode::NonActivatingInteractive => {
+                    desired |= WS_EX_NOACTIVATE.0 as isize;
+                    desired &= !(WS_EX_TRANSPARENT.0 as isize);
+                }
+                FocusMode::ExplicitTyping => {
+                    desired &= !((WS_EX_NOACTIVATE.0 | WS_EX_TRANSPARENT.0) as isize);
+                }
+            }
+
+            if desired != current {
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, desired);
+                let _ = SetWindowPos(
+                    hwnd,
+                    Some(HWND_TOPMOST),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                );
+            }
+        }
+    }
+
+    fn position_top_center(hwnd: HWND, preferred_monitor: Option<&str>) {
+        let target_rect = resolve_monitor_rect(preferred_monitor);
+        let monitor_width = target_rect.right - target_rect.left;
+        let scale = dpi_scale(hwnd);
+        let phys_w = (CANVAS_WIDTH * scale).round() as i32;
+        let phys_h = (CANVAS_HEIGHT * scale).round() as i32;
+
+        // Flush with top edge of the monitor (`y = 0`) so concave shoulder fillets merge seamlessly.
+        let target_x = target_rect.left + (monitor_width - phys_w) / 2;
+        let target_y = target_rect.top;
+
+        // SAFETY: `GetWindowRect` and `SetWindowPos` operate on our live island HWND.
+        unsafe {
+            let mut cur = RECT::default();
+            if GetWindowRect(hwnd, &mut cur).is_ok()
+                && cur.left == target_x
+                && cur.top == target_y
+                && (cur.right - cur.left) == phys_w
+                && (cur.bottom - cur.top) == phys_h
+            {
+                return;
+            }
+
+            let _ = SetWindowPos(
+                hwnd,
+                Some(HWND_TOPMOST),
+                target_x,
+                target_y,
+                phys_w,
+                phys_h,
+                SWP_NOACTIVATE,
+            );
+        }
+    }
+
+    fn resolve_monitor_rect(preferred_monitor: Option<&str>) -> RECT {
+        if let Some(pref) = preferred_monitor {
+            let monitors = collect_monitor_entries();
+            if let Some(found) = monitors.into_iter().find(|m| m.descriptor.id == pref) {
+                return found.rect;
+            }
+        }
+
+        // SAFETY: `MonitorFromPoint` and `GetMonitorInfoW` with initialized `cbSize` are safe read-only calls.
+        unsafe {
+            let monitor = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
+            let mut info = MONITORINFO {
+                cbSize: size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            if GetMonitorInfoW(monitor, &mut info).as_bool() {
+                return info.rcMonitor;
+            }
+        }
+
+        RECT {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+        }
+    }
+
+    fn cursor_in_logical_canvas(hwnd: HWND) -> Option<(f32, f32)> {
+        // SAFETY: Both `GetCursorPos` and `GetWindowRect` write to stack-allocated structs.
+        unsafe {
+            let mut pt = POINT::default();
+            GetCursorPos(&mut pt).ok()?;
+
+            let mut win_rect = RECT::default();
+            GetWindowRect(hwnd, &mut win_rect).ok()?;
+
+            let scale = dpi_scale(hwnd);
+            let local_x = (pt.x - win_rect.left) as f32 / scale;
+            let local_y = (pt.y - win_rect.top) as f32 / scale;
+            Some((local_x, local_y))
+        }
+    }
+
+    fn dpi_scale(hwnd: HWND) -> f32 {
+        // SAFETY: `GetDpiForWindow` returns the DPI for `hwnd` or 0 on error.
+        let dpi = unsafe { GetDpiForWindow(hwnd) };
+        if dpi == 0 { 1.0 } else { dpi as f32 / 96.0 }
+    }
+
+    fn is_fullscreen_app_active() -> bool {
+        // SAFETY: `SHQueryUserNotificationState` is a stateless Windows shell query.
+        match unsafe { SHQueryUserNotificationState() } {
+            Ok(state) => {
+                state == QUNS_BUSY
+                    || state == QUNS_RUNNING_D3D_FULL_SCREEN
+                    || state == QUNS_PRESENTATION_MODE
+            }
+            Err(_) => false,
+        }
+    }
+}

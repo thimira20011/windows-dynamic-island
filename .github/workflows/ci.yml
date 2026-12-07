@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, "feat/*"]
   pull_request:
     branches: [main]
 
@@ -11,20 +11,45 @@ permissions:
 
 jobs:
   windows-build-and-test:
-    name: Build & Test (Windows)
+    name: Build, Lint & Test (Windows)
     runs-on: windows-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+
+      - name: Install frontend dependencies
+        run: npm --prefix ui ci
+
+      - name: Run frontend tests and build
+        run: |
+          npm --prefix ui run test
+          npm --prefix ui run build
+
       - name: Install Rust stable toolchain
         uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
 
       - name: Cache Cargo dependencies
         uses: Swatinem/rust-cache@v2
 
-      - name: Run unit tests
-        run: cargo test
+      - name: Check Rust formatting
+        run: cargo fmt --all -- --check
 
-      - name: Build release binary
-        run: cargo build --release
+      - name: Run strict workspace Clippy
+        run: cargo clippy --workspace --all-targets
+        env:
+          CARGO_BUILD_WARNINGS: deny
+
+      - name: Run Rust workspace unit tests
+        run: cargo test --workspace
+
+      - name: Build release executable
+        run: cargo build --release -p windows-dynamic-island
