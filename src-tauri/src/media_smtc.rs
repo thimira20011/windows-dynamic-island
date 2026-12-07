@@ -10,6 +10,8 @@ use island_core::{MediaCommand, MediaSnapshot};
 use tauri::AppHandle;
 use tokio_util::sync::CancellationToken;
 
+use crate::monitors::ActivityHub;
+
 pub type SharedMediaSnapshot = Arc<Mutex<MediaSnapshot>>;
 
 /// Handle owned by Tauri state to inspect the latest media snapshot and issue transport commands.
@@ -36,16 +38,20 @@ impl MediaBridge {
 }
 
 /// Spawns the background Windows SMTC worker and returns its control handle.
-pub fn spawn_media_worker(app: AppHandle, cancel: CancellationToken) -> MediaBridge {
+pub fn spawn_media_worker(
+    app: AppHandle,
+    hub: Arc<ActivityHub>,
+    cancel: CancellationToken,
+) -> MediaBridge {
     let state = Arc::new(Mutex::new(MediaSnapshot::default()));
     let (tx, rx) = mpsc::channel::<MediaCommand>();
 
     #[cfg(windows)]
-    winrt::spawn(app, Arc::clone(&state), rx, cancel);
+    winrt::spawn(app, hub, Arc::clone(&state), rx, cancel);
 
     #[cfg(not(windows))]
     {
-        let _ = (app, rx, cancel);
+        let _ = (app, hub, rx, cancel);
     }
 
     MediaBridge { state, tx }
@@ -59,7 +65,7 @@ mod winrt {
     use std::time::{Duration, Instant};
 
     use base64::Engine as _;
-    use island_core::{MediaCommand, MediaSnapshot, PlaybackStatus};
+    use island_core::{Activity, ActivityKey, MediaCommand, MediaSnapshot, PlaybackStatus};
     use tauri::{AppHandle, Emitter};
     use tokio_util::sync::CancellationToken;
     use windows::Foundation::TypedEventHandler;
@@ -67,14 +73,15 @@ mod winrt {
         CurrentSessionChangedEventArgs, GlobalSystemMediaTransportControlsSession,
         GlobalSystemMediaTransportControlsSessionManager,
         GlobalSystemMediaTransportControlsSessionPlaybackStatus, MediaPropertiesChangedEventArgs,
-        PlaybackInfoChangedEventArgs,
+        PlaybackInfoChangedEventArgs, TimelinePropertiesChangedEventArgs,
     };
     use windows::Storage::Streams::{DataReader, IRandomAccessStreamReference};
     use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
 
-    use super::SharedMediaSnapshot;
+    use super::{ActivityHub, SharedMediaSnapshot};
 
     const MAX_THUMBNAIL_BYTES: u64 = 2 * 1024 * 1024;
+    const TICKS_PER_SEC: f64 = 10_000_000.0;
 
     struct ComGuard(bool);
 
@@ -93,6 +100,7 @@ mod winrt {
         session: GlobalSystemMediaTransportControlsSession,
         media_token: Option<i64>,
         playback_token: Option<i64>,
+        timeline_token: Option<i64>,
     }
 
     impl Drop for SubscribedSession {
@@ -103,18 +111,22 @@ mod winrt {
             if let Some(token) = self.playback_token.take() {
                 let _ = self.session.RemovePlaybackInfoChanged(token);
             }
+            if let Some(token) = self.timeline_token.take() {
+                let _ = self.session.RemoveTimelinePropertiesChanged(token);
+            }
         }
     }
 
     pub fn spawn(
         app: AppHandle,
+        hub: Arc<ActivityHub>,
         shared: SharedMediaSnapshot,
         rx: Receiver<MediaCommand>,
         cancel: CancellationToken,
     ) {
         let spawn_result = std::thread::Builder::new()
             .name("island-smtc-worker".into())
-            .spawn(move || run_worker(&app, &shared, &rx, &cancel));
+            .spawn(move || run_worker(&app, &hub, &shared, &rx, &cancel));
 
         if let Err(err) = spawn_result {
             tracing::error!(error = %err, "failed to spawn smtc worker thread");
@@ -123,6 +135,7 @@ mod winrt {
 
     fn run_worker(
         app: &AppHandle,
+        hub: &ActivityHub,
         shared: &SharedMediaSnapshot,
         rx: &Receiver<MediaCommand>,
         cancel: &CancellationToken,
@@ -191,11 +204,11 @@ mod winrt {
                     &mut cached_track_key,
                     &mut cached_art,
                 );
-                publish_state(app, shared, updated);
+                publish_state(app, hub, shared, updated);
                 last_sync = Instant::now();
             }
 
-            match rx.recv_timeout(Duration::from_millis(100)) {
+            match rx.recv_timeout(Duration::from_millis(200)) {
                 Ok(cmd) => {
                     if active.is_none() {
                         active = manager
@@ -247,10 +260,23 @@ mod winrt {
             session.PlaybackInfoChanged(&handler).ok()
         };
 
+        let timeline_token = {
+            let sd = Arc::clone(state_dirty);
+            let handler = TypedEventHandler::<
+                GlobalSystemMediaTransportControlsSession,
+                TimelinePropertiesChangedEventArgs,
+            >::new(move |_, _| {
+                sd.store(true, Ordering::Release);
+                Ok(())
+            });
+            session.TimelinePropertiesChanged(&handler).ok()
+        };
+
         SubscribedSession {
             session,
             media_token,
             playback_token,
+            timeline_token,
         }
     }
 
@@ -279,7 +305,21 @@ mod winrt {
                 snap.can_play_pause = controls.IsPlayPauseToggleEnabled().unwrap_or(true);
                 snap.can_next = controls.IsNextEnabled().unwrap_or(true);
                 snap.can_previous = controls.IsPreviousEnabled().unwrap_or(true);
+                snap.can_seek = controls.IsPlaybackPositionEnabled().unwrap_or(false);
             }
+        }
+
+        if let Ok(timeline) = session.GetTimelineProperties() {
+            let start = timeline.StartTime().map(|t| t.duration).unwrap_or(0);
+            let end = timeline.EndTime().map(|t| t.duration).unwrap_or(0);
+            let pos = timeline.Position().map(|t| t.duration).unwrap_or(0);
+            let dur_ticks = end.saturating_sub(start).max(0);
+            let pos_ticks = pos
+                .saturating_sub(start)
+                .clamp(0, dur_ticks.max(pos.max(0)));
+            snap.duration_secs = dur_ticks as f64 / TICKS_PER_SEC;
+            snap.position_secs = pos_ticks as f64 / TICKS_PER_SEC;
+            snap.sampled_at_ms = chrono::Utc::now().timestamp_millis();
         }
 
         if let Ok(props) = session
@@ -426,9 +466,27 @@ mod winrt {
         }
     }
 
-    fn publish_state(app: &AppHandle, shared: &SharedMediaSnapshot, next: MediaSnapshot) {
+    fn publish_state(
+        app: &AppHandle,
+        hub: &ActivityHub,
+        shared: &SharedMediaSnapshot,
+        next: MediaSnapshot,
+    ) {
         let changed = if let Ok(mut guard) = shared.lock() {
-            if *guard != next {
+            let same_core = guard.title == next.title
+                && guard.artist == next.artist
+                && guard.album == next.album
+                && guard.source_app == next.source_app
+                && guard.status == next.status
+                && guard.can_play_pause == next.can_play_pause
+                && guard.can_next == next.can_next
+                && guard.can_previous == next.can_previous
+                && guard.can_seek == next.can_seek
+                && (guard.duration_secs - next.duration_secs).abs() < 0.5
+                && (guard.position_secs - next.position_secs).abs() < 1.2
+                && guard.artwork_data_url == next.artwork_data_url;
+
+            if !same_core {
                 *guard = next.clone();
                 true
             } else {
@@ -439,6 +497,19 @@ mod winrt {
         };
 
         if changed {
+            if next.has_session() {
+                hub.upsert(
+                    ActivityKey::Media,
+                    Activity::Media {
+                        title: next.title.clone(),
+                        artist: next.artist.clone(),
+                        is_playing: next.is_playing(),
+                        accent_hex: next.accent_hex.clone(),
+                    },
+                );
+            } else {
+                hub.remove(ActivityKey::Media);
+            }
             let _ = app.emit("island://media-update", next);
         }
     }
@@ -448,6 +519,12 @@ mod winrt {
             MediaCommand::TogglePlayPause => session.TryTogglePlayPauseAsync(),
             MediaCommand::Next => session.TrySkipNextAsync(),
             MediaCommand::Previous => session.TrySkipPreviousAsync(),
+            MediaCommand::Seek { position_secs } => {
+                let ticks = i64::try_from(position_secs)
+                    .unwrap_or(0)
+                    .saturating_mul(10_000_000);
+                session.TryChangePlaybackPositionAsync(ticks)
+            }
         };
         if let Ok(async_op) = op {
             let _ = async_op.join();

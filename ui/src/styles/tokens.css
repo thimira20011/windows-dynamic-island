@@ -5,41 +5,68 @@
 @import "@fontsource/jetbrains-mono/500.css";
 @import "@fontsource/jetbrains-mono/600.css";
 
+/* 1. True OLED Pixel-Off Black (0% background subpixel wear) */
 :root,
-:root[data-theme="dark"] {
-  --island-shell: #08090c;
-  --island-surface: #14151b;
-  --island-surface-hover: #1d2029;
-  --island-surface-active: #272b37;
-  --island-hairline: rgba(255, 255, 255, 0.085);
-  --island-text-primary: #f5f7fa;
-  --island-text-secondary: #98a0b0;
-  --island-text-muted: #606778;
+:root[data-surface="oledBlack"] {
+  --island-shell: #000000;
+  --island-shell-rim: rgba(255, 255, 255, 0.08);
+  --island-shell-specular: rgba(255, 255, 255, 0.03);
+  --island-surface: #0e1015;
+  --island-surface-hover: #171a22;
+  --island-surface-active: #222633;
+  --island-hairline: rgba(255, 255, 255, 0.075);
+  --island-text-primary: #f2f4f8;
+  --island-text-secondary: #929bab;
+  --island-text-muted: #5a6171;
   --island-accent-dynamic: #e85d75;
   --island-ok: #34d399;
   --island-warn: #fbbf24;
   --island-danger: #f87171;
   --island-play-bg: #f5f7fa;
-  --island-play-fg: #090a0e;
-  --island-shadow: 0 14px 34px rgba(0, 0, 0, 0.48), 0 4px 12px rgba(0, 0, 0, 0.35);
+  --island-play-fg: #000000;
+  --island-backdrop: none;
 }
 
-:root[data-theme="light"] {
-  --island-shell: #f8f9fb;
-  --island-surface: #eef0f5;
-  --island-surface-hover: #e3e7ef;
-  --island-surface-active: #d6dce8;
-  --island-hairline: rgba(15, 23, 42, 0.09);
-  --island-text-primary: #111318;
-  --island-text-secondary: #5a6375;
-  --island-text-muted: #8892a6;
+/* 2. Liquid Glass Dark (Smoked translucent obsidian glass with specular rim) */
+:root[data-surface="liquidGlassDark"] {
+  --island-shell: rgba(10, 12, 18, 0.74);
+  --island-shell-rim: rgba(255, 255, 255, 0.22);
+  --island-shell-specular: rgba(255, 255, 255, 0.12);
+  --island-surface: rgba(255, 255, 255, 0.075);
+  --island-surface-hover: rgba(255, 255, 255, 0.13);
+  --island-surface-active: rgba(255, 255, 255, 0.19);
+  --island-hairline: rgba(255, 255, 255, 0.13);
+  --island-text-primary: #f8fafc;
+  --island-text-secondary: #b6bfcf;
+  --island-text-muted: #7a8499;
+  --island-accent-dynamic: #f472b6;
+  --island-ok: #34d399;
+  --island-warn: #fbbf24;
+  --island-danger: #f87171;
+  --island-play-bg: rgba(255, 255, 255, 0.94);
+  --island-play-fg: #090b10;
+  --island-backdrop: blur(22px) saturate(160%);
+}
+
+/* 3. Frosted Daylight Liquid Glass */
+:root[data-surface="frostedLight"] {
+  --island-shell: rgba(246, 248, 252, 0.84);
+  --island-shell-rim: rgba(255, 255, 255, 0.85);
+  --island-shell-specular: rgba(255, 255, 255, 0.65);
+  --island-surface: rgba(15, 23, 42, 0.055);
+  --island-surface-hover: rgba(15, 23, 42, 0.095);
+  --island-surface-active: rgba(15, 23, 42, 0.14);
+  --island-hairline: rgba(15, 23, 42, 0.1);
+  --island-text-primary: #101319;
+  --island-text-secondary: #515b6d;
+  --island-text-muted: #828ca0;
   --island-accent-dynamic: #d94660;
   --island-ok: #059669;
   --island-warn: #d97706;
   --island-danger: #dc2626;
-  --island-play-bg: #111318;
+  --island-play-bg: #101319;
   --island-play-fg: #f8f9fb;
-  --island-shadow: 0 12px 30px rgba(15, 23, 42, 0.16), 0 3px 10px rgba(15, 23, 42, 0.09);
+  --island-backdrop: blur(22px) saturate(170%);
 }
 
 *,
@@ -70,16 +97,27 @@ body,
 
 .island-spring {
   transition:
-    width 380ms cubic-bezier(0.22, 1.24, 0.36, 1),
-    height 380ms cubic-bezier(0.22, 1.24, 0.36, 1),
-    transform 320ms cubic-bezier(0.22, 1.15, 0.36, 1);
+    width 360ms cubic-bezier(0.22, 1.22, 0.36, 1),
+    height 360ms cubic-bezier(0.22, 1.22, 0.36, 1),
+    opacity 260ms ease-out;
 }
 
 .island-spring-closing {
   transition:
-    width 260ms cubic-bezier(0.32, 0.94, 0.56, 1),
-    height 260ms cubic-bezier(0.32, 0.94, 0.56, 1),
-    transform 240ms cubic-bezier(0.32, 0.94, 0.56, 1);
+    width 250ms cubic-bezier(0.32, 0.94, 0.56, 1),
+    height 250ms cubic-bezier(0.32, 0.94, 0.56, 1),
+    opacity 320ms ease-out;
+}
+
+.island-scroll::-webkit-scrollbar {
+  width: 5px;
+}
+.island-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.island-scroll::-webkit-scrollbar-thumb {
+  background: var(--island-surface-active);
+  border-radius: 999px;
 }
 
 @keyframes eq-bar {
