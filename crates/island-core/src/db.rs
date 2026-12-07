@@ -354,6 +354,23 @@ impl IslandStore {
         Ok(())
     }
 
+    /// Resolves the persisted local executable/shortcut path for a pinned dock entry by ID.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::IslandError::Database`] on SQLite error.
+    pub fn find_pinned_app_path(&self, id: i64) -> Result<Option<String>> {
+        let path: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT target_path FROM pinned_apps WHERE id = ?1",
+                params![id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(path)
+    }
+
     /// Removes a pinned app from the Quick App Dock.
     ///
     /// # Errors
@@ -481,6 +498,11 @@ mod tests {
         store.add_pinned_app("Notepad", r"C:\Windows\notepad.exe", None)?;
         let apps = store.list_pinned_apps()?;
         assert_eq!(apps.len(), 1);
+        assert_eq!(
+            store.find_pinned_app_path(apps[0].id)?,
+            Some(r"C:\Windows\notepad.exe".to_owned())
+        );
+        assert_eq!(store.find_pinned_app_path(99_999)?, None);
         store.remove_pinned_app(apps[0].id)?;
         assert!(store.list_pinned_apps()?.is_empty());
         Ok(())

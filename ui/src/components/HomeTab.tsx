@@ -17,7 +17,7 @@ import {
   Volume2,
   VolumeX,
 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type {
   AudioState,
   MediaCommand,
@@ -36,12 +36,13 @@ interface HomeTabProps {
   livePositionSecs: number;
   activeLyric: string | null;
   onMediaCommand: (cmd: MediaCommand) => void;
+  onSeekMedia: (positionSecs: number) => void;
   onSetVolume: (pct: number) => void;
   onToggleMute: () => void;
   onSelectAudioDevice: (id: string) => void;
   onStripPlainText: () => void;
   onPinApp: () => void;
-  onLaunchApp: (path: string) => void;
+  onLaunchApp: (id: number) => void;
   onRemoveApp: (id: number) => void;
   onNotice: (message: string) => void;
 }
@@ -73,6 +74,7 @@ export function HomeTab({
   livePositionSecs,
   activeLyric,
   onMediaCommand,
+  onSeekMedia,
   onSetVolume,
   onToggleMute,
   onSelectAudioDevice,
@@ -83,6 +85,11 @@ export function HomeTab({
   onNotice,
 }: HomeTabProps) {
   const [deviceMenuOpen, setDeviceMenuOpen] = useState(false);
+  const [scrubSecs, setScrubSecs] = useState<number | null>(null);
+
+  useEffect(() => {
+    setScrubSecs(null);
+  }, [media.title, media.artist]);
 
   const isPlaying = media.status === "playing";
   const hasSession =
@@ -91,22 +98,23 @@ export function HomeTab({
 
   const duration = media.durationSecs > 0 ? media.durationSecs : 0;
   const clampedPos = duration > 0 ? Math.min(duration, Math.max(0, livePositionSecs)) : 0;
+  const displayPos = scrubSecs !== null ? Math.min(duration, Math.max(0, scrubSecs)) : clampedPos;
 
   return (
     <div className="tab-enter flex flex-col gap-2.5">
-      <div className="grid grid-cols-[1.3fr_1fr] gap-2.5">
+      <div className="grid min-w-0 grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)] gap-2.5">
         {/* Left column: Rich Media / Telemetry Card + Custom Hardware WASAPI Bar */}
-        <div className="flex flex-col gap-2.5">
+        <div className="flex min-w-0 flex-col gap-2.5">
           {hasSession ? (
             <div
-              className="relative flex flex-1 flex-col justify-between overflow-hidden rounded-[18px] p-3.5"
+              className="relative flex min-w-0 flex-1 flex-col justify-between overflow-hidden rounded-[18px] p-3.5"
               style={{
                 backgroundColor: "var(--island-surface)",
                 backgroundImage: `radial-gradient(circle at 16% 24%, ${accentHex}30, transparent 62%)`,
                 border: "1px solid var(--island-hairline)",
               }}
             >
-              <div className="flex items-center gap-3.5">
+              <div className="flex min-w-0 items-center gap-3.5">
                 {media.artworkDataUrl ? (
                   <img
                     src={media.artworkDataUrl}
@@ -152,21 +160,22 @@ export function HomeTab({
               {duration > 0 && (
                 <div className="mt-2 flex flex-col gap-0.5">
                   <FluidSlider
-                    value={clampedPos}
+                    value={displayPos}
                     min={0}
                     max={duration}
                     step={1}
                     ariaLabel="Track progress"
                     accentColor={accentHex}
-                    onChange={(nextSecs) => {
-                      if (media.canSeek) {
-                        onMediaCommand({ action: "seek", positionSecs: Math.round(nextSecs) });
-                      }
+                    onChange={(nextSecs) => setScrubSecs(nextSecs)}
+                    onCommit={(finalSecs) => {
+                      const target = Math.round(finalSecs);
+                      setScrubSecs(null);
+                      onSeekMedia(target);
                     }}
                   />
                   <div className="font-mono-tabular -mt-0.5 flex justify-between text-[10px] text-[var(--island-text-muted)]">
-                    <span>{formatClock(clampedPos)}</span>
-                    <span>-{formatClock(Math.max(0, duration - clampedPos))}</span>
+                    <span>{formatClock(displayPos)}</span>
+                    <span>-{formatClock(Math.max(0, duration - displayPos))}</span>
                   </div>
                 </div>
               )}
@@ -251,7 +260,7 @@ export function HomeTab({
 
           {/* Custom Hardware WASAPI Volume Bar + Output Device Switcher */}
           <div
-            className="relative flex h-10 items-center gap-2.5 rounded-[13px] px-3"
+            className="relative flex h-10 min-w-0 items-center gap-2.5 rounded-[13px] px-3"
             style={{
               backgroundColor: "var(--island-surface)",
               border: "1px solid var(--island-hairline)",
@@ -306,7 +315,7 @@ export function HomeTab({
                 <div
                   className="tab-enter absolute right-0 bottom-8 z-30 min-w-[195px] overflow-hidden rounded-[13px] p-1 shadow-2xl"
                   style={{
-                    backgroundColor: "var(--island-shell)",
+                    backgroundColor: "var(--island-popover)",
                     border: "1px solid var(--island-hairline)",
                   }}
                 >
@@ -342,7 +351,7 @@ export function HomeTab({
         </div>
 
         {/* Right column: Symmetrical 2x4 Tactile Quick Action Grid */}
-        <div className="grid grid-cols-2 gap-2">
+        <div className="grid min-w-0 grid-cols-2 gap-2">
           {QUICK_ACTIONS.map(({ id, label, Icon, phase, live }) => (
             <button
               key={id}
@@ -398,7 +407,7 @@ export function HomeTab({
             <button
               key={app.id}
               type="button"
-              onClick={() => onLaunchApp(app.targetPath)}
+              onClick={() => onLaunchApp(app.id)}
               onContextMenu={(e) => {
                 e.preventDefault();
                 onRemoveApp(app.id);

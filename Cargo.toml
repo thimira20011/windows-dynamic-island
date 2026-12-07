@@ -6,7 +6,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.3.0"
+version = "0.3.2"
 edition = "2024"
 rust-version = "1.85"
 license = "MIT"
@@ -48,6 +48,9 @@ needless_pass_by_value = "warn"
 redundant_clone = "warn"
 dbg_macro = "warn"
 print_stdout = "warn"
+
+[profile.dev.package."*"]
+debug = false
 
 [profile.release]
 opt-level = "z"

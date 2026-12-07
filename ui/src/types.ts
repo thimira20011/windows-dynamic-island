@@ -31,6 +31,7 @@ export interface OledCareSettings {
 export interface IslandSettings {
   theme: ThemeMode;
   surface: SurfaceMaterial;
+  glassOpacity: number;
   oledCare: OledCareSettings;
   scale: number;
   autoHideFullscreen: boolean;
@@ -188,6 +189,7 @@ export interface BootstrapPayload {
 export const DEFAULT_SETTINGS: IslandSettings = {
   theme: "dark",
   surface: "oledBlack",
+  glassOpacity: 0.74,
   oledCare: {
     enabled: true,
     pixelShift: true,

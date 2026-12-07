@@ -203,7 +203,11 @@ export function App() {
     document.documentElement.setAttribute("data-theme", settings.theme);
     document.documentElement.setAttribute("data-surface", settings.surface);
     document.documentElement.style.setProperty("--island-accent-dynamic", accentHex);
-  }, [settings.theme, settings.surface, accentHex]);
+    document.documentElement.style.setProperty(
+      "--island-glass-opacity",
+      String(Math.max(0.25, Math.min(0.96, settings.glassOpacity ?? 0.74)))
+    );
+  }, [settings.theme, settings.surface, settings.glassOpacity, accentHex]);
 
   // Bootstrap initial state & subscribe to Rust push events.
   useEffect(() => {
@@ -248,6 +252,7 @@ export function App() {
           setActiveTab("settings");
         }
       },
+      onMediaNotice: (msg) => showNotice(msg),
     }).then((unlisten) => {
       if (active) cleanup = unlisten;
       else unlisten();
@@ -534,6 +539,17 @@ export function App() {
     sendMediaCommand(cmd);
   }, []);
 
+  const handleSeekMedia = useCallback((positionSecs: number) => {
+    const clamped = Math.max(0, Math.round(positionSecs));
+    setLivePosSecs(clamped);
+    setMedia((prev) => ({
+      ...prev,
+      positionSecs: clamped,
+      sampledAtMs: Date.now(),
+    }));
+    sendMediaCommand({ action: "seek", positionSecs: clamped });
+  }, []);
+
   const handlePasteText = useCallback(
     (text: string) => {
       setPinned(false);
@@ -707,6 +723,7 @@ export function App() {
                       livePositionSecs={livePosSecs}
                       activeLyric={activeLyric}
                       onMediaCommand={handleMediaCommand}
+                      onSeekMedia={handleSeekMedia}
                       onSetVolume={(pct) => {
                         setAudio((prev) => ({
                           ...prev,
@@ -730,8 +747,8 @@ export function App() {
                       onPinApp={() => {
                         void pickAndPinApp().then((apps) => setPinnedApps(apps));
                       }}
-                      onLaunchApp={(path) => {
-                        void launchPinnedApp(path).catch((e) => showNotice(String(e)));
+                      onLaunchApp={(id) => {
+                        void launchPinnedApp(id).catch((e) => showNotice(String(e)));
                       }}
                       onRemoveApp={(id) => {
                         void removePinnedApp(id).then((apps) => {

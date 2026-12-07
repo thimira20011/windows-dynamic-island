@@ -65,15 +65,32 @@ pub fn pick_app_file() -> Option<(String, String)> {
 
 /// Launches a pinned application path cleanly without blocking the UI thread.
 pub fn launch_app(path: &str) -> Result<(), String> {
+    let trimmed = validate_local_launch_path(path)?;
     #[cfg(windows)]
     {
-        win32::shell_launch(path)
+        win32::shell_launch(trimmed)
     }
     #[cfg(not(windows))]
     {
-        let _ = path;
+        let _ = trimmed;
         Ok(())
     }
+}
+
+fn validate_local_launch_path(path: &str) -> Result<&str, String> {
+    let trimmed = path.trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with(r"\\")
+        || trimmed.starts_with("//")
+        || trimmed.contains("://")
+    {
+        return Err("refused to launch non-local or URI target".into());
+    }
+    let target_path = Path::new(trimmed);
+    if !target_path.is_absolute() || !target_path.is_file() {
+        return Err("pinned application file does not exist locally".into());
+    }
+    Ok(trimmed)
 }
 
 #[cfg(windows)]
@@ -289,5 +306,22 @@ mod win32 {
             return Err(format!("ShellExecuteW failed with code {:?}", res.0));
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_local_launch_path;
+
+    #[test]
+    fn launch_path_validator_blocks_uris_unc_and_relative_paths() {
+        assert!(validate_local_launch_path("").is_err());
+        assert!(validate_local_launch_path("https://example.com").is_err());
+        assert!(validate_local_launch_path("ms-msdt://payload").is_err());
+        assert!(validate_local_launch_path(r"\\attacker\share\evil.exe").is_err());
+        assert!(validate_local_launch_path("notepad.exe").is_err());
+        assert!(
+            validate_local_launch_path(r"C:\nonexistent\definitely_missing_12345.exe").is_err()
+        );
     }
 }

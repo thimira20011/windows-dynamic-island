@@ -172,7 +172,15 @@ mod win32 {
                             let _ = toggle_mute(&enumerator);
                         }
                         AudioCommand::SetDefaultDevice(id) => {
-                            if let Err(err) = set_default_audio_endpoint(&id) {
+                            let is_known_device = shared
+                                .lock()
+                                .map(|g| g.devices.iter().any(|d| d.id == id))
+                                .unwrap_or(false);
+                            if !is_known_device {
+                                tracing::warn!(
+                                    "ignored unknown audio output device switch request"
+                                );
+                            } else if let Err(err) = set_default_audio_endpoint(&id) {
                                 tracing::warn!(error = %err, "failed to switch default audio output");
                             }
                         }

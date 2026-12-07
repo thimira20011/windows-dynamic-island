@@ -219,7 +219,7 @@ fn spawn_agent_fs_watcher(hub: Arc<ActivityHub>, cancel: CancellationToken) {
                             if let Some(tail) = read_last_line(&path)
                                 && let Some(ev) = parse_agent_jsonl_line(agent_name, &tail)
                             {
-                                apply_agent_event(&hub, ev);
+                                apply_agent_event(&hub, &ev);
                                 last_agent_update = Some(Instant::now());
                             }
                         }
@@ -238,6 +238,13 @@ fn spawn_agent_fs_watcher(hub: Arc<ActivityHub>, cancel: CancellationToken) {
         });
 }
 
+/// Maximum simultaneous loopback webhook connections to bound memory & task count.
+const MAX_WEBHOOK_CONCURRENCY: usize = 8;
+/// Read timeout per loopback webhook connection so hung sockets cannot leak tasks.
+const WEBHOOK_READ_TIMEOUT: Duration = Duration::from_secs(2);
+const MAX_AGENT_NAME_CHARS: usize = 48;
+const MAX_AGENT_SUMMARY_CHARS: usize = 160;
+
 /// Zero-dependency loopback HTTP webhook on `127.0.0.1:47821` accepting `POST /agent` JSON
 /// payloads (`{"agentName":"Claude Code","summary":"Running tests","waitingApproval":false}`).
 fn spawn_agent_loopback_webhook(hub: Arc<ActivityHub>, cancel: CancellationToken) {
@@ -247,28 +254,46 @@ fn spawn_agent_loopback_webhook(hub: Arc<ActivityHub>, cancel: CancellationToken
         let Ok(listener) = tokio::net::TcpListener::bind("127.0.0.1:47821").await else {
             return;
         };
+        let permits = Arc::new(tokio::sync::Semaphore::new(MAX_WEBHOOK_CONCURRENCY));
         loop {
             tokio::select! {
                 () = cancel.cancelled() => break,
                 accepted = listener.accept() => {
                     let Ok((mut stream, _)) = accepted else { continue };
+                    let Ok(permit) = Arc::clone(&permits).try_acquire_owned() else {
+                        // Drop immediately under flood without spawning unbounded tasks.
+                        continue;
+                    };
                     let hub_ref = Arc::clone(&hub);
                     tokio::spawn(async move {
+                        let _permit = permit;
                         use tokio::io::{AsyncReadExt, AsyncWriteExt};
                         let mut buf = [0u8; 4096];
-                        if let Ok(n) = stream.read(&mut buf).await
-                            && n > 0
-                        {
-                            let req = String::from_utf8_lossy(&buf[..n]);
-                            if let Some((_, body)) = req.split_once("\r\n\r\n")
-                                && let Ok(ev) = serde_json::from_str::<AgentEvent>(body.trim())
-                            {
-                                apply_agent_event(&hub_ref, ev);
-                            }
-                            let _ = stream
-                                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
-                                .await;
+                        let read_res =
+                            tokio::time::timeout(WEBHOOK_READ_TIMEOUT, stream.read(&mut buf)).await;
+                        let Ok(Ok(n)) = read_res else {
+                            return;
+                        };
+                        if n == 0 {
+                            return;
                         }
+                        let req = String::from_utf8_lossy(&buf[..n]);
+                        let response: &[u8] = match parse_webhook_request(&req) {
+                            Ok(ev) => {
+                                apply_agent_event(&hub_ref, &ev);
+                                b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+                            }
+                            Err(WebhookReject::ForbiddenOrigin) => {
+                                b"HTTP/1.1 403 Forbidden\r\nContent-Length: 9\r\nConnection: close\r\n\r\nforbidden"
+                            }
+                            Err(WebhookReject::InvalidRoute) => {
+                                b"HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\nConnection: close\r\n\r\nnot found"
+                            }
+                            Err(WebhookReject::BadPayload) => {
+                                b"HTTP/1.1 400 Bad Request\r\nContent-Length: 11\r\nConnection: close\r\n\r\nbad request"
+                            }
+                        };
+                        let _ = stream.write_all(response).await;
                     });
                 }
             }
@@ -276,15 +301,57 @@ fn spawn_agent_loopback_webhook(hub: Arc<ActivityHub>, cancel: CancellationToken
     });
 }
 
-fn apply_agent_event(hub: &ActivityHub, ev: AgentEvent) {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WebhookReject {
+    ForbiddenOrigin,
+    InvalidRoute,
+    BadPayload,
+}
+
+fn parse_webhook_request(raw: &str) -> Result<AgentEvent, WebhookReject> {
+    let (head, body) = raw
+        .split_once("\r\n\r\n")
+        .ok_or(WebhookReject::BadPayload)?;
+    let mut lines = head.lines();
+    let request_line = lines.next().ok_or(WebhookReject::InvalidRoute)?;
+    let mut parts = request_line.split_whitespace();
+    let method = parts.next().unwrap_or_default();
+    let path = parts.next().unwrap_or_default();
+    if method != "POST" || path != "/agent" {
+        return Err(WebhookReject::InvalidRoute);
+    }
+
+    // Reject browser cross-origin / `no-cors` fetch requests to prevent web-page pill spoofing.
+    for header in lines {
+        if let Some((name, _)) = header.split_once(':')
+            && name.trim().eq_ignore_ascii_case("origin")
+        {
+            return Err(WebhookReject::ForbiddenOrigin);
+        }
+    }
+
+    serde_json::from_str::<AgentEvent>(body.trim()).map_err(|_| WebhookReject::BadPayload)
+}
+
+fn clamp_chars(s: &str, max_chars: usize) -> String {
+    s.trim().chars().take(max_chars).collect()
+}
+
+fn apply_agent_event(hub: &ActivityHub, ev: &AgentEvent) {
     if ev.finished {
         hub.remove(ActivityKey::AgentAttention);
     } else {
+        let agent_name = clamp_chars(&ev.agent_name, MAX_AGENT_NAME_CHARS);
+        let summary = clamp_chars(&ev.summary, MAX_AGENT_SUMMARY_CHARS);
         hub.upsert(
             ActivityKey::AgentAttention,
             Activity::AgentAttention {
-                agent_name: ev.agent_name,
-                summary: ev.summary,
+                agent_name: if agent_name.is_empty() {
+                    "AI Agent".into()
+                } else {
+                    agent_name
+                },
+                summary,
                 waiting_approval: ev.waiting_approval,
             },
         );
@@ -641,5 +708,37 @@ mod win32 {
 
     fn to_wide(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn webhook_parser_allows_local_cli_and_blocks_browser_origin_and_bad_routes() {
+        let valid = "POST /agent HTTP/1.1\r\nHost: 127.0.0.1:47821\r\nContent-Type: application/json\r\n\r\n{\"agentName\":\"Claude Code\",\"summary\":\"Running tests\"}";
+        let ev = parse_webhook_request(valid);
+        assert!(ev.is_ok());
+
+        let with_origin = "POST /agent HTTP/1.1\r\nHost: 127.0.0.1:47821\r\nOrigin: https://evil.example\r\n\r\n{\"agentName\":\"Spoof\",\"summary\":\"Fake\"}";
+        assert_eq!(
+            parse_webhook_request(with_origin),
+            Err(WebhookReject::ForbiddenOrigin)
+        );
+
+        let wrong_method = "GET /agent HTTP/1.1\r\nHost: 127.0.0.1:47821\r\n\r\n{}";
+        assert_eq!(
+            parse_webhook_request(wrong_method),
+            Err(WebhookReject::InvalidRoute)
+        );
+
+        let bad_json = "POST /agent HTTP/1.1\r\nHost: 127.0.0.1:47821\r\n\r\nnot-json";
+        assert_eq!(
+            parse_webhook_request(bad_json),
+            Err(WebhookReject::BadPayload)
+        );
+
+        assert_eq!(clamp_chars("  hello world  ", 5), "hello");
     }
 }

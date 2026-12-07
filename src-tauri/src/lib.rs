@@ -373,7 +373,17 @@ async fn pick_and_pin_app(state: State<'_, AppState>) -> Result<Vec<PinnedApp>, 
     reason = "tauri::command macro requires owned command parameters"
 )]
 #[tauri::command]
-fn launch_pinned_app(target_path: String) -> Result<(), String> {
+fn launch_pinned_app(id: i64, state: State<'_, AppState>) -> Result<(), String> {
+    let target_path = {
+        let store = state
+            .store
+            .lock()
+            .map_err(|_| "store lock poisoned".to_owned())?;
+        store
+            .find_pinned_app_path(id)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| "pinned app not found".to_owned())?
+    };
     dock::launch_app(&target_path)
 }
 
@@ -406,11 +416,24 @@ fn quit_app(state: State<'_, AppState>, app: AppHandle) {
     app.exit(0);
 }
 
-fn database_path(app: &AppHandle) -> PathBuf {
-    app.path()
-        .app_local_data_dir()
-        .unwrap_or_else(|_| PathBuf::from("."))
-        .join("island.db")
+fn database_path(app: &AppHandle) -> Result<PathBuf, std::io::Error> {
+    if let Ok(dir) = app.path().app_local_data_dir() {
+        return Ok(dir.join("island.db"));
+    }
+    if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA") {
+        return Ok(PathBuf::from(local_app_data)
+            .join("dev.thimira.windows-dynamic-island")
+            .join("island.db"));
+    }
+    if let Some(profile) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
+        return Ok(PathBuf::from(profile)
+            .join(".windows-dynamic-island")
+            .join("island.db"));
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::NotFound,
+        "unable to resolve private local data directory for island.db",
+    ))
 }
 
 fn init_tracing() {
@@ -463,7 +486,7 @@ pub fn run() {
             let app_handle = app.handle().clone();
             let cancel = CancellationToken::new();
 
-            let db_path = database_path(&app_handle);
+            let db_path = database_path(&app_handle)?;
             let store_inner = IslandStore::open(&db_path).map_err(|err| {
                 tracing::error!(error = %err, "failed to open local sqlite database");
                 std::io::Error::other(err.to_string())
