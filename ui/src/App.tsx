@@ -30,6 +30,7 @@ import {
   toggleClipboardPin,
   updateSettings,
 } from "./lib/bridge";
+import { createSpring, isSpringSettled, stepSpring } from "./lib/liquidSpring";
 import { buildTopNotchPath } from "./lib/notchGeometry";
 import {
   DEFAULT_SETTINGS,
@@ -54,8 +55,8 @@ const COMPACT_ACTIVE_W = 304;
 const COMPACT_H = 38;
 const STEALTH_W = 112;
 const STEALTH_H = 6;
-const EXPANDED_W = 684;
-const EXPANDED_H = 352;
+const EXPANDED_W = 688;
+const EXPANDED_H = 358;
 
 const PIXEL_SHIFT_ORBIT: ReadonlyArray<{ x: number; y: number }> = [
   { x: 0, y: 0 },
@@ -65,6 +66,16 @@ const PIXEL_SHIFT_ORBIT: ReadonlyArray<{ x: number; y: number }> = [
   { x: -2, y: 1 },
   { x: -2, y: 0 },
 ];
+
+const TEXT_INPUT_TYPES = new Set([
+  "text",
+  "search",
+  "url",
+  "email",
+  "password",
+  "number",
+  "tel",
+]);
 
 const EMPTY_MEDIA: MediaSnapshot = {
   title: "",
@@ -115,6 +126,16 @@ function findActiveLyric(lines: LyricLine[], posSecs: number): string | null {
   return lo > 0 ? lines[lo - 1].text : null;
 }
 
+function isKeyboardTextElement(target: EventTarget | null): boolean {
+  if (target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement) {
+    return true;
+  }
+  if (target instanceof HTMLInputElement) {
+    return TEXT_INPUT_TYPES.has(target.type);
+  }
+  return false;
+}
+
 export function App() {
   const [settings, setSettings] = useState<IslandSettings>(DEFAULT_SETTINGS);
   const [media, setMedia] = useState<MediaSnapshot>(EMPTY_MEDIA);
@@ -129,6 +150,7 @@ export function App() {
 
   const [hovered, setHovered] = useState(false);
   const [expanded, setExpanded] = useState(false);
+  const [renderExpandedLayer, setRenderExpandedLayer] = useState(false);
   const [pinned, setPinned] = useState(false);
   const [activeTab, setActiveTab] = useState<TabId>("home");
   const [notice, setNotice] = useState<string | null>(null);
@@ -138,6 +160,25 @@ export function App() {
   const leaveTimerRef = useRef<number | null>(null);
   const noticeTimerRef = useRef<number | null>(null);
 
+  // Zero-rerender spring morph DOM refs
+  const shellRef = useRef<HTMLDivElement | null>(null);
+  const svgRef = useRef<SVGSVGElement | null>(null);
+  const fillPathRef = useRef<SVGPathElement | null>(null);
+  const specPathRef = useRef<SVGPathElement | null>(null);
+  const rimPathRef = useRef<SVGPathElement | null>(null);
+  const innerRef = useRef<HTMLDivElement | null>(null);
+  const compactLayerRef = useRef<HTMLDivElement | null>(null);
+  const expandedLayerRef = useRef<HTMLDivElement | null>(null);
+
+  const springsRef = useRef({
+    w: createSpring(COMPACT_IDLE_W, 0.1, 0.8),
+    h: createSpring(COMPACT_H, 0.1, 0.8),
+    shoulderR: createSpring(13, 0.05, 0.4),
+    bottomR: createSpring(18, 0.05, 0.4),
+    expandT: createSpring(0, 0.002, 0.01),
+    rafId: 0,
+  });
+
   const showNotice = useCallback((msg: string) => {
     setNotice(msg);
     if (noticeTimerRef.current !== null) {
@@ -146,12 +187,17 @@ export function App() {
     noticeTimerRef.current = window.setTimeout(() => setNotice(null), 2200);
   }, []);
 
+  const hasMediaSession =
+    (media.status === "playing" || media.status === "paused") &&
+    (media.title.length > 0 || media.artist.length > 0);
+
+  // Keep cover-art dominant accent color across both Playing & Paused sessions.
   const accentHex = useMemo(() => {
-    if (media.accentHex && media.status === "playing") {
+    if (media.accentHex && hasMediaSession) {
       return media.accentHex;
     }
     return settings.surface === "frostedLight" ? "#d94660" : "#e85d75";
-  }, [media.accentHex, media.status, settings.surface]);
+  }, [media.accentHex, hasMediaSession, settings.surface]);
 
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", settings.theme);
@@ -213,7 +259,7 @@ export function App() {
     };
   }, []);
 
-  // Fetch synced lyrics only when track identity changes (backed by local SQLite cache).
+  // Fetch synced lyrics once per track identity (cached permanently in SQLite).
   useEffect(() => {
     if (!settings.syncedLyricsEnabled || !media.title || media.status === "none") {
       setLyrics([]);
@@ -231,9 +277,16 @@ export function App() {
     return () => {
       active = false;
     };
-  }, [media.title, media.artist, media.album, media.durationSecs, media.status, settings.syncedLyricsEnabled]);
+  }, [
+    media.title,
+    media.artist,
+    media.album,
+    media.durationSecs,
+    media.status,
+    settings.syncedLyricsEnabled,
+  ]);
 
-  // Lightweight 1 Hz playback position interpolation ONLY while playing & visible.
+  // Lightweight 1 Hz playback position interpolation ONLY while playing.
   useEffect(() => {
     if (media.status !== "playing" || media.durationSecs <= 0) return;
     const tick = () => {
@@ -245,12 +298,10 @@ export function App() {
     return () => window.clearInterval(id);
   }, [media.status, media.positionSecs, media.durationSecs, media.sampledAtMs]);
 
-  // Refresh WASAPI audio state immediately whenever expanded.
   useEffect(() => {
     if (expanded) refreshAudio();
   }, [expanded]);
 
-  // Hover-to-expand with short leave grace period.
   useEffect(() => {
     if (leaveTimerRef.current !== null) {
       window.clearTimeout(leaveTimerRef.current);
@@ -258,6 +309,7 @@ export function App() {
     }
     if (pinned || hovered) {
       setExpanded(true);
+      setRenderExpandedLayer(true);
     } else {
       leaveTimerRef.current = window.setTimeout(() => {
         setExpanded(false);
@@ -269,7 +321,6 @@ export function App() {
     };
   }, [hovered, pinned]);
 
-  // OLED Care idle timer: triggers Dim or Stealth Whisper collapse after idleTimeoutSecs.
   const hasHighPriorityActivity =
     activity.kind === "download" ||
     activity.kind === "agentAttention" ||
@@ -302,7 +353,6 @@ export function App() {
     hasHighPriorityActivity,
   ]);
 
-  // OLED Care 60-second Micro Pixel Shift orbit (0% CPU overhead).
   useEffect(() => {
     if (!settings.oledCare.enabled || !settings.oledCare.pixelShift || expanded) {
       return;
@@ -313,7 +363,6 @@ export function App() {
     return () => window.clearInterval(id);
   }, [settings.oledCare.enabled, settings.oledCare.pixelShift, expanded]);
 
-  // Escape unpins & collapses cleanly.
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
@@ -343,40 +392,135 @@ export function App() {
   );
 
   const scale = settings.scale;
-  const shoulderRadius = isStealthCollapsed ? 6 : expanded ? 18 : 13;
-  const bottomRadius = isStealthCollapsed ? 4 : expanded ? 24 : 18;
+  const targetShoulder = isStealthCollapsed ? 6 : expanded ? 18 : 13;
+  const targetBottom = isStealthCollapsed ? 4 : expanded ? 24 : 18;
+  const targetBodyW =
+    (expanded
+      ? EXPANDED_W
+      : isStealthCollapsed
+        ? STEALTH_W
+        : hasHighPriorityActivity
+          ? COMPACT_ACTIVE_W
+          : COMPACT_IDLE_W) * scale;
+  const targetBodyH =
+    (expanded ? EXPANDED_H : isStealthCollapsed ? STEALTH_H : COMPACT_H) * scale;
 
-  const baseBodyW = expanded
-    ? EXPANDED_W
-    : isStealthCollapsed
-      ? STEALTH_W
-      : hasHighPriorityActivity
-        ? COMPACT_ACTIVE_W
-        : COMPACT_IDLE_W;
-  const baseBodyH = expanded ? EXPANDED_H : isStealthCollapsed ? STEALTH_H : COMPACT_H;
-
-  const scaledW = Math.round(baseBodyW * scale);
-  const scaledH = Math.round(baseBodyH * scale);
-  const totalSvgW = scaledW + shoulderRadius * 2;
   const waveActive =
     settings.liquidWaveEnabled && media.status === "playing" && !isStealthCollapsed;
   const waveH = waveActive ? (expanded ? 14 : 10) : 0;
 
-  // Report generous hit target in stealth mode (22px tall) so hovering top-center wakes it effortlessly.
+  // Report live target hit-test region to Win32 overlay worker.
   useEffect(() => {
-    const x = (CANVAS_WIDTH - totalSvgW) * 0.5;
+    const totalW = Math.round(targetBodyW + targetShoulder * 2);
+    const x = (CANVAS_WIDTH - totalW) * 0.5;
     setHitRegion({
       x,
       y: 0,
-      width: totalSvgW,
-      height: Math.max(isStealthCollapsed ? 22 : scaledH, scaledH + waveH),
+      width: totalW,
+      height: Math.max(isStealthCollapsed ? 22 : Math.round(targetBodyH), Math.round(targetBodyH) + waveH),
     });
-  }, [totalSvgW, scaledH, waveH, isStealthCollapsed]);
+  }, [targetBodyW, targetBodyH, targetShoulder, waveH, isStealthCollapsed]);
 
-  const notchPath = useMemo(
-    () => buildTopNotchPath(scaledW, scaledH, shoulderRadius, bottomRadius),
-    [scaledW, scaledH, shoulderRadius, bottomRadius]
-  );
+  // 60-240 Hz Zero-Rerender Fluid Liquid Spring Morph Engine (0% CPU once settled!).
+  useEffect(() => {
+    const sp = springsRef.current;
+    sp.w.target = targetBodyW;
+    sp.h.target = targetBodyH;
+    sp.shoulderR.target = targetShoulder;
+    sp.bottomR.target = targetBottom;
+    sp.expandT.target = expanded ? 1 : 0;
+
+    const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const isOpening = expanded;
+    const stiffness = isOpening ? 310 : 380;
+    const damping = isOpening ? 24.8 : 34.5;
+
+    const applyToDom = () => {
+      const curW = Math.max(60, sp.w.value);
+      const curH = Math.max(4, sp.h.value);
+      const curShoulder = Math.max(2, sp.shoulderR.value);
+      const curBottom = Math.max(2, sp.bottomR.value);
+      const totalW = curW + curShoulder * 2;
+      const d = buildTopNotchPath(curW, curH, curShoulder, curBottom);
+
+      if (shellRef.current) {
+        shellRef.current.style.width = `${totalW.toFixed(2)}px`;
+        shellRef.current.style.height = `${(curH + waveH).toFixed(2)}px`;
+      }
+      if (svgRef.current) {
+        svgRef.current.setAttribute("width", totalW.toFixed(2));
+        svgRef.current.setAttribute("height", curH.toFixed(2));
+        svgRef.current.setAttribute("viewBox", `0 0 ${totalW.toFixed(2)} ${curH.toFixed(2)}`);
+      }
+      if (fillPathRef.current) fillPathRef.current.setAttribute("d", d);
+      if (specPathRef.current) specPathRef.current.setAttribute("d", d);
+      if (rimPathRef.current) rimPathRef.current.setAttribute("d", d);
+      if (innerRef.current) {
+        innerRef.current.style.width = `${curW.toFixed(2)}px`;
+        innerRef.current.style.height = `${curH.toFixed(2)}px`;
+      }
+
+      const t = Math.max(0, Math.min(1, sp.expandT.value));
+      const compactAlpha = Math.max(0, Math.min(1, 1 - t * 2.5));
+      const expandedAlpha = Math.max(0, Math.min(1, (t - 0.25) / 0.75));
+
+      if (compactLayerRef.current) {
+        compactLayerRef.current.style.opacity = compactAlpha.toFixed(3);
+        compactLayerRef.current.style.pointerEvents = compactAlpha > 0.3 ? "auto" : "none";
+      }
+      if (expandedLayerRef.current) {
+        expandedLayerRef.current.style.opacity = expandedAlpha.toFixed(3);
+        expandedLayerRef.current.style.pointerEvents = expandedAlpha > 0.35 ? "auto" : "none";
+        const lift = (1 - expandedAlpha) * -5;
+        const sc = 0.965 + 0.035 * expandedAlpha;
+        expandedLayerRef.current.style.transform = `translate3d(0, ${lift.toFixed(2)}px, 0) scale(${sc.toFixed(4)})`;
+      }
+    };
+
+    if (reducedMotion) {
+      sp.w.value = sp.w.target;
+      sp.h.value = sp.h.target;
+      sp.shoulderR.value = sp.shoulderR.target;
+      sp.bottomR.value = sp.bottomR.target;
+      sp.expandT.value = sp.expandT.target;
+      applyToDom();
+      if (!expanded) setRenderExpandedLayer(false);
+      return;
+    }
+
+    if (sp.rafId) cancelAnimationFrame(sp.rafId);
+    let lastTime = performance.now();
+
+    const frame = (now: number) => {
+      const dt = (now - lastTime) / 1000;
+      lastTime = now;
+
+      const s1 = stepSpring(sp.w, dt, stiffness, damping);
+      const s2 = stepSpring(sp.h, dt, stiffness, damping);
+      const s3 = stepSpring(sp.shoulderR, dt, stiffness, damping);
+      const s4 = stepSpring(sp.bottomR, dt, stiffness, damping);
+      const s5 = stepSpring(sp.expandT, dt, stiffness, damping);
+
+      applyToDom();
+
+      if (s1 && s2 && s3 && s4 && s5) {
+        sp.rafId = 0;
+        if (!expanded && isSpringSettled(sp.expandT)) {
+          setRenderExpandedLayer(false);
+        }
+        return;
+      }
+      sp.rafId = requestAnimationFrame(frame);
+    };
+
+    sp.rafId = requestAnimationFrame(frame);
+    return () => {
+      if (sp.rafId) {
+        cancelAnimationFrame(sp.rafId);
+        sp.rafId = 0;
+      }
+    };
+  }, [targetBodyW, targetBodyH, targetShoulder, targetBottom, expanded, waveH]);
 
   const isGlassSurface = settings.surface !== "oledBlack";
   const showCollapsedRim = !settings.oledCare.enabled || expanded || isGlassSurface;
@@ -406,36 +550,45 @@ export function App() {
         onMouseLeave: () => setHovered(false),
       };
 
+  const spNow = springsRef.current;
+  const renderW = Math.max(60, spNow.w.value);
+  const renderH = Math.max(4, spNow.h.value);
+  const renderShoulder = Math.max(2, spNow.shoulderR.value);
+  const renderBottom = Math.max(2, spNow.bottomR.value);
+  const initialTotalW = renderW + renderShoulder * 2;
+  const initialPath = buildTopNotchPath(renderW, renderH, renderShoulder, renderBottom);
+
   return (
     <div className="flex h-full w-full items-start justify-center bg-transparent">
       <div
+        ref={shellRef}
         {...browserDevProps}
         onFocusCapture={(e) => {
-          if (
-            e.target instanceof HTMLInputElement ||
-            e.target instanceof HTMLTextAreaElement ||
-            e.target instanceof HTMLSelectElement
-          ) {
+          // Only activate keyboard focus for real text inputs — never range sliders or buttons.
+          if (isKeyboardTextElement(e.target)) {
             setTypingFocus(true);
           }
         }}
-        onBlurCapture={() => setTypingFocus(false)}
-        className={`relative flex flex-col items-center ${
-          expanded ? "island-spring" : "island-spring-closing"
-        }`}
+        onBlurCapture={(e) => {
+          if (isKeyboardTextElement(e.target)) {
+            setTypingFocus(false);
+          }
+        }}
+        className="relative flex flex-col items-center will-change-[width,height]"
         style={{
-          width: totalSvgW,
-          height: scaledH + waveH,
+          width: initialTotalW,
+          height: renderH + waveH,
           filter: isStealthCollapsed
             ? "none"
-            : "drop-shadow(0 12px 24px rgba(0, 0, 0, 0.36))",
+            : "drop-shadow(0 14px 28px rgba(0, 0, 0, 0.4))",
         }}
       >
-        {/* Flush y=0 Concave Shoulder Fillet Notch Silhouette + Liquid Glass Specular Rim */}
+        {/* Dynamic Zero-Rerender Concave Notch SVG Silhouette */}
         <svg
-          width={totalSvgW}
-          height={scaledH}
-          viewBox={`0 0 ${totalSvgW} ${scaledH}`}
+          ref={svgRef}
+          width={initialTotalW}
+          height={renderH}
+          viewBox={`0 0 ${initialTotalW} ${renderH}`}
           className="pointer-events-none absolute top-0 left-0 block"
           aria-hidden="true"
         >
@@ -446,173 +599,201 @@ export function App() {
               <stop offset="100%" stopColor="var(--island-shell-rim)" />
             </linearGradient>
           </defs>
-          <path d={notchPath} fill="var(--island-shell)" />
-          {isGlassSurface && !isStealthCollapsed && (
-            <path d={notchPath} fill="url(#glassSpecular)" opacity="0.42" />
-          )}
-          {showCollapsedRim && !isStealthCollapsed && (
-            <path
-              d={notchPath}
-              fill="none"
-              stroke="var(--island-shell-rim)"
-              strokeWidth="1"
-            />
-          )}
+          <path ref={fillPathRef} d={initialPath} fill="var(--island-shell)" />
+          <path
+            ref={specPathRef}
+            d={initialPath}
+            fill="url(#glassSpecular)"
+            opacity={isGlassSurface && !isStealthCollapsed ? 0.42 : 0}
+          />
+          <path
+            ref={rimPathRef}
+            d={initialPath}
+            fill="none"
+            stroke="var(--island-shell-rim)"
+            strokeWidth="1"
+            opacity={showCollapsedRim && !isStealthCollapsed ? 1 : 0}
+          />
         </svg>
 
-        {/* Scaled Inner Content Layer */}
+        {/* Clipped Inner Viewport with Dual Cross-Fading Compact & Expanded Layers */}
         <div
+          ref={innerRef}
           className="relative z-10 overflow-hidden"
           style={{
-            width: scaledW,
-            height: scaledH,
+            width: renderW,
+            height: renderH,
           }}
         >
-          {isStealthCollapsed ? (
-            <div className="flex h-full w-full items-center justify-center">
-              <span
-                className="h-[2px] w-12 rounded-full opacity-25"
-                style={{ backgroundColor: "var(--island-text-secondary)" }}
-              />
-            </div>
-          ) : (
+          {/* Compact / Stealth Layer */}
+          <div
+            ref={compactLayerRef}
+            className="absolute inset-0 will-change-[opacity]"
+            style={{ opacity: expanded ? 0 : 1 }}
+          >
+            {isStealthCollapsed ? (
+              <div className="flex h-full w-full items-center justify-center">
+                <span
+                  className="h-[2px] w-12 rounded-full opacity-25"
+                  style={{ backgroundColor: "var(--island-text-secondary)" }}
+                />
+              </div>
+            ) : (
+              <div
+                onClick={() => setPinned(true)}
+                className="h-full w-full cursor-pointer"
+                style={{
+                  width: hasHighPriorityActivity ? COMPACT_ACTIVE_W : COMPACT_IDLE_W,
+                  height: COMPACT_H,
+                  transform: `scale(${scale})`,
+                  transformOrigin: "top left",
+                }}
+              >
+                <CompactPill
+                  activity={activity}
+                  media={media}
+                  telemetry={telemetry}
+                  character={settings.character}
+                  accentHex={accentHex}
+                  hovered={hovered}
+                  activeLyric={activeLyric}
+                  oledDimmed={isOledDimmed}
+                  pixelShift={
+                    settings.oledCare.enabled && settings.oledCare.pixelShift
+                      ? PIXEL_SHIFT_ORBIT[shiftStep]
+                      : PIXEL_SHIFT_ORBIT[0]
+                  }
+                />
+              </div>
+            )}
+          </div>
+
+          {/* Expanded Multi-Tab Hub Layer (unmounted completely once collapsed to save memory/paint) */}
+          {renderExpandedLayer && (
             <div
+              ref={expandedLayerRef}
+              className="absolute top-0 left-0 will-change-[opacity,transform]"
               style={{
-                width: baseBodyW,
-                height: baseBodyH,
-                transform: `scale(${scale})`,
-                transformOrigin: "top left",
+                width: EXPANDED_W * scale,
+                height: EXPANDED_H * scale,
+                transformOrigin: "top center",
               }}
             >
-              {expanded ? (
-                <div className="flex h-full w-full flex-col px-4 pt-3 pb-3.5">
-                  <HeaderNav
-                    activeTab={activeTab}
-                    pinned={pinned}
-                    onSelectTab={setActiveTab}
-                    onTogglePin={() => setPinned((p) => !p)}
-                  />
+              <div
+                className="flex flex-col px-4 pt-3 pb-3.5"
+                style={{
+                  width: EXPANDED_W,
+                  height: EXPANDED_H,
+                  transform: `scale(${scale})`,
+                  transformOrigin: "top left",
+                }}
+              >
+                <HeaderNav
+                  activeTab={activeTab}
+                  pinned={pinned}
+                  clipboardCount={clipboard.length}
+                  onSelectTab={setActiveTab}
+                  onTogglePin={() => setPinned((p) => !p)}
+                />
 
-                  <main className="flex-1 overflow-hidden">
-                    {activeTab === "home" && (
-                      <HomeTab
-                        media={media}
-                        audio={audio}
-                        telemetry={telemetry}
-                        pinnedApps={pinnedApps}
-                        accentHex={accentHex}
-                        livePositionSecs={livePosSecs}
-                        activeLyric={activeLyric}
-                        onMediaCommand={handleMediaCommand}
-                        onSetVolume={(pct) => {
-                          setAudio((prev) => ({
-                            ...prev,
-                            volumePercent: pct,
-                            muted: pct === 0 ? prev.muted : false,
-                          }));
-                          setAudioVolume(pct);
-                        }}
-                        onToggleMute={() => {
-                          setAudio((prev) => ({ ...prev, muted: !prev.muted }));
-                          toggleAudioMute();
-                        }}
-                        onSelectAudioDevice={(id) => setAudioDevice(id)}
-                        onStripPlainText={() => {
-                          void stripClipboardPlainText().then((ok) =>
-                            showNotice(
-                              ok ? "Clipboard stripped to plain text" : "No text on clipboard"
-                            )
-                          );
-                        }}
-                        onPinApp={() => {
-                          void pickAndPinApp().then((apps) => setPinnedApps(apps));
-                        }}
-                        onLaunchApp={(path) => {
-                          void launchPinnedApp(path).catch((e) => showNotice(String(e)));
-                        }}
-                        onRemoveApp={(id) => {
-                          void removePinnedApp(id).then((apps) => {
-                            setPinnedApps(apps);
-                            showNotice("App unpinned");
-                          });
-                        }}
-                        onNotice={showNotice}
-                      />
-                    )}
-                    {activeTab === "clipboard" && (
-                      <ClipboardTab
-                        items={clipboard}
-                        onPaste={handlePasteText}
-                        onTogglePin={(id) => {
-                          void toggleClipboardPin(id).then(setClipboard);
-                        }}
-                        onDelete={(id) => {
-                          void deleteClipboardItem(id).then(setClipboard);
-                        }}
-                        onClearUnpinned={() => {
-                          void clearUnpinnedClipboard().then((next) => {
-                            setClipboard(next);
-                            showNotice("Cleared unpinned history");
-                          });
-                        }}
-                      />
-                    )}
-                    {activeTab === "textTools" && (
-                      <TextToolsTab
-                        latestClipText={clipboard[0]?.contentText ?? null}
-                        onPasteIntoActive={handlePasteText}
-                        onNotice={showNotice}
-                      />
-                    )}
-                    {activeTab === "settings" && (
-                      <SettingsTab
-                        settings={settings}
-                        monitors={monitors}
-                        onChange={handleSettingsChange}
-                        onQuit={quitApp}
-                      />
-                    )}
-                    {activeTab !== "home" &&
-                      activeTab !== "clipboard" &&
-                      activeTab !== "textTools" &&
-                      activeTab !== "settings" && <UpcomingTab tab={activeTab} />}
-                  </main>
-
-                  {notice && (
-                    <div
-                      className="pointer-events-none absolute right-4 bottom-3 z-20 rounded-full px-3 py-1 text-[11px] font-medium shadow-md"
-                      style={{
-                        backgroundColor: "var(--island-surface-active)",
-                        color: "var(--island-text-primary)",
-                        border: "1px solid var(--island-hairline)",
+                <main className="flex-1 overflow-hidden">
+                  {activeTab === "home" && (
+                    <HomeTab
+                      media={media}
+                      audio={audio}
+                      telemetry={telemetry}
+                      pinnedApps={pinnedApps}
+                      accentHex={accentHex}
+                      livePositionSecs={livePosSecs}
+                      activeLyric={activeLyric}
+                      onMediaCommand={handleMediaCommand}
+                      onSetVolume={(pct) => {
+                        setAudio((prev) => ({
+                          ...prev,
+                          volumePercent: pct,
+                          muted: pct === 0 ? prev.muted : false,
+                        }));
+                        setAudioVolume(pct);
                       }}
-                    >
-                      {notice}
-                    </div>
+                      onToggleMute={() => {
+                        setAudio((prev) => ({ ...prev, muted: !prev.muted }));
+                        toggleAudioMute();
+                      }}
+                      onSelectAudioDevice={(id) => setAudioDevice(id)}
+                      onStripPlainText={() => {
+                        void stripClipboardPlainText().then((ok) =>
+                          showNotice(
+                            ok ? "Clipboard stripped to plain text" : "No text on clipboard"
+                          )
+                        );
+                      }}
+                      onPinApp={() => {
+                        void pickAndPinApp().then((apps) => setPinnedApps(apps));
+                      }}
+                      onLaunchApp={(path) => {
+                        void launchPinnedApp(path).catch((e) => showNotice(String(e)));
+                      }}
+                      onRemoveApp={(id) => {
+                        void removePinnedApp(id).then((apps) => {
+                          setPinnedApps(apps);
+                          showNotice("App unpinned");
+                        });
+                      }}
+                      onNotice={showNotice}
+                    />
                   )}
-                </div>
-              ) : (
-                <div
-                  onClick={() => setPinned(true)}
-                  className="h-full w-full cursor-pointer"
-                >
-                  <CompactPill
-                    activity={activity}
-                    media={media}
-                    telemetry={telemetry}
-                    character={settings.character}
-                    accentHex={accentHex}
-                    hovered={hovered}
-                    activeLyric={activeLyric}
-                    oledDimmed={isOledDimmed}
-                    pixelShift={
-                      settings.oledCare.enabled && settings.oledCare.pixelShift
-                        ? PIXEL_SHIFT_ORBIT[shiftStep]
-                        : PIXEL_SHIFT_ORBIT[0]
-                    }
-                  />
-                </div>
-              )}
+                  {activeTab === "clipboard" && (
+                    <ClipboardTab
+                      items={clipboard}
+                      onPaste={handlePasteText}
+                      onTogglePin={(id) => {
+                        void toggleClipboardPin(id).then(setClipboard);
+                      }}
+                      onDelete={(id) => {
+                        void deleteClipboardItem(id).then(setClipboard);
+                      }}
+                      onClearUnpinned={() => {
+                        void clearUnpinnedClipboard().then((next) => {
+                          setClipboard(next);
+                          showNotice("Cleared unpinned history");
+                        });
+                      }}
+                    />
+                  )}
+                  {activeTab === "textTools" && (
+                    <TextToolsTab
+                      latestClipText={clipboard[0]?.contentText ?? null}
+                      onPasteIntoActive={handlePasteText}
+                      onNotice={showNotice}
+                    />
+                  )}
+                  {activeTab === "settings" && (
+                    <SettingsTab
+                      settings={settings}
+                      monitors={monitors}
+                      onChange={handleSettingsChange}
+                      onQuit={quitApp}
+                    />
+                  )}
+                  {activeTab !== "home" &&
+                    activeTab !== "clipboard" &&
+                    activeTab !== "textTools" &&
+                    activeTab !== "settings" && <UpcomingTab tab={activeTab} />}
+                </main>
+
+                {notice && (
+                  <div
+                    className="tab-enter pointer-events-none absolute right-4 bottom-3 z-20 rounded-full px-3 py-1 text-[11px] font-medium shadow-lg"
+                    style={{
+                      backgroundColor: "var(--island-surface-active)",
+                      color: "var(--island-text-primary)",
+                      border: "1px solid var(--island-hairline)",
+                    }}
+                  >
+                    {notice}
+                  </div>
+                )}
+              </div>
             </div>
           )}
         </div>
@@ -621,10 +802,10 @@ export function App() {
         {waveActive && (
           <div
             className="pointer-events-none relative z-10 -mt-[2px]"
-            style={{ width: Math.max(40, scaledW - bottomRadius) }}
+            style={{ width: Math.max(40, Math.round(targetBodyW - targetBottom)) }}
           >
             <LiquidWave
-              width={Math.max(40, scaledW - bottomRadius)}
+              width={Math.max(40, Math.round(targetBodyW - targetBottom))}
               active={waveActive}
               accentHex={accentHex}
               compact={!expanded}

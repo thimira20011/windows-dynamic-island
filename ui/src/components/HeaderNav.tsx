@@ -15,6 +15,7 @@ import type { TabId } from "../types";
 interface HeaderNavProps {
   activeTab: TabId;
   pinned: boolean;
+  clipboardCount: number;
   onSelectTab: (tab: TabId) => void;
   onTogglePin: () => void;
 }
@@ -37,32 +38,41 @@ const NAV_ITEMS: ReadonlyArray<{
 export function HeaderNav({
   activeTab,
   pinned,
+  clipboardCount,
   onSelectTab,
   onTogglePin,
 }: HeaderNavProps) {
   return (
-    <header className="flex items-center justify-between gap-2 pb-3">
+    <header className="flex items-center justify-between gap-2 pb-2.5">
       <nav className="flex items-center gap-1" aria-label="Island sections">
         {NAV_ITEMS.map(({ id, label, Icon }) => {
           const isActive = activeTab === id;
+          const showBadge = id === "clipboard" && clipboardCount > 0 && !isActive;
           return (
             <button
               key={id}
               type="button"
               onClick={() => onSelectTab(id)}
               title={label}
-              className="flex h-8 cursor-pointer items-center gap-1.5 rounded-full transition-colors duration-150"
+              className="relative flex h-8 cursor-pointer items-center gap-1.5 rounded-full transition-all duration-200 hover:bg-[var(--island-surface-hover)] active:scale-95"
               style={{
-                paddingInline: isActive ? "12px" : "8px",
-                backgroundColor: isActive ? "var(--island-surface-active)" : "transparent",
+                paddingInline: isActive ? "12px" : "9px",
+                backgroundColor: isActive ? "var(--island-surface-active)" : undefined,
                 color: isActive
                   ? "var(--island-text-primary)"
                   : "var(--island-text-secondary)",
+                boxShadow: isActive ? "inset 0 1px 0 var(--island-shell-specular)" : "none",
               }}
             >
-              <Icon className="h-[15px] w-[15px] shrink-0" strokeWidth={1.75} />
+              <Icon className="h-[15px] w-[15px] shrink-0" strokeWidth={1.8} />
               {isActive && (
                 <span className="text-[12px] font-semibold tracking-[-0.01em]">{label}</span>
+              )}
+              {showBadge && (
+                <span
+                  className="absolute top-1.5 right-1.5 h-1.5 w-1.5 rounded-full"
+                  style={{ backgroundColor: "var(--island-accent-dynamic)" }}
+                />
               )}
             </button>
           );
@@ -70,21 +80,26 @@ export function HeaderNav({
       </nav>
 
       {/* Right utility cluster: Pin + Settings (Voice-to-Text intentionally omitted) */}
-      <div className="flex items-center gap-1.5">
+      <div className="flex items-center gap-1">
+        <span
+          className="mr-1 h-4 w-[1px]"
+          style={{ backgroundColor: "var(--island-hairline)" }}
+          aria-hidden="true"
+        />
         <button
           type="button"
           onClick={onTogglePin}
           title={pinned ? "Unpin island" : "Pin island open"}
-          className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full transition-colors duration-150"
+          className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full transition-all duration-200 hover:bg-[var(--island-surface-hover)] active:scale-90"
           style={{
-            backgroundColor: pinned ? "var(--island-surface-active)" : "transparent",
+            backgroundColor: pinned ? "var(--island-surface-active)" : undefined,
             color: pinned ? "var(--island-text-primary)" : "var(--island-text-secondary)",
           }}
         >
           <Pin
-            className="h-[15px] w-[15px] transition-transform duration-150"
+            className="h-[15px] w-[15px] transition-transform duration-200"
             style={{ transform: pinned ? "rotate(45deg)" : "none" }}
-            strokeWidth={1.75}
+            strokeWidth={1.8}
           />
         </button>
 
@@ -92,17 +107,17 @@ export function HeaderNav({
           type="button"
           onClick={() => onSelectTab(activeTab === "settings" ? "home" : "settings")}
           title="Settings"
-          className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full transition-colors duration-150"
+          className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full transition-all duration-200 hover:bg-[var(--island-surface-hover)] active:scale-90"
           style={{
             backgroundColor:
-              activeTab === "settings" ? "var(--island-surface-active)" : "transparent",
+              activeTab === "settings" ? "var(--island-surface-active)" : undefined,
             color:
               activeTab === "settings"
                 ? "var(--island-text-primary)"
                 : "var(--island-text-secondary)",
           }}
         >
-          <Settings2 className="h-[15px] w-[15px]" strokeWidth={1.75} />
+          <Settings2 className="h-[15px] w-[15px]" strokeWidth={1.8} />
         </button>
       </div>
     </header>

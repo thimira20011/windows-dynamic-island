@@ -1,4 +1,4 @@
-import { ClipboardPaste, Copy } from "lucide-react";
+import { ClipboardPaste, Copy, Eraser } from "lucide-react";
 import { useEffect, useState } from "react";
 import { analyzeTextTool, transformTextTool } from "../lib/bridge";
 import type { TextStats, TextTransformKind } from "../types";
@@ -60,14 +60,14 @@ export function TextToolsTab({
   };
 
   return (
-    <div className="flex h-[256px] flex-col gap-2">
+    <div className="tab-enter flex h-[264px] flex-col gap-2">
       <div className="flex flex-wrap gap-1.5">
         {TRANSFORMS.map(({ kind, label }) => (
           <button
             key={kind}
             type="button"
             onClick={() => void applyTransform(kind)}
-            className="cursor-pointer rounded-[8px] px-2 py-1 text-[11px] font-medium text-[var(--island-text-primary)] transition-colors hover:bg-[var(--island-surface-hover)] active:scale-95"
+            className="cursor-pointer rounded-[8px] px-2 py-1 text-[11px] font-medium text-[var(--island-text-primary)] transition-all duration-150 hover:bg-[var(--island-surface-hover)] active:scale-95"
             style={{
               backgroundColor: "var(--island-surface)",
               border: "1px solid var(--island-hairline)",
@@ -82,7 +82,7 @@ export function TextToolsTab({
         value={text}
         onChange={(e) => setText(e.target.value)}
         placeholder="Type or load text from clipboard to transform offline…"
-        className="island-scroll font-mono-tabular flex-1 resize-none rounded-[12px] p-2.5 text-[12px] text-[var(--island-text-primary)] placeholder:text-[var(--island-text-muted)] outline-none select-text"
+        className="island-scroll font-mono-tabular flex-1 resize-none rounded-[13px] p-3 text-[12px] leading-relaxed text-[var(--island-text-primary)] placeholder:text-[var(--island-text-muted)] outline-none select-text"
         style={{
           backgroundColor: "var(--island-surface)",
           border: "1px solid var(--island-hairline)",
@@ -94,11 +94,21 @@ export function TextToolsTab({
           {stats.chars} chars · {stats.words} words · {stats.lines} lines · {stats.bytes} B
         </span>
         <div className="flex items-center gap-1.5">
+          {text.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setText("")}
+              className="flex cursor-pointer items-center gap-1 rounded-[8px] px-2 py-1 font-medium text-[var(--island-text-muted)] hover:bg-[var(--island-surface-hover)] hover:text-[var(--island-text-primary)]"
+              title="Clear scratchpad"
+            >
+              <Eraser className="h-3 w-3" strokeWidth={1.8} />
+            </button>
+          )}
           {latestClipText && (
             <button
               type="button"
               onClick={() => setText(latestClipText)}
-              className="flex cursor-pointer items-center gap-1 rounded-[8px] px-2 py-1 font-medium text-[var(--island-text-secondary)] hover:bg-[var(--island-surface-hover)] hover:text-[var(--island-text-primary)]"
+              className="flex cursor-pointer items-center gap-1 rounded-[8px] px-2.5 py-1 font-medium text-[var(--island-text-secondary)] transition-colors hover:bg-[var(--island-surface-hover)] hover:text-[var(--island-text-primary)]"
               style={{
                 backgroundColor: "var(--island-surface)",
                 border: "1px solid var(--island-hairline)",
@@ -115,7 +125,7 @@ export function TextToolsTab({
               onPasteIntoActive(text);
               onNotice("Pasted into active window");
             }}
-            className="flex cursor-pointer items-center gap-1 rounded-[8px] px-2.5 py-1 font-semibold transition-opacity hover:opacity-90 disabled:opacity-40"
+            className="flex cursor-pointer items-center gap-1 rounded-[8px] px-2.5 py-1 font-semibold transition-all hover:opacity-90 active:scale-95 disabled:opacity-40"
             style={{
               backgroundColor: "var(--island-play-bg)",
               color: "var(--island-play-fg)",

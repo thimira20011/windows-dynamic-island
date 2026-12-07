@@ -3,7 +3,7 @@ import {
   Monitor,
   Music,
   Power,
-  ShieldAlert,
+  ShieldCheck,
   Sparkles,
   Waves,
 } from "lucide-react";
@@ -13,6 +13,7 @@ import type {
   OledIdleBehavior,
   SurfaceMaterial,
 } from "../types";
+import { FluidSlider } from "./FluidSlider";
 
 interface SettingsTabProps {
   settings: IslandSettings;
@@ -21,10 +22,22 @@ interface SettingsTabProps {
   onQuit: () => void;
 }
 
-const SURFACES: ReadonlyArray<{ id: SurfaceMaterial; label: string }> = [
-  { id: "oledBlack", label: "OLED Black" },
-  { id: "liquidGlassDark", label: "Liquid Glass" },
-  { id: "frostedLight", label: "Frosted Light" },
+const SURFACES: ReadonlyArray<{
+  id: SurfaceMaterial;
+  label: string;
+  swatch: string;
+}> = [
+  { id: "oledBlack", label: "OLED Black", swatch: "#000000" },
+  {
+    id: "liquidGlassDark",
+    label: "Liquid Glass",
+    swatch: "linear-gradient(135deg, #2b3245, #0e121b)",
+  },
+  {
+    id: "frostedLight",
+    label: "Daylight",
+    swatch: "linear-gradient(135deg, #ffffff, #d9e0ec)",
+  },
 ];
 
 const IDLE_MODES: ReadonlyArray<{ id: OledIdleBehavior; label: string }> = [
@@ -51,22 +64,29 @@ export function SettingsTab({
   };
 
   return (
-    <div className="grid h-[256px] grid-cols-2 gap-2.5">
+    <div className="tab-enter grid h-[264px] grid-cols-2 gap-2.5">
       {/* Left column: Surface Material & Hardware OLED Burn-In Care */}
       <div
-        className="island-scroll flex flex-col gap-2.5 overflow-y-auto rounded-[16px] p-3"
+        className="island-scroll flex flex-col gap-2.5 overflow-y-auto rounded-[17px] p-3.5"
         style={{
           backgroundColor: "var(--island-surface)",
           border: "1px solid var(--island-hairline)",
         }}
       >
-        <div className="text-[10.5px] font-bold tracking-[0.06em] text-[var(--island-text-secondary)] uppercase">
-          Surface & OLED Care
+        <div className="flex items-center justify-between">
+          <span className="text-[10.5px] font-bold tracking-[0.07em] text-[var(--island-text-secondary)] uppercase">
+            Surface & OLED Care
+          </span>
+          {settings.oledCare.enabled && (
+            <span className="rounded-full bg-emerald-500/15 px-2 py-[1px] text-[10px] font-semibold text-emerald-400">
+              OLED Safe
+            </span>
+          )}
         </div>
 
-        {/* Surface Material Picker */}
-        <div className="grid grid-cols-3 gap-1 rounded-[10px] bg-black/25 p-0.5">
-          {SURFACES.map(({ id, label }) => {
+        {/* Surface Material Picker with live preview swatches */}
+        <div className="grid grid-cols-3 gap-1.5 rounded-[11px] bg-black/25 p-1">
+          {SURFACES.map(({ id, label, swatch }) => {
             const active = settings.surface === id;
             return (
               <button
@@ -78,7 +98,7 @@ export function SettingsTab({
                     theme: id === "frostedLight" ? "light" : "dark",
                   })
                 }
-                className="cursor-pointer rounded-[8px] py-1.5 text-[11px] font-semibold transition-colors"
+                className="flex cursor-pointer items-center justify-center gap-1.5 rounded-[8px] py-1.5 text-[10.5px] font-semibold transition-all duration-150"
                 style={{
                   backgroundColor: active
                     ? "var(--island-surface-active)"
@@ -88,6 +108,10 @@ export function SettingsTab({
                     : "var(--island-text-secondary)",
                 }}
               >
+                <span
+                  className="h-2.5 w-2.5 shrink-0 rounded-full ring-1 ring-white/25"
+                  style={{ background: swatch }}
+                />
                 {label}
               </button>
             );
@@ -95,7 +119,7 @@ export function SettingsTab({
         </div>
 
         <ToggleRow
-          icon={<ShieldAlert className="h-3.5 w-3.5 text-emerald-400" strokeWidth={1.75} />}
+          icon={<ShieldCheck className="h-3.5 w-3.5 text-emerald-400" strokeWidth={1.85} />}
           label="OLED Burn-In Care"
           checked={settings.oledCare.enabled}
           onToggle={(v) => patchOled({ enabled: v })}
@@ -111,7 +135,7 @@ export function SettingsTab({
             />
 
             <div className="flex items-center justify-between gap-2">
-              <span className="text-[12px] font-medium">Idle Protection</span>
+              <span className="text-[12px] font-medium">Idle Mode</span>
               <div className="flex rounded-full bg-black/25 p-0.5">
                 {IDLE_MODES.map(({ id, label }) => (
                   <button
@@ -168,36 +192,34 @@ export function SettingsTab({
           </>
         )}
 
-        {/* Scale slider */}
-        <div className="flex flex-col gap-1">
-          <div className="flex items-center justify-between text-[12px]">
-            <span className="font-medium">Scale</span>
-            <span className="font-mono-tabular text-[11px] text-[var(--island-text-secondary)]">
-              {Math.round(settings.scale * 100)}%
-            </span>
-          </div>
-          <input
-            type="range"
+        {/* Custom Non-Focus-Stealing Scale Slider */}
+        <div className="flex items-center gap-2.5 pt-0.5">
+          <span className="shrink-0 text-[12px] font-medium">Scale</span>
+          <FluidSlider
+            value={settings.scale}
             min={0.85}
             max={1.15}
             step={0.05}
-            value={settings.scale}
-            onChange={(e) => patch({ scale: Number(e.target.value) })}
-            className="h-1.5 w-full cursor-pointer accent-[var(--island-accent-dynamic)]"
+            ariaLabel="Island Scale"
+            accentColor="var(--island-accent-dynamic)"
+            onChange={(nextScale) => patch({ scale: nextScale })}
           />
+          <span className="font-mono-tabular w-9 text-right text-[11px] text-[var(--island-text-secondary)]">
+            {Math.round(settings.scale * 100)}%
+          </span>
         </div>
       </div>
 
-      {/* Right column: Behavior, Media & System */}
+      {/* Right column: Display, Media & System */}
       <div
-        className="island-scroll flex flex-col justify-between gap-2.5 overflow-y-auto rounded-[16px] p-3"
+        className="island-scroll flex flex-col justify-between gap-2.5 overflow-y-auto rounded-[17px] p-3.5"
         style={{
           backgroundColor: "var(--island-surface)",
           border: "1px solid var(--island-hairline)",
         }}
       >
         <div className="flex flex-col gap-2.5">
-          <div className="text-[10.5px] font-bold tracking-[0.06em] text-[var(--island-text-secondary)] uppercase">
+          <div className="text-[10.5px] font-bold tracking-[0.07em] text-[var(--island-text-secondary)] uppercase">
             Display & Media
           </div>
 
@@ -206,7 +228,10 @@ export function SettingsTab({
               htmlFor="monitor-select"
               className="inline-flex items-center gap-1.5 text-[12px] font-medium"
             >
-              <Monitor className="h-3.5 w-3.5 text-[var(--island-text-secondary)]" strokeWidth={1.75} />
+              <Monitor
+                className="h-3.5 w-3.5 text-[var(--island-text-secondary)]"
+                strokeWidth={1.75}
+              />
               Display
             </label>
             <select
@@ -292,11 +317,11 @@ export function SettingsTab({
         <button
           type="button"
           onClick={onQuit}
-          className="flex h-7 w-full shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-[9px] text-[11.5px] font-semibold transition-opacity hover:opacity-90"
+          className="flex h-8 w-full shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-[10px] text-[11.5px] font-semibold transition-all hover:opacity-90 active:scale-[0.98]"
           style={{
-            backgroundColor: "color-mix(in srgb, var(--island-danger) 16%, transparent)",
+            backgroundColor: "color-mix(in srgb, var(--island-danger) 15%, transparent)",
             color: "var(--island-danger)",
-            border: "1px solid color-mix(in srgb, var(--island-danger) 30%, transparent)",
+            border: "1px solid color-mix(in srgb, var(--island-danger) 28%, transparent)",
           }}
         >
           <Power className="h-3.5 w-3.5" strokeWidth={1.85} />
@@ -329,13 +354,13 @@ function ToggleRow({
         {label}
       </span>
       <span
-        className="relative inline-flex h-[18px] w-8 shrink-0 items-center rounded-full transition-colors duration-150"
+        className="relative inline-flex h-[18px] w-8 shrink-0 items-center rounded-full transition-colors duration-200"
         style={{
           backgroundColor: checked ? "var(--island-ok)" : "var(--island-surface-active)",
         }}
       >
         <span
-          className="h-3 w-3 rounded-full bg-white shadow transition-transform duration-150"
+          className="h-3 w-3 rounded-full bg-white shadow transition-transform duration-200"
           style={{ transform: checked ? "translateX(17px)" : "translateX(3px)" }}
         />
       </span>
