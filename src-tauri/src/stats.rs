@@ -19,19 +19,24 @@ pub fn spawn_telemetry_worker(app: AppHandle, cancel: CancellationToken) -> Shar
         .name("island-telemetry".into())
         .spawn(move || {
             let mut sampler = PlatformSampler::new();
+            let mut last_emitted: Option<(String, u8, u8, Option<u8>, bool)> = None;
             while !cancel.is_cancelled() {
                 let sample = sampler.sample();
                 let now = Local::now();
 
+                let cpu_clamped = sample.cpu_percent.clamp(0.0, 100.0);
+                let ram_clamped = sample.ram_percent.clamp(0.0, 100.0);
+                let time_full = now.format("%H:%M:%S").to_string();
+
                 let next = SystemTelemetry {
-                    cpu_percent: sample.cpu_percent.clamp(0.0, 100.0),
+                    cpu_percent: cpu_clamped,
                     ram_used_gb: sample.ram_used_gb,
                     ram_total_gb: sample.ram_total_gb,
-                    ram_percent: sample.ram_percent.clamp(0.0, 100.0),
+                    ram_percent: ram_clamped,
                     battery_percent: sample.battery_percent,
                     is_charging: sample.is_charging,
                     time_short: now.format("%H:%M").to_string(),
-                    time_full: now.format("%H:%M:%S").to_string(),
+                    time_full: time_full.clone(),
                     date_label: now.format("%a, %b %-d").to_string(),
                 };
 
@@ -39,7 +44,17 @@ pub fn spawn_telemetry_worker(app: AppHandle, cancel: CancellationToken) -> Shar
                     *guard = next.clone();
                 }
 
-                let _ = app.emit("island://telemetry-update", next);
+                let sig = (
+                    time_full,
+                    cpu_clamped.round() as u8,
+                    ram_clamped.round() as u8,
+                    sample.battery_percent,
+                    sample.is_charging,
+                );
+                if last_emitted.as_ref() != Some(&sig) {
+                    last_emitted = Some(sig);
+                    let _ = app.emit("island://telemetry-update", next);
+                }
                 std::thread::sleep(Duration::from_secs(1));
             }
         });

@@ -1,16 +1,22 @@
 //! Tauri v2 application bootstrap, typed IPC commands, system tray, and graceful shutdown.
 
+mod audio;
+mod clipboard_win;
+mod dock;
 mod media_smtc;
+mod monitors;
 mod startup;
 mod stats;
 mod window;
 
 use std::path::PathBuf;
+use std::sync::atomic::AtomicIsize;
 use std::sync::{Arc, Mutex};
 
 use island_core::{
-    HitRect, IslandSettings, IslandStore, MediaCommand, MediaSnapshot, MonitorDescriptor,
-    SystemTelemetry,
+    Activity, AudioState, ClipId, ClipboardItem, HitRect, IslandSettings, IslandStore, LyricLine,
+    MediaCommand, MediaSnapshot, MonitorDescriptor, PinnedApp, SystemTelemetry, TextStats,
+    TextTransformKind, analyze_text, fetch_lrclib_lyrics, transform_text,
 };
 use serde::Serialize;
 use tauri::menu::{Menu, MenuItem};
@@ -18,16 +24,21 @@ use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Emitter, Manager, State};
 use tokio_util::sync::CancellationToken;
 
+use crate::audio::{AudioBridge, AudioCommand, spawn_audio_worker};
 use crate::media_smtc::{MediaBridge, spawn_media_worker};
+use crate::monitors::{ActivityHub, spawn_all_monitors};
 use crate::stats::{SharedTelemetry, spawn_telemetry_worker};
 use crate::window::{OverlayState, SharedOverlayState, init_overlay, list_monitors};
 
 /// Shared Tauri application state. Locks are short-lived and never held across `.await`.
 #[derive(Debug)]
 struct AppState {
-    store: Mutex<IslandStore>,
+    store: Arc<Mutex<IslandStore>>,
     overlay: SharedOverlayState,
+    last_external_hwnd: Arc<AtomicIsize>,
     media: MediaBridge,
+    audio: AudioBridge,
+    activity: Arc<ActivityHub>,
     telemetry: SharedTelemetry,
     cancel: CancellationToken,
 }
@@ -38,7 +49,11 @@ struct AppState {
 struct BootstrapPayload {
     settings: IslandSettings,
     media: MediaSnapshot,
+    audio: AudioState,
+    activity: Activity,
     telemetry: SystemTelemetry,
+    clipboard: Vec<ClipboardItem>,
+    pinned_apps: Vec<PinnedApp>,
     monitors: Vec<MonitorDescriptor>,
 }
 
@@ -48,14 +63,20 @@ struct BootstrapPayload {
 )]
 #[tauri::command]
 fn get_bootstrap_state(state: State<'_, AppState>) -> Result<BootstrapPayload, String> {
-    let settings = state
-        .store
-        .lock()
-        .map_err(|_| "settings store lock poisoned".to_owned())?
-        .load_settings()
-        .map_err(|e| e.to_string())?;
+    let (settings, clipboard, pinned_apps) = {
+        let store = state
+            .store
+            .lock()
+            .map_err(|_| "store lock poisoned".to_owned())?;
+        let settings = store.load_settings().map_err(|e| e.to_string())?;
+        let clipboard = store.list_clipboard(None, 60).map_err(|e| e.to_string())?;
+        let pinned_apps = store.list_pinned_apps().map_err(|e| e.to_string())?;
+        (settings, clipboard, pinned_apps)
+    };
 
     let media = state.media.snapshot();
+    let audio = state.audio.snapshot();
+    let activity = state.activity.primary();
     let telemetry = state
         .telemetry
         .lock()
@@ -66,7 +87,11 @@ fn get_bootstrap_state(state: State<'_, AppState>) -> Result<BootstrapPayload, S
     Ok(BootstrapPayload {
         settings,
         media,
+        audio,
+        activity,
         telemetry,
+        clipboard,
+        pinned_apps,
         monitors,
     })
 }
@@ -135,6 +160,235 @@ fn set_typing_focus(active: bool, state: State<'_, AppState>) {
 #[tauri::command]
 fn send_media_command(command: MediaCommand, state: State<'_, AppState>) {
     state.media.send(command);
+}
+
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "tauri::command macro requires owned command parameters"
+)]
+#[tauri::command]
+fn set_audio_volume(percent: u8, state: State<'_, AppState>) {
+    state.audio.send(AudioCommand::SetVolume(percent));
+}
+
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "tauri::command macro requires owned command parameters"
+)]
+#[tauri::command]
+fn toggle_audio_mute(state: State<'_, AppState>) {
+    state.audio.send(AudioCommand::ToggleMute);
+}
+
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "tauri::command macro requires owned command parameters"
+)]
+#[tauri::command]
+fn set_audio_device(device_id: String, state: State<'_, AppState>) {
+    state.audio.send(AudioCommand::SetDefaultDevice(device_id));
+}
+
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "tauri::command macro requires owned command parameters"
+)]
+#[tauri::command]
+fn refresh_audio(state: State<'_, AppState>) {
+    state.audio.send(AudioCommand::Refresh);
+}
+
+#[tauri::command]
+async fn get_synced_lyrics(
+    title: String,
+    artist: String,
+    album: String,
+    duration_secs: Option<u64>,
+    state: State<'_, AppState>,
+) -> Result<Vec<LyricLine>, String> {
+    let track_key = format!(
+        "{}|{}",
+        title.trim().to_ascii_lowercase(),
+        artist.trim().to_ascii_lowercase()
+    );
+
+    // 1. Check local SQLite cache first without holding the lock across any `.await`.
+    let cached = {
+        let store = state
+            .store
+            .lock()
+            .map_err(|_| "store lock poisoned".to_owned())?;
+        store
+            .load_cached_lyrics(&track_key)
+            .map_err(|e| e.to_string())?
+    };
+    if let Some(lines) = cached {
+        return Ok(lines);
+    }
+
+    // 2. Fetch remotely from LRCLIB (async, zero locks held).
+    let fetched = fetch_lrclib_lyrics(&title, &artist, &album, duration_secs)
+        .await
+        .unwrap_or_default();
+
+    // 3. Persist locally so repeated plays make zero network requests.
+    if !fetched.is_empty()
+        && let Ok(store) = state.store.lock()
+    {
+        let _ = store.save_cached_lyrics(&track_key, &fetched);
+    }
+
+    Ok(fetched)
+}
+
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "tauri::command macro requires owned command parameters"
+)]
+#[tauri::command]
+fn list_clipboard(
+    query: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<Vec<ClipboardItem>, String> {
+    state
+        .store
+        .lock()
+        .map_err(|_| "store lock poisoned".to_owned())?
+        .list_clipboard(query.as_deref(), 80)
+        .map_err(|e| e.to_string())
+}
+
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "tauri::command macro requires owned command parameters"
+)]
+#[tauri::command]
+fn paste_clipboard_item(text: String, state: State<'_, AppState>) -> Result<(), String> {
+    if let Ok(mut overlay) = state.overlay.lock() {
+        overlay.typing_focus = false;
+    }
+    clipboard_win::paste_text_without_stealing_focus(&text, &state.last_external_hwnd)
+}
+
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "tauri::command macro requires owned command parameters"
+)]
+#[tauri::command]
+fn toggle_clipboard_pin(id: i64, state: State<'_, AppState>) -> Result<Vec<ClipboardItem>, String> {
+    let store = state
+        .store
+        .lock()
+        .map_err(|_| "store lock poisoned".to_owned())?;
+    store
+        .toggle_clipboard_pin(ClipId(id))
+        .map_err(|e| e.to_string())?;
+    store.list_clipboard(None, 80).map_err(|e| e.to_string())
+}
+
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "tauri::command macro requires owned command parameters"
+)]
+#[tauri::command]
+fn delete_clipboard_item(
+    id: i64,
+    state: State<'_, AppState>,
+) -> Result<Vec<ClipboardItem>, String> {
+    let store = state
+        .store
+        .lock()
+        .map_err(|_| "store lock poisoned".to_owned())?;
+    store
+        .delete_clipboard_item(ClipId(id))
+        .map_err(|e| e.to_string())?;
+    store.list_clipboard(None, 80).map_err(|e| e.to_string())
+}
+
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "tauri::command macro requires owned command parameters"
+)]
+#[tauri::command]
+fn clear_unpinned_clipboard(state: State<'_, AppState>) -> Result<Vec<ClipboardItem>, String> {
+    let store = state
+        .store
+        .lock()
+        .map_err(|_| "store lock poisoned".to_owned())?;
+    store
+        .clear_unpinned_clipboard()
+        .map_err(|e| e.to_string())?;
+    store.list_clipboard(None, 80).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn strip_clipboard_plain_text() -> Result<bool, String> {
+    clipboard_win::strip_clipboard_to_plain_text()
+}
+
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "tauri::command macro requires owned command parameters"
+)]
+#[tauri::command]
+fn transform_text_tool(input: String, kind: TextTransformKind) -> Result<String, String> {
+    transform_text(&input, kind).map_err(|e| e.to_string())
+}
+
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "tauri::command macro requires owned command parameters"
+)]
+#[tauri::command]
+fn analyze_text_tool(input: String) -> TextStats {
+    analyze_text(&input)
+}
+
+#[tauri::command]
+async fn pick_and_pin_app(state: State<'_, AppState>) -> Result<Vec<PinnedApp>, String> {
+    let picked = tokio::task::spawn_blocking(|| {
+        let (name, path) = dock::pick_app_file()?;
+        let icon = dock::extract_icon_data_url(&path);
+        Some((name, path, icon))
+    })
+    .await
+    .map_err(|e| format!("file picker task failed: {e}"))?;
+
+    let store = state
+        .store
+        .lock()
+        .map_err(|_| "store lock poisoned".to_owned())?;
+
+    if let Some((name, path, icon)) = picked {
+        store
+            .add_pinned_app(&name, &path, icon.as_deref())
+            .map_err(|e| e.to_string())?;
+    }
+
+    store.list_pinned_apps().map_err(|e| e.to_string())
+}
+
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "tauri::command macro requires owned command parameters"
+)]
+#[tauri::command]
+fn launch_pinned_app(target_path: String) -> Result<(), String> {
+    dock::launch_app(&target_path)
+}
+
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "tauri::command macro requires owned command parameters"
+)]
+#[tauri::command]
+fn remove_pinned_app(id: i64, state: State<'_, AppState>) -> Result<Vec<PinnedApp>, String> {
+    let store = state
+        .store
+        .lock()
+        .map_err(|_| "store lock poisoned".to_owned())?;
+    store.remove_pinned_app(id).map_err(|e| e.to_string())?;
+    store.list_pinned_apps().map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -210,26 +464,39 @@ pub fn run() {
             let cancel = CancellationToken::new();
 
             let db_path = database_path(&app_handle);
-            let store = IslandStore::open(&db_path).map_err(|err| {
+            let store_inner = IslandStore::open(&db_path).map_err(|err| {
                 tracing::error!(error = %err, "failed to open local sqlite database");
                 std::io::Error::other(err.to_string())
             })?;
-            let initial_settings = store.load_settings().unwrap_or_default();
+            dock::seed_defaults_if_empty(&store_inner);
+            let initial_settings = store_inner.load_settings().unwrap_or_default();
+            let store = Arc::new(Mutex::new(store_inner));
 
             let overlay = Arc::new(Mutex::new(OverlayState {
                 auto_hide_fullscreen: initial_settings.auto_hide_fullscreen,
                 preferred_monitor: initial_settings.preferred_monitor,
                 ..Default::default()
             }));
+            let last_external_hwnd = Arc::new(AtomicIsize::new(0));
+            let activity = ActivityHub::new(app_handle.clone());
 
-            let media = spawn_media_worker(app_handle.clone(), cancel.clone());
+            let media =
+                spawn_media_worker(app_handle.clone(), Arc::clone(&activity), cancel.clone());
+            let audio = spawn_audio_worker(app_handle.clone(), cancel.clone());
             let telemetry = spawn_telemetry_worker(app_handle.clone(), cancel.clone());
+            clipboard_win::spawn_clipboard_listener(
+                app_handle.clone(),
+                Arc::clone(&store),
+                cancel.clone(),
+            );
+            spawn_all_monitors(Arc::clone(&activity), cancel.clone());
 
             if let Some(island_win) = app.get_webview_window("island") {
                 init_overlay(
                     app_handle.clone(),
                     &island_win,
                     Arc::clone(&overlay),
+                    Arc::clone(&last_external_hwnd),
                     cancel.clone(),
                 );
             } else {
@@ -241,9 +508,12 @@ pub fn run() {
             }
 
             app.manage(AppState {
-                store: Mutex::new(store),
+                store,
                 overlay,
+                last_external_hwnd,
                 media,
+                audio,
+                activity,
                 telemetry,
                 cancel,
             });
@@ -256,6 +526,22 @@ pub fn run() {
             set_hit_region,
             set_typing_focus,
             send_media_command,
+            set_audio_volume,
+            toggle_audio_mute,
+            set_audio_device,
+            refresh_audio,
+            get_synced_lyrics,
+            list_clipboard,
+            paste_clipboard_item,
+            toggle_clipboard_pin,
+            delete_clipboard_item,
+            clear_unpinned_clipboard,
+            strip_clipboard_plain_text,
+            transform_text_tool,
+            analyze_text_tool,
+            pick_and_pin_app,
+            launch_pinned_app,
+            remove_pinned_app,
             get_monitors,
             quit_app,
         ]);

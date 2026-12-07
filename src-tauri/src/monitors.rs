@@ -1,0 +1,645 @@
+//! Event-driven live desktop activity monitors:
+//! - Downloads progress (`ReadDirectoryChangesW` via `notify` — 0% idle CPU)
+//! - AI Coding Agents (Claude Code & Codex transcript watcher + lightweight `127.0.0.1:47821` webhook)
+//! - Microphone & Camera privacy indicators (`ConsentStore` registry)
+//! - VPN tunnel adapter status (`GetAdaptersAddresses`)
+
+use std::collections::HashMap;
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use island_core::{Activity, ActivityKey, ActivityQueue, AgentEvent, parse_agent_jsonl_line};
+use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher};
+use tauri::{AppHandle, Emitter};
+use tokio_util::sync::CancellationToken;
+
+/// Shared activity state coordinating all live pill signals.
+#[derive(Debug)]
+pub struct ActivityHub {
+    queue: Mutex<ActivityQueue>,
+    app: AppHandle,
+    last_primary: Mutex<Activity>,
+}
+
+impl ActivityHub {
+    pub fn new(app: AppHandle) -> Arc<Self> {
+        Arc::new(Self {
+            queue: Mutex::new(ActivityQueue::new()),
+            app,
+            last_primary: Mutex::new(Activity::Idle),
+        })
+    }
+
+    pub fn upsert(&self, key: ActivityKey, activity: Activity) {
+        let primary = {
+            let Ok(mut q) = self.queue.lock() else {
+                return;
+            };
+            q.upsert(key, activity);
+            q.primary()
+        };
+        self.emit_if_changed(primary);
+    }
+
+    pub fn remove(&self, key: ActivityKey) {
+        let primary = {
+            let Ok(mut q) = self.queue.lock() else {
+                return;
+            };
+            q.remove(key);
+            q.primary()
+        };
+        self.emit_if_changed(primary);
+    }
+
+    #[must_use]
+    pub fn primary(&self) -> Activity {
+        self.queue
+            .lock()
+            .map(|q| q.primary())
+            .unwrap_or(Activity::Idle)
+    }
+
+    fn emit_if_changed(&self, next: Activity) {
+        let changed = if let Ok(mut last) = self.last_primary.lock() {
+            if *last != next {
+                *last = next.clone();
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+
+        if changed {
+            let _ = self.app.emit("island://activity-update", next);
+        }
+    }
+}
+
+/// Spawns all low-overhead desktop activity watchers.
+pub fn spawn_all_monitors(hub: Arc<ActivityHub>, cancel: CancellationToken) {
+    spawn_downloads_watcher(Arc::clone(&hub), cancel.clone());
+    spawn_agent_fs_watcher(Arc::clone(&hub), cancel.clone());
+    spawn_agent_loopback_webhook(Arc::clone(&hub), cancel.clone());
+
+    #[cfg(windows)]
+    win32::spawn_privacy_and_vpn_monitor(hub, cancel);
+}
+
+fn spawn_downloads_watcher(hub: Arc<ActivityHub>, cancel: CancellationToken) {
+    let Some(downloads_dir) = user_profile_dir().map(|p| p.join("Downloads")) else {
+        return;
+    };
+    if !downloads_dir.exists() {
+        return;
+    }
+
+    let _ = std::thread::Builder::new()
+        .name("island-downloads-watch".into())
+        .spawn(move || {
+            let (tx, rx) = std::sync::mpsc::channel::<notify::Result<Event>>();
+            let Ok(mut watcher) = RecommendedWatcher::new(
+                move |res| {
+                    let _ = tx.send(res);
+                },
+                notify::Config::default(),
+            ) else {
+                return;
+            };
+            if watcher
+                .watch(&downloads_dir, RecursiveMode::NonRecursive)
+                .is_err()
+            {
+                return;
+            }
+
+            let mut tracked: HashMap<PathBuf, (u64, Instant)> = HashMap::new();
+            let mut last_active: Option<Instant> = None;
+
+            while !cancel.is_cancelled() {
+                match rx.recv_timeout(Duration::from_millis(1200)) {
+                    Ok(Ok(event)) => {
+                        for path in event.paths {
+                            if !is_active_download_temp(&path) {
+                                continue;
+                            }
+                            if let Ok(meta) = std::fs::metadata(&path) {
+                                let size = meta.len();
+                                let now = Instant::now();
+                                let speed_mbps =
+                                    tracked.get(&path).map_or(0.0, |(prev_size, prev_time)| {
+                                        let dt = now.duration_since(*prev_time).as_secs_f32();
+                                        if dt > 0.1 {
+                                            let delta = size.saturating_sub(*prev_size) as f32;
+                                            delta / (1024.0 * 1024.0) / dt
+                                        } else {
+                                            0.0
+                                        }
+                                    });
+                                tracked.insert(path.clone(), (size, now));
+                                last_active = Some(now);
+
+                                let display_name = clean_download_name(&path);
+                                hub.upsert(
+                                    ActivityKey::Download,
+                                    Activity::Download {
+                                        file_name: display_name,
+                                        size_label: format_bytes(size),
+                                        speed_mbps: speed_mbps.max(0.0),
+                                        progress: None,
+                                    },
+                                );
+                            }
+                        }
+                    }
+                    Ok(Err(_)) | Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                        if let Some(t) = last_active
+                            && t.elapsed() >= Duration::from_secs(4)
+                        {
+                            tracked.clear();
+                            last_active = None;
+                            hub.remove(ActivityKey::Download);
+                        }
+                    }
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                }
+            }
+        });
+}
+
+fn spawn_agent_fs_watcher(hub: Arc<ActivityHub>, cancel: CancellationToken) {
+    let Some(home) = user_profile_dir() else {
+        return;
+    };
+    let targets = [
+        ("Claude Code", home.join(".claude").join("projects")),
+        ("Codex", home.join(".codex").join("sessions")),
+    ];
+    let existing: Vec<(&'static str, PathBuf)> =
+        targets.into_iter().filter(|(_, p)| p.exists()).collect();
+    if existing.is_empty() {
+        return;
+    }
+
+    let _ = std::thread::Builder::new()
+        .name("island-agent-fs-watch".into())
+        .spawn(move || {
+            let (tx, rx) = std::sync::mpsc::channel::<notify::Result<Event>>();
+            let Ok(mut watcher) = RecommendedWatcher::new(
+                move |res| {
+                    let _ = tx.send(res);
+                },
+                notify::Config::default(),
+            ) else {
+                return;
+            };
+            for (_, dir) in &existing {
+                let _ = watcher.watch(dir, RecursiveMode::Recursive);
+            }
+
+            let mut last_agent_update: Option<Instant> = None;
+
+            while !cancel.is_cancelled() {
+                match rx.recv_timeout(Duration::from_secs(3)) {
+                    Ok(Ok(event)) => {
+                        for path in event.paths {
+                            if path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
+                                continue;
+                            }
+                            let agent_name = existing
+                                .iter()
+                                .find(|(_, root)| path.starts_with(root))
+                                .map_or("AI Agent", |(name, _)| *name);
+
+                            if let Some(tail) = read_last_line(&path)
+                                && let Some(ev) = parse_agent_jsonl_line(agent_name, &tail)
+                            {
+                                apply_agent_event(&hub, ev);
+                                last_agent_update = Some(Instant::now());
+                            }
+                        }
+                    }
+                    Ok(Err(_)) | Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                        if let Some(t) = last_agent_update
+                            && t.elapsed() >= Duration::from_secs(20)
+                        {
+                            last_agent_update = None;
+                            hub.remove(ActivityKey::AgentAttention);
+                        }
+                    }
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                }
+            }
+        });
+}
+
+/// Zero-dependency loopback HTTP webhook on `127.0.0.1:47821` accepting `POST /agent` JSON
+/// payloads (`{"agentName":"Claude Code","summary":"Running tests","waitingApproval":false}`).
+fn spawn_agent_loopback_webhook(hub: Arc<ActivityHub>, cancel: CancellationToken) {
+    // shortcut: minimal single-request HTTP/1.1 parser over loopback `tokio::net::TcpListener`
+    // avoids pulling `axum`/`hyper` into the binary; upgrade only if full REST routing is needed.
+    tauri::async_runtime::spawn(async move {
+        let Ok(listener) = tokio::net::TcpListener::bind("127.0.0.1:47821").await else {
+            return;
+        };
+        loop {
+            tokio::select! {
+                () = cancel.cancelled() => break,
+                accepted = listener.accept() => {
+                    let Ok((mut stream, _)) = accepted else { continue };
+                    let hub_ref = Arc::clone(&hub);
+                    tokio::spawn(async move {
+                        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                        let mut buf = [0u8; 4096];
+                        if let Ok(n) = stream.read(&mut buf).await
+                            && n > 0
+                        {
+                            let req = String::from_utf8_lossy(&buf[..n]);
+                            if let Some((_, body)) = req.split_once("\r\n\r\n")
+                                && let Ok(ev) = serde_json::from_str::<AgentEvent>(body.trim())
+                            {
+                                apply_agent_event(&hub_ref, ev);
+                            }
+                            let _ = stream
+                                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                                .await;
+                        }
+                    });
+                }
+            }
+        }
+    });
+}
+
+fn apply_agent_event(hub: &ActivityHub, ev: AgentEvent) {
+    if ev.finished {
+        hub.remove(ActivityKey::AgentAttention);
+    } else {
+        hub.upsert(
+            ActivityKey::AgentAttention,
+            Activity::AgentAttention {
+                agent_name: ev.agent_name,
+                summary: ev.summary,
+                waiting_approval: ev.waiting_approval,
+            },
+        );
+    }
+}
+
+fn read_last_line(path: &Path) -> Option<String> {
+    let mut file = File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    let start = len.saturating_sub(4096);
+    file.seek(SeekFrom::Start(start)).ok()?;
+    let mut buf = String::new();
+    file.read_to_string(&mut buf).ok()?;
+    buf.lines()
+        .rev()
+        .find(|line| !line.trim().is_empty())
+        .map(str::to_owned)
+}
+
+fn is_active_download_temp(path: &Path) -> bool {
+    let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+        return false;
+    };
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "crdownload" | "part" | "tmp" | "download"
+    )
+}
+
+fn clean_download_name(path: &Path) -> String {
+    let raw = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("Download");
+    for suffix in [".crdownload", ".part", ".tmp", ".download"] {
+        if let Some(stripped) = raw.strip_suffix(suffix)
+            && !stripped.is_empty()
+        {
+            return stripped.to_owned();
+        }
+    }
+    raw.to_owned()
+}
+
+fn format_bytes(bytes: u64) -> String {
+    const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
+    const MIB: f64 = 1024.0 * 1024.0;
+    const KIB: f64 = 1024.0;
+    let b = bytes as f64;
+    if b >= GIB {
+        format!("{:.1} GB", b / GIB)
+    } else if b >= MIB {
+        format!("{:.0} MB", b / MIB)
+    } else {
+        format!("{:.0} KB", (b / KIB).max(1.0))
+    }
+}
+
+fn user_profile_dir() -> Option<PathBuf> {
+    std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from)
+}
+
+#[cfg(windows)]
+mod win32 {
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use island_core::{Activity, ActivityKey, PrivacySource};
+    use tokio_util::sync::CancellationToken;
+    use windows::Win32::Foundation::{ERROR_BUFFER_OVERFLOW, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS};
+    use windows::Win32::NetworkManagement::IpHelper::{
+        GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER, GAA_FLAG_SKIP_MULTICAST,
+        GetAdaptersAddresses, IF_TYPE_PPP, IF_TYPE_TUNNEL, IP_ADAPTER_ADDRESSES_LH,
+    };
+    use windows::Win32::NetworkManagement::Ndis::IfOperStatusUp;
+    use windows::Win32::Networking::WinSock::AF_UNSPEC;
+    use windows::Win32::System::Registry::{
+        HKEY, HKEY_CURRENT_USER, KEY_READ, REG_VALUE_TYPE, RegCloseKey, RegEnumKeyExW,
+        RegOpenKeyExW, RegQueryValueExW,
+    };
+    use windows::core::PCWSTR;
+
+    use super::ActivityHub;
+
+    struct RegGuard(HKEY);
+
+    impl Drop for RegGuard {
+        fn drop(&mut self) {
+            // SAFETY: `self.0` is an open HKEY acquired from `RegOpenKeyExW`.
+            unsafe {
+                let _ = RegCloseKey(self.0);
+            }
+        }
+    }
+
+    pub fn spawn_privacy_and_vpn_monitor(hub: Arc<ActivityHub>, cancel: CancellationToken) {
+        let _ = std::thread::Builder::new()
+            .name("island-privacy-vpn".into())
+            .spawn(move || {
+                let mut last_vpn_check = Instant::now()
+                    .checked_sub(Duration::from_secs(10))
+                    .unwrap_or_else(Instant::now);
+
+                while !cancel.is_cancelled() {
+                    // 1. Check active Microphone / Camera via Windows ConsentStore registry (~microseconds).
+                    let mic_app = active_capability_app(
+                        r"SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone",
+                    );
+                    let cam_app = active_capability_app(
+                        r"SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\webcam",
+                    );
+
+                    match (mic_app, cam_app) {
+                        (Some(app), Some(_)) => hub.upsert(
+                            ActivityKey::Privacy,
+                            Activity::Privacy {
+                                source: PrivacySource::Both,
+                                app_name: app,
+                            },
+                        ),
+                        (Some(app), None) => hub.upsert(
+                            ActivityKey::Privacy,
+                            Activity::Privacy {
+                                source: PrivacySource::Microphone,
+                                app_name: app,
+                            },
+                        ),
+                        (None, Some(app)) => hub.upsert(
+                            ActivityKey::Privacy,
+                            Activity::Privacy {
+                                source: PrivacySource::Camera,
+                                app_name: app,
+                            },
+                        ),
+                        (None, None) => hub.remove(ActivityKey::Privacy),
+                    }
+
+                    // 2. Check VPN adapters every 6 seconds.
+                    if last_vpn_check.elapsed() >= Duration::from_secs(6) {
+                        if let Some(vpn_name) = detect_active_vpn() {
+                            hub.upsert(
+                                ActivityKey::Vpn,
+                                Activity::Vpn {
+                                    name: vpn_name,
+                                    connected: true,
+                                },
+                            );
+                        } else {
+                            hub.remove(ActivityKey::Vpn);
+                        }
+                        last_vpn_check = Instant::now();
+                    }
+
+                    std::thread::sleep(Duration::from_secs(3));
+                }
+            });
+    }
+
+    fn active_capability_app(base_subkey: &str) -> Option<String> {
+        // Check both packaged UWP apps and `NonPackaged` Win32 apps.
+        find_active_in_key(base_subkey)
+            .or_else(|| find_active_in_key(&format!(r"{base_subkey}\NonPackaged")))
+    }
+
+    fn find_active_in_key(subkey: &str) -> Option<String> {
+        let wide = to_wide(subkey);
+        let mut hkey = HKEY::default();
+        // SAFETY: Opening read-only HKCU ConsentStore key.
+        if unsafe {
+            RegOpenKeyExW(
+                HKEY_CURRENT_USER,
+                PCWSTR(wide.as_ptr()),
+                Some(0),
+                KEY_READ,
+                &mut hkey,
+            )
+        }
+        .is_err()
+        {
+            return None;
+        }
+        let _guard = RegGuard(hkey);
+
+        let mut idx = 0u32;
+        let mut name_buf = [0u16; 256];
+        loop {
+            let mut len = name_buf.len() as u32;
+            // SAFETY: Enumerating subkey names into `name_buf`.
+            let err = unsafe {
+                RegEnumKeyExW(
+                    hkey,
+                    idx,
+                    Some(windows::core::PWSTR(name_buf.as_mut_ptr())),
+                    &mut len,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+            };
+            if err == ERROR_NO_MORE_ITEMS {
+                break;
+            }
+            idx += 1;
+            if err != ERROR_SUCCESS {
+                continue;
+            }
+
+            let entry_name = String::from_utf16_lossy(&name_buf[..len as usize]);
+            if entry_name.eq_ignore_ascii_case("NonPackaged") {
+                continue;
+            }
+
+            let child_path = format!(r"{subkey}\{entry_name}");
+            if is_capability_in_use(&child_path) {
+                return Some(clean_capability_app_name(&entry_name));
+            }
+        }
+        None
+    }
+
+    fn is_capability_in_use(subkey: &str) -> bool {
+        let wide = to_wide(subkey);
+        let mut hkey = HKEY::default();
+        // SAFETY: Read-only HKCU registry lookup for `LastUsedTimeStart` & `LastUsedTimeStop`.
+        if unsafe {
+            RegOpenKeyExW(
+                HKEY_CURRENT_USER,
+                PCWSTR(wide.as_ptr()),
+                Some(0),
+                KEY_READ,
+                &mut hkey,
+            )
+        }
+        .is_err()
+        {
+            return false;
+        }
+        let _guard = RegGuard(hkey);
+
+        let start = query_qword(hkey, "LastUsedTimeStart").unwrap_or(0);
+        let stop = query_qword(hkey, "LastUsedTimeStop").unwrap_or(1);
+        start > 0 && stop == 0
+    }
+
+    fn query_qword(hkey: HKEY, name: &str) -> Option<u64> {
+        let wide = to_wide(name);
+        let mut val = 0u64;
+        let mut size = size_of::<u64>() as u32;
+        let mut reg_type = REG_VALUE_TYPE(0);
+        // SAFETY: Querying 8-byte REG_QWORD into stack-allocated `val`.
+        let err = unsafe {
+            RegQueryValueExW(
+                hkey,
+                PCWSTR(wide.as_ptr()),
+                None,
+                Some(&mut reg_type),
+                Some((&raw mut val).cast::<u8>()),
+                Some(&mut size),
+            )
+        };
+        if err == ERROR_SUCCESS {
+            Some(val)
+        } else {
+            None
+        }
+    }
+
+    fn clean_capability_app_name(raw: &str) -> String {
+        // NonPackaged uses `#` in place of `\`, e.g. `C:#Program Files#...#chrome.exe`
+        let last = raw.rsplit(['#', '\\', '/']).next().unwrap_or(raw);
+        let stem = last
+            .strip_suffix(".exe")
+            .or_else(|| last.strip_suffix(".EXE"))
+            .unwrap_or(last);
+        let base = stem.split('_').next().unwrap_or(stem);
+        if base.is_empty() {
+            "App".into()
+        } else {
+            base.to_owned()
+        }
+    }
+
+    fn detect_active_vpn() -> Option<String> {
+        let flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
+        let mut buf_len = 16 * 1024_u32;
+        let mut buf = vec![0u8; buf_len as usize];
+
+        // SAFETY: `GetAdaptersAddresses` writes linked `IP_ADAPTER_ADDRESSES_LH` records into `buf`.
+        let mut status = unsafe {
+            GetAdaptersAddresses(
+                AF_UNSPEC.0 as u32,
+                flags,
+                None,
+                Some(buf.as_mut_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>()),
+                &mut buf_len,
+            )
+        };
+        if status == ERROR_BUFFER_OVERFLOW.0 {
+            buf.resize(buf_len as usize, 0);
+            // SAFETY: Retrying with exact OS-requested byte length.
+            status = unsafe {
+                GetAdaptersAddresses(
+                    AF_UNSPEC.0 as u32,
+                    flags,
+                    None,
+                    Some(buf.as_mut_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>()),
+                    &mut buf_len,
+                )
+            };
+        }
+        if status != ERROR_SUCCESS.0 {
+            return None;
+        }
+
+        let mut ptr = buf.as_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>();
+        while !ptr.is_null() {
+            // SAFETY: Each node in the OS-allocated linked list lies within `buf`.
+            let adapter = unsafe { &*ptr };
+            if adapter.OperStatus == IfOperStatusUp {
+                // SAFETY: `Description` is a valid OS-populated null-terminated PWSTR inside `buf`.
+                let desc = unsafe { adapter.Description.to_string() }.unwrap_or_default();
+                // SAFETY: `FriendlyName` is a valid OS-populated null-terminated PWSTR inside `buf`.
+                let friendly = unsafe { adapter.FriendlyName.to_string() }.unwrap_or_default();
+                let lower = format!("{desc} {friendly}").to_ascii_lowercase();
+                let is_vpn = adapter.IfType == IF_TYPE_PPP
+                    || lower.contains("wireguard")
+                    || lower.contains("wintun")
+                    || lower.contains("tailscale")
+                    || lower.contains("openvpn")
+                    || lower.contains("cloudflare")
+                    || lower.contains("nordlynx")
+                    || lower.contains("mullvad")
+                    || lower.contains("proton")
+                    || lower.contains("vpn")
+                    || (adapter.IfType == IF_TYPE_TUNNEL
+                        && !lower.contains("teredo")
+                        && !lower.contains("isatap"));
+
+                if is_vpn {
+                    return Some(if friendly.is_empty() {
+                        "VPN".into()
+                    } else {
+                        friendly
+                    });
+                }
+            }
+            ptr = adapter.Next;
+        }
+        None
+    }
+
+    fn to_wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+}

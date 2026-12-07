@@ -1,28 +1,150 @@
-import { BatteryCharging, BatteryMedium, Disc3 } from "lucide-react";
-import type { CharacterStyle, MediaSnapshot, SystemTelemetry } from "../types";
+import {
+  ArrowDownToLine,
+  BatteryCharging,
+  BatteryMedium,
+  Bot,
+  Camera,
+  Disc3,
+  Mic,
+  ShieldCheck,
+} from "lucide-react";
+import type { Activity, CharacterStyle, MediaSnapshot, SystemTelemetry } from "../types";
 import { PillCharacter } from "./PillCharacter";
 
 interface CompactPillProps {
+  activity: Activity;
   media: MediaSnapshot;
   telemetry: SystemTelemetry;
   character: CharacterStyle;
   accentHex: string;
   hovered: boolean;
+  activeLyric: string | null;
+  oledDimmed: boolean;
+  pixelShift: { x: number; y: number };
 }
 
 export function CompactPill({
+  activity,
   media,
   telemetry,
   character,
   accentHex,
   hovered,
+  activeLyric,
+  oledDimmed,
+  pixelShift,
 }: CompactPillProps) {
+  const shiftStyle: React.CSSProperties = {
+    transform: `translate3d(${pixelShift.x}px, ${pixelShift.y}px, 0)`,
+    opacity: oledDimmed ? 0.36 : 1,
+    transition: "transform 900ms ease-in-out, opacity 500ms ease-out",
+  };
+
+  // 1. Live Download progress
+  if (activity.kind === "download") {
+    return (
+      <div
+        className="flex h-full w-full items-center justify-between gap-2.5 px-3.5"
+        style={shiftStyle}
+      >
+        <div className="flex min-w-0 items-center gap-2">
+          <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-sky-500/20 text-sky-400">
+            <ArrowDownToLine className="h-3 w-3" strokeWidth={2.2} />
+          </span>
+          <span className="truncate text-[12px] font-semibold text-[var(--island-text-primary)]">
+            {activity.fileName}
+          </span>
+        </div>
+        <span className="font-mono-tabular shrink-0 text-[11px] text-[var(--island-text-secondary)]">
+          {activity.sizeLabel}
+          {activity.speedMbps > 0.1 ? ` · ${activity.speedMbps.toFixed(1)} MB/s` : ""}
+        </span>
+      </div>
+    );
+  }
+
+  // 2. AI Coding Agent activity (Claude Code / Codex)
+  if (activity.kind === "agentAttention") {
+    return (
+      <div
+        className="flex h-full w-full items-center justify-between gap-2.5 px-3.5"
+        style={shiftStyle}
+      >
+        <div className="flex min-w-0 items-center gap-2">
+          <span
+            className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full"
+            style={{
+              backgroundColor: activity.waitingApproval
+                ? "rgba(251, 191, 36, 0.22)"
+                : "rgba(52, 211, 153, 0.2)",
+              color: activity.waitingApproval ? "var(--island-warn)" : "var(--island-ok)",
+            }}
+          >
+            <Bot className="h-3.5 w-3.5" strokeWidth={2} />
+          </span>
+          <span className="truncate text-[12px] font-semibold text-[var(--island-text-primary)]">
+            {activity.agentName}
+          </span>
+        </div>
+        <span
+          className="truncate text-[11px] font-medium"
+          style={{
+            color: activity.waitingApproval
+              ? "var(--island-warn)"
+              : "var(--island-text-secondary)",
+          }}
+        >
+          {activity.summary}
+        </span>
+      </div>
+    );
+  }
+
+  // 3. Microphone / Camera active privacy indicator
+  if (activity.kind === "privacy") {
+    const isCam = activity.source === "camera";
+    const isBoth = activity.source === "both";
+    return (
+      <div
+        className="flex h-full w-full items-center justify-between gap-2.5 px-3.5"
+        style={shiftStyle}
+      >
+        <div className="flex min-w-0 items-center gap-2">
+          <span
+            className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full"
+            style={{
+              backgroundColor: isCam
+                ? "rgba(52, 211, 153, 0.2)"
+                : "rgba(251, 146, 60, 0.22)",
+              color: isCam ? "#34d399" : "#fb923c",
+            }}
+          >
+            {isCam ? (
+              <Camera className="h-3 w-3" strokeWidth={2.2} />
+            ) : (
+              <Mic className="h-3 w-3" strokeWidth={2.2} />
+            )}
+          </span>
+          <span className="truncate text-[12px] font-semibold text-[var(--island-text-primary)]">
+            {activity.appName}
+          </span>
+        </div>
+        <span className="text-[11px] font-medium text-[var(--island-text-secondary)]">
+          {isBoth ? "Mic & Cam" : isCam ? "Camera on" : "Mic live"}
+        </span>
+      </div>
+    );
+  }
+
+  // 4. Music playing (with optional synced lyric line)
   const isPlaying = media.status === "playing";
   const hasMedia = isPlaying && (media.title.length > 0 || media.artist.length > 0);
-
   if (hasMedia) {
     return (
-      <div className="flex h-full w-full items-center justify-between gap-2.5 px-3.5">
+      <div
+        className="flex h-full w-full items-center justify-between gap-2.5 px-3.5"
+        style={shiftStyle}
+      >
         <div className="flex min-w-0 items-center gap-2">
           {media.artworkDataUrl ? (
             <img
@@ -39,7 +161,7 @@ export function CompactPill({
             </div>
           )}
           <span className="truncate text-[12px] font-semibold tracking-[-0.01em] text-[var(--island-text-primary)]">
-            {media.title || media.artist}
+            {activeLyric ?? (media.title || media.artist)}
           </span>
         </div>
 
@@ -73,11 +195,17 @@ export function CompactPill({
     );
   }
 
+  // 5. Idle / Time & Charge (+ optional VPN badge or Cat companion)
   return (
-    <div className="flex h-full w-full items-center justify-between gap-3 px-4">
+    <div
+      className="flex h-full w-full items-center justify-between gap-3 px-4"
+      style={shiftStyle}
+    >
       <div className="flex items-center gap-2">
         {character === "cat" ? (
           <PillCharacter isPlaying={false} hovered={hovered} />
+        ) : activity.kind === "vpn" ? (
+          <ShieldCheck className="h-3.5 w-3.5 text-[var(--island-ok)]" strokeWidth={2} />
         ) : (
           <span
             className="h-2 w-2 rounded-full"
@@ -90,6 +218,11 @@ export function CompactPill({
       </div>
 
       <div className="flex items-center gap-2 text-[11px] text-[var(--island-text-secondary)]">
+        {activity.kind === "vpn" && (
+          <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-400">
+            VPN
+          </span>
+        )}
         {telemetry.batteryPercent !== null ? (
           <span className="font-mono-tabular inline-flex items-center gap-1">
             {telemetry.isCharging ? (

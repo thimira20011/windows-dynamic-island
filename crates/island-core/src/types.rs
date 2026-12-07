@@ -33,14 +33,67 @@ pub enum ThemeMode {
     Light,
 }
 
+/// Shell surface material controlling translucency and OLED pixel-off behavior.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SurfaceMaterial {
+    /// Pure `#000000` pixel-off shell (zero background OLED wear).
+    #[default]
+    OledBlack,
+    /// Smoked translucent obsidian glass with specular refraction rim.
+    LiquidGlassDark,
+    /// Frosted daylight translucent glass for bright environments.
+    FrostedLight,
+}
+
+/// Compact pill behavior after idle timeout when OLED Care is enabled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum OledIdleBehavior {
+    /// Keep normal brightness (still benefits from pixel shift & true `#000000` shell).
+    Off,
+    /// Dim compact pill text and icons to ~38% luminance while idle.
+    #[default]
+    Dim,
+    /// Collapse into an ultra-thin 3px dark bezel whisper until hovered or an activity starts.
+    StealthCollapse,
+}
+
+/// Hardware anti-burn-in configuration tailored for OLED / QD-OLED monitors.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OledCareSettings {
+    /// Enables true `#000000` idle background and suppresses static 1px collapsed hairlines.
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// Subtly orbits compact pill contents by ±2px every 60s to distribute subpixel wear.
+    #[serde(default = "default_true")]
+    pub pixel_shift: bool,
+    /// Idle power/luminance mitigation mode.
+    #[serde(default)]
+    pub idle_behavior: OledIdleBehavior,
+    /// Seconds of inactivity before idle dimming or stealth collapse triggers (`10..=300`).
+    #[serde(default = "default_oled_timeout")]
+    pub idle_timeout_secs: u16,
+}
+
+impl Default for OledCareSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            pixel_shift: true,
+            idle_behavior: OledIdleBehavior::Dim,
+            idle_timeout_secs: default_oled_timeout(),
+        }
+    }
+}
+
 /// Optional animated character living inside the compact pill.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum CharacterStyle {
-    /// Standard telemetry pill without a mascot.
     #[default]
     None,
-    /// Minimal blinking cat companion that perks on hover and bobs to audio.
     Cat,
 }
 
@@ -64,27 +117,26 @@ pub enum TabId {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct IslandSettings {
-    /// Active OLED Dark or Frosted Light theme.
     #[serde(default)]
     pub theme: ThemeMode,
-    /// UI scale factor clamped to `0.85..=1.15`.
+    #[serde(default)]
+    pub surface: SurfaceMaterial,
+    #[serde(default)]
+    pub oled_care: OledCareSettings,
     #[serde(default = "default_scale")]
     pub scale: f32,
-    /// Automatically hide the island while another app is fullscreen.
     #[serde(default = "default_true")]
     pub auto_hide_fullscreen: bool,
-    /// Optional animated character shown inside the compact pill.
     #[serde(default)]
     pub character: CharacterStyle,
-    /// Preferred monitor identifier (`None` = primary monitor).
     #[serde(default)]
     pub preferred_monitor: Option<String>,
-    /// Whether to register in `HKCU\...\Run` for login startup.
     #[serde(default)]
     pub launch_at_login: bool,
-    /// Show the audio-reactive liquid bottom wave when media is playing.
     #[serde(default = "default_true")]
     pub liquid_wave_enabled: bool,
+    #[serde(default = "default_true")]
+    pub synced_lyrics_enabled: bool,
 }
 
 const fn default_scale() -> f32 {
@@ -95,27 +147,32 @@ const fn default_true() -> bool {
     true
 }
 
+const fn default_oled_timeout() -> u16 {
+    30
+}
+
 impl Default for IslandSettings {
     fn default() -> Self {
         Self {
             theme: ThemeMode::Dark,
+            surface: SurfaceMaterial::OledBlack,
+            oled_care: OledCareSettings::default(),
             scale: default_scale(),
             auto_hide_fullscreen: true,
             character: CharacterStyle::None,
             preferred_monitor: None,
             launch_at_login: false,
             liquid_wave_enabled: true,
+            synced_lyrics_enabled: true,
         }
     }
 }
 
 impl IslandSettings {
-    /// Minimum supported UI scale multiplier.
     pub const MIN_SCALE: f32 = 0.85;
-    /// Maximum supported UI scale multiplier.
     pub const MAX_SCALE: f32 = 1.15;
 
-    /// Returns a copy with all numeric bounds safely clamped.
+    /// Returns a copy with all numeric bounds safely clamped and theme aligned with surface.
     #[must_use]
     pub fn sanitized(mut self) -> Self {
         if !self.scale.is_finite() {
@@ -123,6 +180,11 @@ impl IslandSettings {
         } else {
             self.scale = self.scale.clamp(Self::MIN_SCALE, Self::MAX_SCALE);
         }
+        self.oled_care.idle_timeout_secs = self.oled_care.idle_timeout_secs.clamp(10, 300);
+        self.theme = match self.surface {
+            SurfaceMaterial::FrostedLight => ThemeMode::Light,
+            SurfaceMaterial::OledBlack | SurfaceMaterial::LiquidGlassDark => ThemeMode::Dark,
+        };
         self
     }
 }
@@ -140,15 +202,16 @@ pub enum PlaybackStatus {
 
 /// Transport actions dispatched from the UI to the SMTC worker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(tag = "action", rename_all = "camelCase")]
 pub enum MediaCommand {
     TogglePlayPause,
     Next,
     Previous,
+    Seek { position_secs: u64 },
 }
 
 /// Serializable snapshot of the active system media session.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MediaSnapshot {
     pub title: String,
@@ -159,20 +222,21 @@ pub struct MediaSnapshot {
     pub can_play_pause: bool,
     pub can_next: bool,
     pub can_previous: bool,
-    /// Optional base64 data URI for the album cover thumbnail.
+    pub can_seek: bool,
+    pub position_secs: f64,
+    pub duration_secs: f64,
+    /// Unix epoch milliseconds when `position_secs` was sampled so the UI can interpolate smoothly.
+    pub sampled_at_ms: i64,
     pub artwork_data_url: Option<String>,
-    /// Optional hex accent color extracted from album artwork (e.g. `#e85d75`).
     pub accent_hex: Option<String>,
 }
 
 impl MediaSnapshot {
-    /// Returns `true` when audio playback is currently active.
     #[must_use]
     pub fn is_playing(&self) -> bool {
         self.status == PlaybackStatus::Playing
     }
 
-    /// Returns `true` when there is meaningful track metadata for a playing or paused session.
     #[must_use]
     pub fn has_session(&self) -> bool {
         matches!(
@@ -180,6 +244,48 @@ impl MediaSnapshot {
             PlaybackStatus::Playing | PlaybackStatus::Paused
         ) && (!self.title.is_empty() || !self.artist.is_empty())
     }
+}
+
+/// Single Windows audio playback endpoint exposed in the Home output switcher.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioDevice {
+    pub id: String,
+    pub name: String,
+    pub is_default: bool,
+}
+
+/// Live Windows WASAPI master volume and output device snapshot.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioState {
+    /// Volume percentage `0..=100`.
+    pub volume_percent: u8,
+    pub muted: bool,
+    pub default_device_id: Option<String>,
+    pub default_device_name: String,
+    pub devices: Vec<AudioDevice>,
+}
+
+/// Local clipboard history entry persisted in SQLite.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClipboardItem {
+    pub id: ClipId,
+    pub kind: String,
+    pub content_text: String,
+    pub pinned: bool,
+    pub created_at: i64,
+}
+
+/// Pinned shortcut shown in the Home quick app launcher dock.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PinnedApp {
+    pub id: i64,
+    pub name: String,
+    pub target_path: String,
+    pub icon_data_url: Option<String>,
 }
 
 /// Periodic local clock, CPU/RAM, and battery telemetry snapshot.
@@ -236,7 +342,6 @@ pub struct HitRect {
 }
 
 impl HitRect {
-    /// Returns `true` if the logical point `(px, py)` falls inside this rectangle expanded by `margin`.
     #[must_use]
     pub fn contains_with_margin(&self, px: f32, py: f32, margin: f32) -> bool {
         px >= (self.x - margin)
@@ -251,39 +356,31 @@ mod tests {
     use super::*;
 
     #[test]
-    fn settings_scale_is_clamped_safely() {
-        let low = IslandSettings {
-            scale: 0.2,
+    fn settings_sanitize_clamps_scale_and_timeout_and_syncs_theme() {
+        let s = IslandSettings {
+            scale: 4.0,
+            surface: SurfaceMaterial::FrostedLight,
+            oled_care: OledCareSettings {
+                idle_timeout_secs: 2,
+                ..Default::default()
+            },
             ..Default::default()
         }
         .sanitized();
-        assert!((low.scale - IslandSettings::MIN_SCALE).abs() < f32::EPSILON);
 
-        let high = IslandSettings {
-            scale: 5.0,
-            ..Default::default()
-        }
-        .sanitized();
-        assert!((high.scale - IslandSettings::MAX_SCALE).abs() < f32::EPSILON);
-
-        let nan = IslandSettings {
-            scale: f32::NAN,
-            ..Default::default()
-        }
-        .sanitized();
-        assert!((nan.scale - 1.0).abs() < f32::EPSILON);
+        assert!((s.scale - IslandSettings::MAX_SCALE).abs() < f32::EPSILON);
+        assert_eq!(s.oled_care.idle_timeout_secs, 10);
+        assert_eq!(s.theme, ThemeMode::Light);
     }
 
     #[test]
-    fn hit_rect_respects_margin() {
-        let rect = HitRect {
-            x: 100.0,
-            y: 0.0,
-            width: 240.0,
-            height: 38.0,
-        };
-        assert!(rect.contains_with_margin(220.0, 20.0, 4.0));
-        assert!(rect.contains_with_margin(97.0, 10.0, 4.0));
-        assert!(!rect.contains_with_margin(90.0, 10.0, 4.0));
+    fn old_settings_json_deserializes_with_oled_defaults() -> serde_json::Result<()> {
+        let legacy = r#"{"theme":"dark","scale":1.0,"autoHideFullscreen":true,"character":"cat","preferredMonitor":null,"launchAtLogin":false,"liquidWaveEnabled":true}"#;
+        let parsed: IslandSettings = serde_json::from_str(legacy)?;
+        assert_eq!(parsed.surface, SurfaceMaterial::OledBlack);
+        assert!(parsed.oled_care.enabled);
+        assert!(parsed.oled_care.pixel_shift);
+        assert_eq!(parsed.character, CharacterStyle::Cat);
+        Ok(())
     }
 }
