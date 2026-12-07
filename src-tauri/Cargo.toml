@@ -9,7 +9,7 @@ description.workspace = true
 
 [lib]
 name = "windows_dynamic_island_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+crate-type = ["rlib"]
 
 [features]
 # Embed `../ui/dist` by default so bare `cargo build --release` produces a standalone binary;

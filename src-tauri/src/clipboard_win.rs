@@ -71,7 +71,9 @@ mod win32 {
         IsClipboardFormatAvailable, OpenClipboard, RegisterClipboardFormatW,
         RemoveClipboardFormatListener, SetClipboardData,
     };
-    use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
+    use windows::Win32::System::Memory::{
+        GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
+    };
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY,
         VK_CONTROL, VK_V,
@@ -272,12 +274,14 @@ mod win32 {
                 let _guard = ClipboardGuard;
                 if let Ok(handle) = GetClipboardData(history_fmt) {
                     let hglobal = HGLOBAL(handle.0);
-                    let ptr = GlobalLock(hglobal);
-                    if !ptr.is_null() {
-                        let _lock = GlobalLockGuard(hglobal);
-                        let flag = *(ptr.cast::<u32>());
-                        if flag == 0 {
-                            return true;
+                    if GlobalSize(hglobal) >= size_of::<u32>() {
+                        let ptr = GlobalLock(hglobal);
+                        if !ptr.is_null() {
+                            let _lock = GlobalLockGuard(hglobal);
+                            let flag = std::ptr::read_unaligned(ptr.cast::<u32>());
+                            if flag == 0 {
+                                return true;
+                            }
                         }
                     }
                 }
@@ -299,6 +303,10 @@ mod win32 {
 
             let handle = GetClipboardData(CF_UNICODETEXT).ok()?;
             let hglobal = HGLOBAL(handle.0);
+            let max_units = (GlobalSize(hglobal) / size_of::<u16>()).min(MAX_CLIP_CHARS);
+            if max_units == 0 {
+                return None;
+            }
             let ptr = GlobalLock(hglobal).cast::<u16>();
             if ptr.is_null() {
                 return None;
@@ -306,7 +314,7 @@ mod win32 {
             let _lock = GlobalLockGuard(hglobal);
 
             let mut len = 0usize;
-            while len < MAX_CLIP_CHARS && *ptr.add(len) != 0 {
+            while len < max_units && *ptr.add(len) != 0 {
                 len += 1;
             }
             let slice = std::slice::from_raw_parts(ptr, len);

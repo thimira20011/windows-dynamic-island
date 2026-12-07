@@ -221,9 +221,9 @@ export async function pickAndPinApp(): Promise<PinnedApp[]> {
   return invoke<PinnedApp[]>("pick_and_pin_app");
 }
 
-export async function launchPinnedApp(targetPath: string): Promise<void> {
+export async function launchPinnedApp(id: number): Promise<void> {
   if (!isTauriRuntime()) return;
-  return invoke("launch_pinned_app", { targetPath });
+  return invoke("launch_pinned_app", { id });
 }
 
 export async function removePinnedApp(id: number): Promise<PinnedApp[]> {
@@ -250,6 +250,7 @@ export interface IslandEventHandlers {
   onClipboardUpdate: (item: ClipboardItem) => void;
   onSettingsUpdate: (settings: IslandSettings) => void;
   onTrayAction: (action: "togglePin" | "openSettings") => void;
+  onMediaNotice: (message: string) => void;
 }
 
 export async function subscribeIslandEvents(
@@ -276,6 +277,7 @@ export async function subscribeIslandEvents(
     listen<"togglePin" | "openSettings">("island://tray-action", (e) =>
       handlers.onTrayAction(e.payload)
     ),
+    listen<string>("island://media-notice", (e) => handlers.onMediaNotice(e.payload)),
   ]);
 
   return () => {

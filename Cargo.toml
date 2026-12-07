@@ -49,6 +49,9 @@ redundant_clone = "warn"
 dbg_macro = "warn"
 print_stdout = "warn"
 
+[profile.dev.package."*"]
+debug = false
+
 [profile.release]
 opt-level = "z"
 lto = "thin"

@@ -17,7 +17,7 @@ import {
   Volume2,
   VolumeX,
 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type {
   AudioState,
   MediaCommand,
@@ -36,12 +36,13 @@ interface HomeTabProps {
   livePositionSecs: number;
   activeLyric: string | null;
   onMediaCommand: (cmd: MediaCommand) => void;
+  onSeekMedia: (positionSecs: number) => void;
   onSetVolume: (pct: number) => void;
   onToggleMute: () => void;
   onSelectAudioDevice: (id: string) => void;
   onStripPlainText: () => void;
   onPinApp: () => void;
-  onLaunchApp: (path: string) => void;
+  onLaunchApp: (id: number) => void;
   onRemoveApp: (id: number) => void;
   onNotice: (message: string) => void;
 }
@@ -73,6 +74,7 @@ export function HomeTab({
   livePositionSecs,
   activeLyric,
   onMediaCommand,
+  onSeekMedia,
   onSetVolume,
   onToggleMute,
   onSelectAudioDevice,
@@ -83,6 +85,11 @@ export function HomeTab({
   onNotice,
 }: HomeTabProps) {
   const [deviceMenuOpen, setDeviceMenuOpen] = useState(false);
+  const [scrubSecs, setScrubSecs] = useState<number | null>(null);
+
+  useEffect(() => {
+    setScrubSecs(null);
+  }, [media.title, media.artist]);
 
   const isPlaying = media.status === "playing";
   const hasSession =
@@ -91,6 +98,7 @@ export function HomeTab({
 
   const duration = media.durationSecs > 0 ? media.durationSecs : 0;
   const clampedPos = duration > 0 ? Math.min(duration, Math.max(0, livePositionSecs)) : 0;
+  const displayPos = scrubSecs !== null ? Math.min(duration, Math.max(0, scrubSecs)) : clampedPos;
 
   return (
     <div className="tab-enter flex flex-col gap-2.5">
@@ -152,21 +160,22 @@ export function HomeTab({
               {duration > 0 && (
                 <div className="mt-2 flex flex-col gap-0.5">
                   <FluidSlider
-                    value={clampedPos}
+                    value={displayPos}
                     min={0}
                     max={duration}
                     step={1}
                     ariaLabel="Track progress"
                     accentColor={accentHex}
-                    onChange={(nextSecs) => {
-                      if (media.canSeek) {
-                        onMediaCommand({ action: "seek", positionSecs: Math.round(nextSecs) });
-                      }
+                    onChange={(nextSecs) => setScrubSecs(nextSecs)}
+                    onCommit={(finalSecs) => {
+                      const target = Math.round(finalSecs);
+                      setScrubSecs(null);
+                      onSeekMedia(target);
                     }}
                   />
                   <div className="font-mono-tabular -mt-0.5 flex justify-between text-[10px] text-[var(--island-text-muted)]">
-                    <span>{formatClock(clampedPos)}</span>
-                    <span>-{formatClock(Math.max(0, duration - clampedPos))}</span>
+                    <span>{formatClock(displayPos)}</span>
+                    <span>-{formatClock(Math.max(0, duration - displayPos))}</span>
                   </div>
                 </div>
               )}
@@ -398,7 +407,7 @@ export function HomeTab({
             <button
               key={app.id}
               type="button"
-              onClick={() => onLaunchApp(app.targetPath)}
+              onClick={() => onLaunchApp(app.id)}
               onContextMenu={(e) => {
                 e.preventDefault();
                 onRemoveApp(app.id);

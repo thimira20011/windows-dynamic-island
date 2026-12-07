@@ -87,9 +87,11 @@ pub async fn fetch_lrclib_lyrics(
     }
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(4))
-        .user_agent(
-            "WindowsDynamicIsland/0.2 (https://github.com/thimira20011/windows-dynamic-island)",
-        )
+        .user_agent(concat!(
+            "WindowsDynamicIsland/",
+            env!("CARGO_PKG_VERSION"),
+            " (https://github.com/thimira20011/windows-dynamic-island)"
+        ))
         .build()
         .ok()?;
 

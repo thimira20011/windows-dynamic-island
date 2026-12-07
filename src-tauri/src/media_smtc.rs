@@ -82,6 +82,8 @@ mod winrt {
 
     const MAX_THUMBNAIL_BYTES: u64 = 2 * 1024 * 1024;
     const TICKS_PER_SEC: f64 = 10_000_000.0;
+    /// 100-nanosecond ticks between Windows epoch (1601-01-01) and Unix epoch (1970-01-01).
+    const WIN_TO_UNIX_EPOCH_TICKS: i64 = 116_444_736_000_000_000;
 
     struct ComGuard(bool);
 
@@ -178,6 +180,7 @@ mod winrt {
 
         let mut active: Option<SubscribedSession> = None;
         let mut last_sync = Instant::now();
+        let mut force_publish = false;
         let mut cached_track_key = String::new();
         let mut cached_art: (Option<String>, Option<String>) = (None, None);
 
@@ -191,7 +194,7 @@ mod winrt {
             }
 
             let periodic_due = last_sync.elapsed() >= Duration::from_millis(1500);
-            if state_dirty.swap(false, Ordering::AcqRel) || periodic_due {
+            if state_dirty.swap(false, Ordering::AcqRel) || periodic_due || force_publish {
                 if active.is_none() || periodic_due {
                     let latest = manager.GetCurrentSession().ok();
                     if active.as_ref().map(|a| &a.session) != latest.as_ref() {
@@ -204,12 +207,24 @@ mod winrt {
                     &mut cached_track_key,
                     &mut cached_art,
                 );
-                publish_state(app, hub, shared, updated);
+                publish_state(app, hub, shared, updated, force_publish);
+                force_publish = false;
                 last_sync = Instant::now();
             }
 
             match rx.recv_timeout(Duration::from_millis(200)) {
-                Ok(cmd) => {
+                Ok(mut cmd) => {
+                    // Coalesce burst `Seek` commands so rapid scrubbing never backlogs COM.
+                    if matches!(cmd, MediaCommand::Seek { .. }) {
+                        while let Ok(next_cmd) = rx.try_recv() {
+                            if matches!(next_cmd, MediaCommand::Seek { .. }) {
+                                cmd = next_cmd;
+                            } else if let Some(sub) = active.as_ref() {
+                                let _ = execute_command(&sub.session, next_cmd);
+                            }
+                        }
+                    }
+
                     if active.is_none() {
                         active = manager
                             .GetCurrentSession()
@@ -217,7 +232,21 @@ mod winrt {
                             .map(|s| subscribe_session(s, &state_dirty));
                     }
                     if let Some(sub) = active.as_ref() {
-                        execute_command(&sub.session, cmd);
+                        let accepted = execute_command(&sub.session, cmd);
+                        if matches!(cmd, MediaCommand::Seek { .. }) {
+                            if !accepted {
+                                let label = sub
+                                    .session
+                                    .SourceAppUserModelId()
+                                    .map(|id| format_source_app(&id.to_string_lossy()))
+                                    .unwrap_or_else(|_| "Player".into());
+                                let _ = app.emit(
+                                    "island://media-notice",
+                                    format!("{label} doesn't support taskbar seeking"),
+                                );
+                            }
+                            force_publish = true;
+                        }
                         state_dirty.store(true, Ordering::Release);
                     }
                 }
@@ -319,7 +348,25 @@ mod winrt {
                 .clamp(0, dur_ticks.max(pos.max(0)));
             snap.duration_secs = dur_ticks as f64 / TICKS_PER_SEC;
             snap.position_secs = pos_ticks as f64 / TICKS_PER_SEC;
-            snap.sampled_at_ms = chrono::Utc::now().timestamp_millis();
+
+            let now_ms = chrono::Utc::now().timestamp_millis();
+            // Prefer SMTC's `LastUpdatedTime` when valid while playing so sparse updates stay accurate.
+            let updated_ms = timeline
+                .LastUpdatedTime()
+                .ok()
+                .and_then(|dt| {
+                    let unix_ticks = dt.universal_time.checked_sub(WIN_TO_UNIX_EPOCH_TICKS)?;
+                    (unix_ticks > 0).then_some(unix_ticks / 10_000)
+                })
+                .filter(|&ms| {
+                    let delta = now_ms.saturating_sub(ms);
+                    delta >= 0 && (delta as f64 / 1000.0) <= snap.duration_secs.max(10.0) + 5.0
+                });
+            snap.sampled_at_ms = if snap.status == PlaybackStatus::Playing {
+                updated_ms.unwrap_or(now_ms)
+            } else {
+                now_ms
+            };
         }
 
         if let Ok(props) = session
@@ -471,9 +518,11 @@ mod winrt {
         hub: &ActivityHub,
         shared: &SharedMediaSnapshot,
         next: MediaSnapshot,
+        force: bool,
     ) {
         let changed = if let Ok(mut guard) = shared.lock() {
-            let same_core = guard.title == next.title
+            let same_core = !force
+                && guard.title == next.title
                 && guard.artist == next.artist
                 && guard.album == next.album
                 && guard.source_app == next.source_app
@@ -484,6 +533,7 @@ mod winrt {
                 && guard.can_seek == next.can_seek
                 && (guard.duration_secs - next.duration_secs).abs() < 0.5
                 && (guard.position_secs - next.position_secs).abs() < 1.2
+                && (guard.sampled_at_ms - next.sampled_at_ms).abs() < 1500
                 && guard.artwork_data_url == next.artwork_data_url;
 
             if !same_core {
@@ -514,21 +564,29 @@ mod winrt {
         }
     }
 
-    fn execute_command(session: &GlobalSystemMediaTransportControlsSession, cmd: MediaCommand) {
+    fn execute_command(
+        session: &GlobalSystemMediaTransportControlsSession,
+        cmd: MediaCommand,
+    ) -> bool {
         let op = match cmd {
             MediaCommand::TogglePlayPause => session.TryTogglePlayPauseAsync(),
             MediaCommand::Next => session.TrySkipNextAsync(),
             MediaCommand::Previous => session.TrySkipPreviousAsync(),
             MediaCommand::Seek { position_secs } => {
-                let ticks = i64::try_from(position_secs)
-                    .unwrap_or(0)
-                    .saturating_mul(10_000_000);
-                session.TryChangePlaybackPositionAsync(ticks)
+                let start_ticks = session
+                    .GetTimelineProperties()
+                    .ok()
+                    .and_then(|t| t.StartTime().ok())
+                    .map_or(0, |t| t.duration);
+                let target_ticks = start_ticks.saturating_add(
+                    i64::try_from(position_secs)
+                        .unwrap_or(0)
+                        .saturating_mul(10_000_000),
+                );
+                session.TryChangePlaybackPositionAsync(target_ticks)
             }
         };
-        if let Ok(async_op) = op {
-            let _ = async_op.join();
-        }
+        op.and_then(|async_op| async_op.join()).unwrap_or_default()
     }
 
     fn map_playback_status(
