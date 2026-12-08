@@ -23,4 +23,8 @@ pub enum IslandError {
     /// Caller supplied an out-of-range or invalid input value.
     #[error("invalid input: {0}")]
     InvalidInput(String),
+
+    /// Outbound HTTP or API client error.
+    #[error("network request failed: {0}")]
+    Network(String),
 }

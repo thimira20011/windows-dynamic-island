@@ -27,7 +27,7 @@ A lightweight, local-first, hardware-friendly **Dynamic Island desktop hub** for
 - **Active Downloads:** Kernel-event watcher (`ReadDirectoryChangesW`) on `%USERPROFILE%\Downloads` showing live filename, downloaded size, and `MB/s` speed.
 - **AI Coding Agent Monitor:** Watches **Claude Code** (`~/.claude/projects`) and **Codex** (`~/.codex/sessions`) transcripts and exposes a local loopback hook (`POST http://127.0.0.1:47821/agent`) for live agent steps and approval alerts.
 - **Mic & Camera Privacy:** Reads Windows `ConsentStore` registry to surface active microphone/webcam indicators and app names.
-- **Real-Time Network Speed (`↓ / ↑`):** Zero-allocation 64-bit kernel `GetIfTable2` per-`NET_LUID` throughput sampler showing live Download & Upload speeds in both the compact pill and Home tab (filters out loopback, tunnels, and NDIS filter drivers; toggleable in Settings).
+- **Real-Time Network Traffic (`↓ / ↑` + Dual-Trace Oscilloscope):** Zero-allocation 64-bit kernel `GetIfTable2` per-`NET_LUID` throughput sampler showing live Download & Upload speeds in the compact pill, a live 24-second dual-trace SVG oscilloscope on the Home telemetry card, and a clickable mini sparkline dock capsule to peek CPU/RAM/Network even while media is playing.
 - **VPN & Battery Status:** Detects active WireGuard / Wintun / OpenVPN / Tailscale / PPP tunnel interfaces via `GetAdaptersAddresses`, alongside live battery percentage & charge state.
 
 ### Non-Focus-Stealing Productivity Hub
@@ -36,14 +36,16 @@ A lightweight, local-first, hardware-friendly **Dynamic Island desktop hub** for
 - **Drag-and-Drop File Shelf:** Drag files onto the top bezel to auto-expand and stage them (with compact pill count badge), then drag any staged card straight back out into browsers, chat apps, or Explorer via native Windows OLE (`SHCreateDataObject` + `DoDragDrop`), or reveal in Explorer in one click.
 - **Notes, Pomodoro Timer & Natural-Language Reminders:** Multi-folder notes with interactive checklists & lightweight inline formatting (`**bold**`, `*italic*`, `~~strike~~`, `==highlight==`), a circular Pomodoro countdown ring (`5m / 15m / 25m / 45m`, `+1 min`, compact pill progress ring + Web Audio chime), and an offline natural-language reminder parser (`"Call mum tomorrow at 9"`, `"Review PR in 25 min"`) with `+5m` snooze alerts.
 - **Offline Text Tools:** Instant `UPPER`, `lower`, `Title`, `camelCase`, `snake_case`, `kebab-case`, whitespace clean, line sort/dedup, JSON pretty/minify, URL & Base64 codec, SHA-256 hash, and live `chars / words / lines / bytes` stats.
-- **100% Local Data:** Settings, clipboard history, file shelf, notes, reminders, pinned dock apps, and lyrics cache live locally in SQLite (`%LOCALAPPDATA%\dev.thimira.windows-dynamic-island\island.db`).
+- **Screen Capture Suite:** Area & Full-Screen screenshots with built-in Canvas Markup Editor (Arrow, Box, Pen, Blur/Pixelate redaction, Text, Undo/Redo → Copy `CF_DIB`+`PNG`, Save, or Send to Shelf), offline **Windows OCR** (`Windows::Media::Ocr`), pure-Rust **QR Code Scanner**, **11×11 Magnified Color Picker Loupe** (HEX/RGB/HSL + SQLite swatches), and native **Screen Recorder** to hardware H.264 `.mp4` (Windows Media Foundation) or `.gif` with live `● 0:14 | MP4 | ■ Stop` pill HUD.
+- **Quick Toggles, Weather, Command Bar & Local BYOK AI Chat:** Native Windows Wi-Fi & Bluetooth radio toggles (`Windows::Devices::Radios`), Windows Dark/Light Mode switch, DDC/CI + WMI display brightness slider, keyless Open-Meteo Weather forecast (30-min SQLite cache), global `Alt+Space` **Command Bar** (Start Menu app search, math/unit calculator, `/slash` commands), and streaming OpenAI-compatible **BYOK AI Chat** (Ollama, OpenAI, OpenRouter, Groq, DeepSeek) with Windows DPAPI-encrypted API keys.
+- **100% Local Data:** Settings, clipboard history, file shelf, notes, reminders, color swatches, AI threads, DPAPI-encrypted API key, pinned dock apps, weather cache, and lyrics cache live locally in SQLite (`%LOCALAPPDATA%\dev.thimira.windows-dynamic-island\island.db`).
 
 ---
 
 ## Installation
 
 ### Download Standalone Executable (Recommended)
-1. Grab **`windows-dynamic-island-v0.4.1-windows-x64.exe`** from the [Releases page](https://github.com/thimira20011/windows-dynamic-island/releases).
+1. Grab **`windows-dynamic-island-v0.5.0-windows-x64.exe`** from the [Releases page](https://github.com/thimira20011/windows-dynamic-island/releases).
 2. Double-click to run — Windows 10/11 includes WebView2 out of the box.
 3. Hover over the top-center pill to expand, click the pill to pin/unpin, or right-click the Windows system tray icon for quick actions.
 
@@ -109,10 +111,11 @@ flowchart LR
 | **1 & 1.5** | Tauri v2 Liquid Notch shell, OLED Care, Liquid Glass, Settings, System Tray | Shipped |
 | **2** | Live Downloads, Mic/Cam Privacy, VPN, AI Coding Agents, SMTC Timeline & Synced Lyrics | Shipped |
 | **3** | Home Hub: WASAPI Volume & Output Switcher, Native-Icon Quick App Dock | Shipped |
-| **4** | Zero-Focus Clipboard History & Offline Text Tools *(Drag-and-Drop File Shelf next)* | In Progress |
-| **5** | Notes with Folders & Checklists, Pomodoro Timer, Natural-Language Reminders | Planned |
-| **6** | Area/Full Screenshots + Markup, Offline Windows OCR, QR Scanner, Color Picker, MP4/GIF Recorder | Planned |
-| **7** | Quick Toggles (Wi-Fi/BT/VPN/Dark Mode/Brightness), Weather, Command Bar, Local BYOK AI Chat | Planned |
+| **4** | Zero-Focus Clipboard History, Drag-and-Drop OLE File Shelf & Offline Text Tools | Shipped |
+| **5** | Notes with Folders & Checklists, Pomodoro Timer, Natural-Language Reminders | Shipped |
+| **6** | Area/Full Screenshots + Markup, Offline Windows OCR, QR Scanner, Color Picker, MP4/GIF Recorder | Shipped |
+| **7** | Quick Toggles (Wi-Fi/BT/VPN/Dark Mode/Brightness), Weather, Command Bar (`Alt+Space`), Local BYOK AI Chat | Shipped |
+| **8** | Performance profiling, NSIS/MSI installer automation & multi-DPI QA | Planned |
 
 ---
 

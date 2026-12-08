@@ -1,7 +1,10 @@
 //! Tauri v2 application bootstrap, typed IPC commands, system tray, and graceful shutdown.
 
 mod audio;
+mod capture;
 mod clipboard_win;
+mod command_bar;
+mod crypto;
 mod dock;
 mod media_smtc;
 mod monitors;
@@ -9,6 +12,7 @@ mod scheduler;
 mod shelf_ole;
 mod startup;
 mod stats;
+mod toggles;
 mod window;
 
 use std::path::PathBuf;
@@ -16,11 +20,15 @@ use std::sync::atomic::AtomicIsize;
 use std::sync::{Arc, Mutex};
 
 use island_core::{
-    Activity, ActivityKey, AudioState, ClipId, ClipboardItem, FolderId, HitRect, IslandSettings,
-    IslandStore, LyricLine, MediaCommand, MediaSnapshot, MonitorDescriptor, NoteFolder, NoteId,
-    NoteItem, PinnedApp, ReminderId, ReminderItem, ShelfItem, SystemTelemetry, TextStats,
-    TextTransformKind, TimerSnapshot, analyze_text, fetch_lrclib_lyrics, parse_natural_reminder,
-    transform_text,
+    Activity, ActivityKey, AiMessage, AiProviderConfig, AiStreamEvent, AiThread, AudioState,
+    CalcResult, CaptureMode, CaptureRect, CaptureSession, ChatRequestMessage, ClipId,
+    ClipboardItem, ColorSwatch, FolderId, HitRect, IslandSettings, IslandStore, LyricLine,
+    MediaCommand, MediaSnapshot, MonitorDescriptor, NoteFolder, NoteId, NoteItem, PinnedApp,
+    QrScanResult, RecordingFormat, RecordingStatus, ReminderId, ReminderItem, ShelfItem,
+    StoredAiConfig, SystemTelemetry, TextStats, TextTransformKind, TimerSnapshot, WeatherLocation,
+    WeatherSnapshot, analyze_text, evaluate_command_calc, fetch_lrclib_lyrics,
+    fetch_open_meteo_weather, geolocate_city_by_ip, parse_natural_reminder, search_weather_cities,
+    stream_openai_chat, transform_text,
 };
 use serde::Serialize;
 use tauri::menu::{Menu, MenuItem};
@@ -29,11 +37,19 @@ use tauri::{AppHandle, DragDropEvent, Emitter, Manager, State, WindowEvent};
 use tokio_util::sync::CancellationToken;
 
 use crate::audio::{AudioBridge, AudioCommand, spawn_audio_worker};
+use crate::capture::CaptureManager;
+use crate::command_bar::{CommandAppEntry, CommandIndex, spawn_command_hotkey_listener};
 use crate::media_smtc::{MediaBridge, spawn_media_worker};
 use crate::monitors::{ActivityHub, spawn_all_monitors};
 use crate::scheduler::SchedulerHandle;
 use crate::stats::{SharedTelemetry, spawn_telemetry_worker};
+use crate::toggles::QuickTogglesState;
 use crate::window::{OverlayState, SharedOverlayState, init_overlay, list_monitors};
+
+const WEATHER_CACHE_KEY: &str = "weather_cache";
+const WEATHER_LOCATION_KEY: &str = "weather_location";
+const WEATHER_TTL_SECS: i64 = 1800;
+const AI_CONFIG_KEY: &str = "ai_provider_config";
 
 /// Shared Tauri application state. Locks are short-lived and never held across `.await`.
 #[derive(Debug)]
@@ -45,6 +61,8 @@ struct AppState {
     audio: AudioBridge,
     activity: Arc<ActivityHub>,
     scheduler: SchedulerHandle,
+    capture: Arc<CaptureManager>,
+    commands: Arc<CommandIndex>,
     telemetry: SharedTelemetry,
     cancel: CancellationToken,
 }
@@ -65,6 +83,7 @@ struct BootstrapPayload {
     active_note: Option<NoteItem>,
     reminders: Vec<ReminderItem>,
     timer: TimerSnapshot,
+    recording: RecordingStatus,
     monitors: Vec<MonitorDescriptor>,
 }
 
@@ -105,6 +124,7 @@ fn get_bootstrap_state(state: State<'_, AppState>) -> Result<BootstrapPayload, S
     let audio = state.audio.snapshot();
     let activity = state.activity.primary();
     let timer = state.scheduler.snapshot();
+    let recording = state.capture.recording_status();
     let telemetry = state
         .telemetry
         .lock()
@@ -125,6 +145,7 @@ fn get_bootstrap_state(state: State<'_, AppState>) -> Result<BootstrapPayload, S
         active_note,
         reminders,
         timer,
+        recording,
         monitors,
     })
 }
@@ -776,6 +797,603 @@ fn delete_reminder(id: i64, state: State<'_, AppState>) -> Result<Vec<ReminderIt
     store.list_reminders().map_err(|e| e.to_string())
 }
 
+// -----------------------------------------------------------------------------
+// Phase 6: Screen Capture Suite Commands
+// -----------------------------------------------------------------------------
+
+#[tauri::command]
+async fn start_capture_tool(
+    mode: CaptureMode,
+    state: State<'_, AppState>,
+    app: AppHandle,
+) -> Result<(), String> {
+    let capture = Arc::clone(&state.capture);
+    let overlay = Arc::clone(&state.overlay);
+    tokio::task::spawn_blocking(move || capture.begin_overlay_capture(&app, &overlay, mode))
+        .await
+        .map_err(|e| format!("capture task failed: {e}"))?
+}
+
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "tauri::command macro requires owned command parameters"
+)]
+#[tauri::command]
+fn get_capture_session(state: State<'_, AppState>) -> Result<CaptureSession, String> {
+    state.capture.get_session(&state.store)
+}
+
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "tauri::command macro requires owned command parameters"
+)]
+#[tauri::command]
+fn cancel_capture_overlay(state: State<'_, AppState>, app: AppHandle) {
+    state.capture.cancel_and_restore(&app, &state.overlay);
+}
+
+#[tauri::command]
+async fn run_ocr_on_region(
+    rect: CaptureRect,
+    state: State<'_, AppState>,
+    app: AppHandle,
+) -> Result<String, String> {
+    let capture = Arc::clone(&state.capture);
+    let overlay = Arc::clone(&state.overlay);
+    tokio::task::spawn_blocking(move || capture.ocr_region(rect, &app, &overlay))
+        .await
+        .map_err(|e| format!("OCR task failed: {e}"))?
+}
+
+#[tauri::command]
+async fn scan_qr_on_region(
+    rect: Option<CaptureRect>,
+    state: State<'_, AppState>,
+    app: AppHandle,
+) -> Result<QrScanResult, String> {
+    let capture = Arc::clone(&state.capture);
+    let overlay = Arc::clone(&state.overlay);
+    tokio::task::spawn_blocking(move || capture.scan_qr_region(rect, &app, &overlay))
+        .await
+        .map_err(|e| format!("QR task failed: {e}"))?
+}
+
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "tauri::command macro requires owned command parameters"
+)]
+#[tauri::command]
+fn pick_screen_color(
+    x: u32,
+    y: u32,
+    format: String,
+    state: State<'_, AppState>,
+    app: AppHandle,
+) -> Result<(String, Vec<ColorSwatch>), String> {
+    state
+        .capture
+        .pick_color(x, y, &format, &state.store, &app, &state.overlay)
+}
+
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "tauri::command macro requires owned command parameters"
+)]
+#[tauri::command]
+fn list_color_swatches(state: State<'_, AppState>) -> Result<Vec<ColorSwatch>, String> {
+    state
+        .store
+        .lock()
+        .map_err(|_| "store lock poisoned".to_owned())?
+        .list_color_swatches()
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn copy_annotated_png(
+    png_data_url: String,
+    state: State<'_, AppState>,
+    app: AppHandle,
+) -> Result<(), String> {
+    let capture = Arc::clone(&state.capture);
+    let overlay = Arc::clone(&state.overlay);
+    tokio::task::spawn_blocking(move || capture.copy_annotated_png(&png_data_url, &app, &overlay))
+        .await
+        .map_err(|e| format!("copy PNG task failed: {e}"))?
+}
+
+#[tauri::command]
+async fn save_annotated_png(
+    png_data_url: String,
+    state: State<'_, AppState>,
+    app: AppHandle,
+) -> Result<String, String> {
+    let capture = Arc::clone(&state.capture);
+    let overlay = Arc::clone(&state.overlay);
+    tokio::task::spawn_blocking(move || capture.save_annotated_png(&png_data_url, &app, &overlay))
+        .await
+        .map_err(|e| format!("save PNG task failed: {e}"))?
+}
+
+#[tauri::command]
+async fn send_annotated_png_to_shelf(
+    png_data_url: String,
+    state: State<'_, AppState>,
+    app: AppHandle,
+) -> Result<Vec<ShelfItem>, String> {
+    let capture = Arc::clone(&state.capture);
+    let overlay = Arc::clone(&state.overlay);
+    let app_for_save = app.clone();
+    let saved_path = tokio::task::spawn_blocking(move || {
+        capture.save_annotated_png(&png_data_url, &app_for_save, &overlay)
+    })
+    .await
+    .map_err(|e| format!("save PNG task failed: {e}"))??;
+
+    add_paths_to_shelf(&[saved_path], &state.store, &state.activity, &app)
+}
+
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "tauri::command macro requires owned command parameters"
+)]
+#[tauri::command]
+fn start_screen_recording(
+    rect: Option<CaptureRect>,
+    format: RecordingFormat,
+    state: State<'_, AppState>,
+    app: AppHandle,
+) -> Result<RecordingStatus, String> {
+    state.capture.start_recording(
+        rect,
+        format,
+        &app,
+        &state.overlay,
+        &state.activity,
+        &state.store,
+        &state.cancel,
+    )
+}
+
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "tauri::command macro requires owned command parameters"
+)]
+#[tauri::command]
+fn stop_screen_recording(state: State<'_, AppState>) -> RecordingStatus {
+    state.capture.stop_recording()
+}
+
+// -----------------------------------------------------------------------------
+// Phase 7: Quick Toggles, Weather, Command Bar & Local BYOK AI Chat Commands
+// -----------------------------------------------------------------------------
+
+#[tauri::command]
+async fn get_quick_toggles() -> Result<QuickTogglesState, String> {
+    tokio::task::spawn_blocking(toggles::query_quick_toggles)
+        .await
+        .map_err(|e| format!("quick toggles query failed: {e}"))
+}
+
+#[tauri::command]
+async fn set_quick_radio(kind: String, enabled: bool) -> Result<QuickTogglesState, String> {
+    tokio::task::spawn_blocking(move || {
+        toggles::set_radio_state(&kind, enabled)?;
+        Ok(toggles::query_quick_toggles())
+    })
+    .await
+    .map_err(|e| format!("radio toggle task failed: {e}"))?
+}
+
+#[tauri::command]
+async fn set_windows_dark_mode(dark: bool) -> Result<QuickTogglesState, String> {
+    tokio::task::spawn_blocking(move || {
+        toggles::set_windows_dark_mode(dark)?;
+        Ok(toggles::query_quick_toggles())
+    })
+    .await
+    .map_err(|e| format!("dark mode toggle failed: {e}"))?
+}
+
+#[tauri::command]
+async fn set_display_brightness(percent: u8) -> Result<u8, String> {
+    tokio::task::spawn_blocking(move || toggles::set_display_brightness(percent))
+        .await
+        .map_err(|e| format!("brightness task failed: {e}"))?
+}
+
+#[tauri::command]
+fn open_vpn_settings() -> Result<(), String> {
+    toggles::open_vpn_settings()
+}
+
+#[tauri::command]
+async fn search_weather_locations(query: String) -> Result<Vec<WeatherLocation>, String> {
+    search_weather_cities(&query)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn get_weather_forecast(
+    force_refresh: bool,
+    state: State<'_, AppState>,
+) -> Result<WeatherSnapshot, String> {
+    let now = chrono::Utc::now().timestamp();
+
+    // 1. Check 30-minute SQLite cache (never holds lock across `.await`).
+    let (cached, saved_loc) =
+        {
+            let store = state
+                .store
+                .lock()
+                .map_err(|_| "store lock poisoned".to_owned())?;
+            let cached = store.get_kv_raw(WEATHER_CACHE_KEY).ok().flatten().and_then(
+                |(json, updated_at)| {
+                    serde_json::from_str::<WeatherSnapshot>(&json)
+                        .ok()
+                        .map(|snap| (snap, updated_at))
+                },
+            );
+            let saved_loc = store
+                .get_kv_raw(WEATHER_LOCATION_KEY)
+                .ok()
+                .flatten()
+                .and_then(|(json, _)| serde_json::from_str::<WeatherLocation>(&json).ok());
+            (cached, saved_loc)
+        };
+
+    if !force_refresh
+        && let Some((snap, updated_at)) = &cached
+        && now - *updated_at < WEATHER_TTL_SECS
+    {
+        return Ok(snap.clone());
+    }
+
+    // 2. Resolve location (saved -> IP geolocation -> default Colombo fallback).
+    let location = if let Some(loc) = saved_loc {
+        loc
+    } else if let Some(geo) = geolocate_city_by_ip().await {
+        if let Ok(json) = serde_json::to_string(&geo)
+            && let Ok(store) = state.store.lock()
+        {
+            let _ = store.set_kv_raw(WEATHER_LOCATION_KEY, &json);
+        }
+        geo
+    } else {
+        WeatherLocation {
+            name: "Colombo".into(),
+            region: "Western".into(),
+            country: "Sri Lanka".into(),
+            latitude: 6.9271,
+            longitude: 79.8612,
+        }
+    };
+
+    // 3. Fetch fresh forecast from keyless Open-Meteo API & persist cache.
+    match fetch_open_meteo_weather(&location).await {
+        Ok(snap) => {
+            if let Ok(json) = serde_json::to_string(&snap)
+                && let Ok(store) = state.store.lock()
+            {
+                let _ = store.set_kv_raw(WEATHER_CACHE_KEY, &json);
+            }
+            Ok(snap)
+        }
+        Err(err) => {
+            if let Some((stale, _)) = cached {
+                Ok(stale)
+            } else {
+                Err(err.to_string())
+            }
+        }
+    }
+}
+
+#[tauri::command]
+async fn set_weather_location(
+    location: WeatherLocation,
+    state: State<'_, AppState>,
+) -> Result<WeatherSnapshot, String> {
+    {
+        let json = serde_json::to_string(&location).map_err(|e| e.to_string())?;
+        let store = state
+            .store
+            .lock()
+            .map_err(|_| "store lock poisoned".to_owned())?;
+        store
+            .set_kv_raw(WEATHER_LOCATION_KEY, &json)
+            .map_err(|e| e.to_string())?;
+    }
+    let snap = fetch_open_meteo_weather(&location)
+        .await
+        .map_err(|e| e.to_string())?;
+    if let Ok(json) = serde_json::to_string(&snap)
+        && let Ok(store) = state.store.lock()
+    {
+        let _ = store.set_kv_raw(WEATHER_CACHE_KEY, &json);
+    }
+    Ok(snap)
+}
+
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "tauri::command macro requires owned command parameters"
+)]
+#[tauri::command]
+fn search_command_apps(query: String, state: State<'_, AppState>) -> Vec<CommandAppEntry> {
+    state.commands.search(&query, 10)
+}
+
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "tauri::command macro requires owned command parameters"
+)]
+#[tauri::command]
+fn launch_command_app(path: String, state: State<'_, AppState>) -> Result<(), String> {
+    state.commands.launch_verified(&path)
+}
+
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "tauri::command macro requires owned command parameters"
+)]
+#[tauri::command]
+fn eval_command_calc(input: String) -> Option<CalcResult> {
+    evaluate_command_calc(&input)
+}
+
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "tauri::command macro requires owned command parameters"
+)]
+#[tauri::command]
+fn copy_plain_text(text: String) -> Result<(), String> {
+    clipboard_win::copy_text_to_clipboard(&text, true)
+}
+
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "tauri::command macro requires owned command parameters"
+)]
+#[tauri::command]
+fn open_external_url(url: String) -> Result<(), String> {
+    command_bar::open_http_url(&url)
+}
+
+fn load_stored_ai_config(store: &IslandStore) -> StoredAiConfig {
+    store
+        .get_kv_raw(AI_CONFIG_KEY)
+        .ok()
+        .flatten()
+        .and_then(|(json, _)| serde_json::from_str::<StoredAiConfig>(&json).ok())
+        .unwrap_or_default()
+}
+
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "tauri::command macro requires owned command parameters"
+)]
+#[tauri::command]
+fn get_ai_config(state: State<'_, AppState>) -> Result<AiProviderConfig, String> {
+    let store = state
+        .store
+        .lock()
+        .map_err(|_| "store lock poisoned".to_owned())?;
+    Ok(load_stored_ai_config(&store).to_public())
+}
+
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "tauri::command macro requires owned command parameters"
+)]
+#[tauri::command]
+fn save_ai_config(
+    base_url: String,
+    model: String,
+    system_prompt: String,
+    new_api_key: Option<String>,
+    clear_api_key: bool,
+    state: State<'_, AppState>,
+) -> Result<AiProviderConfig, String> {
+    let _ = island_core::resolve_chat_completions_url(&base_url).map_err(|e| e.to_string())?;
+    let store = state
+        .store
+        .lock()
+        .map_err(|_| "store lock poisoned".to_owned())?;
+    let mut cfg = load_stored_ai_config(&store);
+    cfg.base_url = base_url.trim().to_owned();
+    cfg.model = model.trim().to_owned();
+    cfg.system_prompt = system_prompt.trim().to_owned();
+
+    if clear_api_key {
+        cfg.encrypted_api_key = None;
+    } else if let Some(raw_key) = new_api_key.map(|s| s.trim().to_owned())
+        && !raw_key.is_empty()
+    {
+        cfg.encrypted_api_key = Some(crypto::encrypt_secret(&raw_key)?);
+    }
+
+    let json = serde_json::to_string(&cfg).map_err(|e| e.to_string())?;
+    store
+        .set_kv_raw(AI_CONFIG_KEY, &json)
+        .map_err(|e| e.to_string())?;
+    Ok(cfg.to_public())
+}
+
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "tauri::command macro requires owned command parameters"
+)]
+#[tauri::command]
+fn list_ai_threads(state: State<'_, AppState>) -> Result<Vec<AiThread>, String> {
+    state
+        .store
+        .lock()
+        .map_err(|_| "store lock poisoned".to_owned())?
+        .list_ai_threads()
+        .map_err(|e| e.to_string())
+}
+
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "tauri::command macro requires owned command parameters"
+)]
+#[tauri::command]
+fn create_ai_thread(title: String, state: State<'_, AppState>) -> Result<AiThread, String> {
+    let store = state
+        .store
+        .lock()
+        .map_err(|_| "store lock poisoned".to_owned())?;
+    let model = load_stored_ai_config(&store).model;
+    store
+        .create_ai_thread(&title, &model)
+        .map_err(|e| e.to_string())
+}
+
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "tauri::command macro requires owned command parameters"
+)]
+#[tauri::command]
+fn delete_ai_thread(id: i64, state: State<'_, AppState>) -> Result<Vec<AiThread>, String> {
+    let store = state
+        .store
+        .lock()
+        .map_err(|_| "store lock poisoned".to_owned())?;
+    store.delete_ai_thread(id).map_err(|e| e.to_string())?;
+    store.list_ai_threads().map_err(|e| e.to_string())
+}
+
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "tauri::command macro requires owned command parameters"
+)]
+#[tauri::command]
+fn list_ai_messages(thread_id: i64, state: State<'_, AppState>) -> Result<Vec<AiMessage>, String> {
+    state
+        .store
+        .lock()
+        .map_err(|_| "store lock poisoned".to_owned())?
+        .list_ai_messages(thread_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn send_ai_message(
+    thread_id: i64,
+    prompt: String,
+    state: State<'_, AppState>,
+    app: AppHandle,
+) -> Result<AiMessage, String> {
+    let clean_prompt = prompt.trim().to_owned();
+    if clean_prompt.is_empty() {
+        return Err("message cannot be empty".into());
+    }
+
+    // 1. Persist user message & load context + config (release store lock before `.await`!).
+    let (cfg, req_messages) = {
+        let store = state
+            .store
+            .lock()
+            .map_err(|_| "store lock poisoned".to_owned())?;
+        let cfg = load_stored_ai_config(&store);
+        let existing = store
+            .list_ai_messages(thread_id)
+            .map_err(|e| e.to_string())?;
+        if existing.is_empty() {
+            let short_title: String = clean_prompt.chars().take(36).collect();
+            let _ = store.touch_ai_thread(thread_id, Some(&short_title), &cfg.model);
+        }
+        let _ = store
+            .append_ai_message(thread_id, "user", &clean_prompt)
+            .map_err(|e| e.to_string())?;
+
+        let mut msgs = Vec::with_capacity(existing.len() + 2);
+        if !cfg.system_prompt.trim().is_empty() {
+            msgs.push(ChatRequestMessage {
+                role: "system".into(),
+                content: cfg.system_prompt.clone(),
+            });
+        }
+        for m in existing.into_iter().rev().take(16).rev() {
+            msgs.push(ChatRequestMessage {
+                role: m.role,
+                content: m.content,
+            });
+        }
+        msgs.push(ChatRequestMessage {
+            role: "user".into(),
+            content: clean_prompt,
+        });
+        (cfg, msgs)
+    };
+
+    // 2. Decrypt DPAPI key on demand right before making the outbound streaming request.
+    let api_key = match cfg.encrypted_api_key.as_deref() {
+        Some(ct) if !ct.is_empty() => Some(crypto::decrypt_secret(ct)?),
+        _ => None,
+    };
+
+    // 3. Stream tokens over SSE, pushing live chunks via `island://ai-stream`.
+    let app_for_stream = app.clone();
+    let stream_res = stream_openai_chat(
+        &cfg.base_url,
+        &cfg.model,
+        api_key.as_deref(),
+        &req_messages,
+        move |delta| {
+            let _ = app_for_stream.emit(
+                "island://ai-stream",
+                AiStreamEvent {
+                    thread_id,
+                    delta: delta.to_owned(),
+                    done: false,
+                    error: None,
+                },
+            );
+        },
+    )
+    .await;
+
+    match stream_res {
+        Ok(full_reply) => {
+            let saved = {
+                let store = state
+                    .store
+                    .lock()
+                    .map_err(|_| "store lock poisoned".to_owned())?;
+                store
+                    .append_ai_message(thread_id, "assistant", &full_reply)
+                    .map_err(|e| e.to_string())?
+            };
+            let _ = app.emit(
+                "island://ai-stream",
+                AiStreamEvent {
+                    thread_id,
+                    delta: String::new(),
+                    done: true,
+                    error: None,
+                },
+            );
+            Ok(saved)
+        }
+        Err(err) => {
+            let msg = err.to_string();
+            let _ = app.emit(
+                "island://ai-stream",
+                AiStreamEvent {
+                    thread_id,
+                    delta: String::new(),
+                    done: true,
+                    error: Some(msg.clone()),
+                },
+            );
+            Err(msg)
+        }
+    }
+}
+
 #[tauri::command]
 fn get_monitors() -> Vec<MonitorDescriptor> {
     list_monitors()
@@ -896,6 +1514,9 @@ pub fn run() {
                 cancel.clone(),
             );
             spawn_all_monitors(Arc::clone(&activity), cancel.clone());
+            spawn_command_hotkey_listener(app_handle.clone(), cancel.clone());
+            let capture = Arc::new(CaptureManager::new());
+            let commands = CommandIndex::new();
 
             if let Some(island_win) = app.get_webview_window("island") {
                 init_overlay(
@@ -952,6 +1573,8 @@ pub fn run() {
                 audio,
                 activity,
                 scheduler,
+                capture,
+                commands,
                 telemetry,
                 cancel,
             });
@@ -999,6 +1622,38 @@ pub fn run() {
             toggle_reminder_done,
             snooze_reminder,
             delete_reminder,
+            start_capture_tool,
+            get_capture_session,
+            cancel_capture_overlay,
+            run_ocr_on_region,
+            scan_qr_on_region,
+            pick_screen_color,
+            list_color_swatches,
+            copy_annotated_png,
+            save_annotated_png,
+            send_annotated_png_to_shelf,
+            start_screen_recording,
+            stop_screen_recording,
+            get_quick_toggles,
+            set_quick_radio,
+            set_windows_dark_mode,
+            set_display_brightness,
+            open_vpn_settings,
+            search_weather_locations,
+            get_weather_forecast,
+            set_weather_location,
+            search_command_apps,
+            launch_command_app,
+            eval_command_calc,
+            copy_plain_text,
+            open_external_url,
+            get_ai_config,
+            save_ai_config,
+            list_ai_threads,
+            create_ai_thread,
+            delete_ai_thread,
+            list_ai_messages,
+            send_ai_message,
             get_monitors,
             quit_app,
         ]);

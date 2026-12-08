@@ -54,6 +54,37 @@ pub fn strip_clipboard_to_plain_text() -> Result<bool, String> {
     }
 }
 
+/// Writes plain Unicode text to the Windows clipboard (skipping self-recording if requested).
+pub fn copy_text_to_clipboard(text: &str, record_in_history: bool) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        win32::copy_text(text, record_in_history)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (text, record_in_history);
+        Ok(())
+    }
+}
+
+/// Writes an annotated or cropped screenshot as both `CF_DIB` (32-bit BGRA) and `"PNG"` to clipboard.
+pub fn copy_png_to_clipboard(
+    png_bytes: &[u8],
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        win32::copy_image_dib_and_png(png_bytes, width, height, rgba)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (png_bytes, width, height, rgba);
+        Ok(())
+    }
+}
+
 #[cfg(windows)]
 mod win32 {
     use std::ffi::c_void;
@@ -66,6 +97,7 @@ mod win32 {
     use tauri::{AppHandle, Emitter};
     use tokio_util::sync::CancellationToken;
     use windows::Win32::Foundation::{HANDLE, HGLOBAL, HWND, LPARAM, LRESULT, WPARAM};
+    use windows::Win32::Graphics::Gdi::{BI_RGB, BITMAPINFOHEADER};
     use windows::Win32::System::DataExchange::{
         AddClipboardFormatListener, CloseClipboard, EmptyClipboard, GetClipboardData,
         IsClipboardFormatAvailable, OpenClipboard, RegisterClipboardFormatW,
@@ -88,6 +120,7 @@ mod win32 {
     use super::IGNORE_NEXT_CLIP_EVENT;
 
     const CF_UNICODETEXT: u32 = 13;
+    const CF_DIB: u32 = 8;
     const MAX_CLIP_CHARS: usize = 65_536;
 
     struct ClipboardGuard;
@@ -322,11 +355,110 @@ mod win32 {
         }
     }
 
+    pub fn copy_text(text: &str, record_in_history: bool) -> Result<(), String> {
+        if record_in_history {
+            // Allow WM_CLIPBOARDUPDATE listener to capture it once written.
+            write_clipboard_unicode_text_inner(text, false)
+        } else {
+            write_clipboard_unicode_text_inner(text, true)
+        }
+    }
+
+    pub fn copy_image_dib_and_png(
+        png_bytes: &[u8],
+        width: u32,
+        height: u32,
+        rgba: &[u8],
+    ) -> Result<(), String> {
+        let pixel_bytes = (width as usize)
+            .checked_mul(height as usize)
+            .and_then(|n| n.checked_mul(4))
+            .ok_or_else(|| "image dimensions overflow".to_owned())?;
+        if width == 0 || height == 0 || rgba.len() < pixel_bytes {
+            return Err("invalid image pixel buffer".into());
+        }
+
+        // Build standard bottom-up 32bpp BI_RGB DIB for universal Windows app paste support.
+        let header = BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: width as i32,
+            biHeight: height as i32,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            biSizeImage: pixel_bytes as u32,
+            ..Default::default()
+        };
+        let header_size = size_of::<BITMAPINFOHEADER>();
+        let mut dib = vec![0u8; header_size + pixel_bytes];
+        // SAFETY: `BITMAPINFOHEADER` is a plain C POD struct of `header_size` initialized bytes.
+        let header_bytes =
+            unsafe { std::slice::from_raw_parts((&raw const header).cast::<u8>(), header_size) };
+        dib[..header_size].copy_from_slice(header_bytes);
+
+        let row_stride = (width as usize) * 4;
+        for y in 0..(height as usize) {
+            let src_row = &rgba[y * row_stride..(y + 1) * row_stride];
+            let dst_y = (height as usize - 1) - y;
+            let dst_row =
+                &mut dib[header_size + dst_y * row_stride..header_size + (dst_y + 1) * row_stride];
+            for (src_px, dst_px) in src_row.chunks_exact(4).zip(dst_row.chunks_exact_mut(4)) {
+                dst_px[0] = src_px[2]; // B
+                dst_px[1] = src_px[1]; // G
+                dst_px[2] = src_px[0]; // R
+                dst_px[3] = src_px[3]; // A
+            }
+        }
+
+        IGNORE_NEXT_CLIP_EVENT.store(true, Ordering::Release);
+        let png_fmt_name: Vec<u16> = "PNG".encode_utf16().chain(std::iter::once(0)).collect();
+
+        // SAFETY: Allocates movable HGLOBAL buffers and hands ownership to Windows clipboard.
+        unsafe {
+            let png_fmt = RegisterClipboardFormatW(PCWSTR(png_fmt_name.as_ptr()));
+            OpenClipboard(None).map_err(|e| format!("OpenClipboard failed: {e}"))?;
+            let _guard = ClipboardGuard;
+            EmptyClipboard().map_err(|e| format!("EmptyClipboard failed: {e}"))?;
+
+            let dib_hglobal = alloc_clipboard_bytes(&dib)?;
+            SetClipboardData(CF_DIB, Some(HANDLE(dib_hglobal.0)))
+                .map_err(|e| format!("SetClipboardData(CF_DIB) failed: {e}"))?;
+
+            if png_fmt != 0 && !png_bytes.is_empty() {
+                if let Ok(png_hglobal) = alloc_clipboard_bytes(png_bytes) {
+                    let _ = SetClipboardData(png_fmt, Some(HANDLE(png_hglobal.0)));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    unsafe fn alloc_clipboard_bytes(data: &[u8]) -> Result<HGLOBAL, String> {
+        // SAFETY: Caller has opened clipboard and passes a valid byte slice.
+        unsafe {
+            let hglobal = GlobalAlloc(GMEM_MOVEABLE, data.len())
+                .map_err(|e| format!("GlobalAlloc failed: {e}"))?;
+            let dst = GlobalLock(hglobal);
+            if dst.is_null() {
+                return Err("GlobalLock returned null".into());
+            }
+            std::ptr::copy_nonoverlapping(data.as_ptr(), dst.cast::<u8>(), data.len());
+            let _ = GlobalUnlock(hglobal);
+            Ok(hglobal)
+        }
+    }
+
     fn write_clipboard_unicode_text(text: &str) -> Result<(), String> {
+        write_clipboard_unicode_text_inner(text, true)
+    }
+
+    fn write_clipboard_unicode_text_inner(text: &str, ignore_self: bool) -> Result<(), String> {
         let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
         let byte_len = wide.len() * size_of::<u16>();
 
-        IGNORE_NEXT_CLIP_EVENT.store(true, Ordering::Release);
+        if ignore_self {
+            IGNORE_NEXT_CLIP_EVENT.store(true, Ordering::Release);
+        }
 
         // SAFETY: Allocates movable HGLOBAL, copies null-terminated UTF-16, and transfers ownership to OS.
         unsafe {

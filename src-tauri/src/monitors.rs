@@ -81,6 +81,19 @@ impl ActivityHub {
     }
 }
 
+/// Returns the friendly name of the currently active VPN tunnel adapter, if any.
+#[must_use]
+pub fn active_vpn_name() -> Option<String> {
+    #[cfg(windows)]
+    {
+        win32::detect_active_vpn()
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
 /// Spawns all low-overhead desktop activity watchers.
 pub fn spawn_all_monitors(hub: Arc<ActivityHub>, cancel: CancellationToken) {
     spawn_downloads_watcher(Arc::clone(&hub), cancel.clone());
@@ -637,7 +650,7 @@ mod win32 {
         }
     }
 
-    fn detect_active_vpn() -> Option<String> {
+    pub fn detect_active_vpn() -> Option<String> {
         let flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
         let mut buf_len = 16 * 1024_u32;
         let mut buf = vec![0u8; buf_len as usize];

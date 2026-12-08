@@ -3,9 +3,19 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import {
   DEFAULT_SETTINGS,
   type Activity,
+  type AiMessage,
+  type AiProviderConfig,
+  type AiStreamEvent,
+  type AiThread,
   type AudioState,
   type BootstrapPayload,
+  type CalcResult,
+  type CaptureMode,
+  type CaptureRect,
+  type CaptureSession,
   type ClipboardItem,
+  type ColorSwatch,
+  type CommandAppEntry,
   type HitRect,
   type IslandSettings,
   type LyricLine,
@@ -15,12 +25,18 @@ import {
   type NoteFolder,
   type NoteItem,
   type PinnedApp,
+  type QrScanResult,
+  type QuickTogglesState,
+  type RecordingFormat,
+  type RecordingStatus,
   type ReminderItem,
   type ShelfItem,
   type SystemTelemetry,
   type TextStats,
   type TextTransformKind,
   type TimerSnapshot,
+  type WeatherLocation,
+  type WeatherSnapshot,
 } from "../types";
 
 export function isTauriRuntime(): boolean {
@@ -121,6 +137,12 @@ function browserPreviewBootstrap(): BootstrapPayload {
       remainingSecs: 25 * 60,
       totalSecs: 25 * 60,
       endsAtMs: null,
+    },
+    recording: {
+      active: false,
+      elapsedSecs: 0,
+      format: "MP4",
+      outputPath: null,
     },
     monitors: [
       {
@@ -380,6 +402,190 @@ export async function deleteReminder(id: number): Promise<ReminderItem[]> {
   return invoke<ReminderItem[]>("delete_reminder", { id });
 }
 
+// Phase 6: Screen Capture Suite
+export async function startCaptureTool(mode: CaptureMode): Promise<void> {
+  if (!isTauriRuntime()) return;
+  return invoke("start_capture_tool", { mode });
+}
+
+export async function getCaptureSession(): Promise<CaptureSession> {
+  return invoke<CaptureSession>("get_capture_session");
+}
+
+export async function cancelCaptureOverlay(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  return invoke("cancel_capture_overlay");
+}
+
+export async function runOcrOnRegion(rect: CaptureRect): Promise<string> {
+  return invoke<string>("run_ocr_on_region", { rect });
+}
+
+export async function scanQrOnRegion(rect: CaptureRect | null): Promise<QrScanResult> {
+  return invoke<QrScanResult>("scan_qr_on_region", { rect });
+}
+
+export async function pickScreenColor(
+  x: number,
+  y: number,
+  format: "hex" | "rgb" | "hsl"
+): Promise<[string, ColorSwatch[]]> {
+  return invoke<[string, ColorSwatch[]]>("pick_screen_color", { x, y, format });
+}
+
+export async function listColorSwatches(): Promise<ColorSwatch[]> {
+  if (!isTauriRuntime()) return [];
+  return invoke<ColorSwatch[]>("list_color_swatches");
+}
+
+export async function copyAnnotatedPng(pngDataUrl: string): Promise<void> {
+  return invoke("copy_annotated_png", { pngDataUrl });
+}
+
+export async function saveAnnotatedPng(pngDataUrl: string): Promise<string> {
+  return invoke<string>("save_annotated_png", { pngDataUrl });
+}
+
+export async function sendAnnotatedPngToShelf(pngDataUrl: string): Promise<ShelfItem[]> {
+  return invoke<ShelfItem[]>("send_annotated_png_to_shelf", { pngDataUrl });
+}
+
+export async function startScreenRecording(
+  rect: CaptureRect | null,
+  format: RecordingFormat
+): Promise<RecordingStatus> {
+  return invoke<RecordingStatus>("start_screen_recording", { rect, format });
+}
+
+export async function stopScreenRecording(): Promise<RecordingStatus> {
+  if (!isTauriRuntime()) {
+    return { active: false, elapsedSecs: 0, format: "MP4", outputPath: null };
+  }
+  return invoke<RecordingStatus>("stop_screen_recording");
+}
+
+// Phase 7: Quick Toggles, Weather, Command Bar & Local BYOK AI Chat
+export async function getQuickToggles(): Promise<QuickTogglesState> {
+  if (!isTauriRuntime()) {
+    return {
+      wifiAvailable: true,
+      wifiEnabled: true,
+      bluetoothAvailable: true,
+      bluetoothEnabled: false,
+      vpnName: null,
+      windowsDarkMode: true,
+      brightnessAvailable: true,
+      brightnessPercent: 78,
+    };
+  }
+  return invoke<QuickTogglesState>("get_quick_toggles");
+}
+
+export async function setQuickRadio(
+  kind: "wifi" | "bluetooth",
+  enabled: boolean
+): Promise<QuickTogglesState> {
+  return invoke<QuickTogglesState>("set_quick_radio", { kind, enabled });
+}
+
+export async function setWindowsDarkMode(dark: boolean): Promise<QuickTogglesState> {
+  return invoke<QuickTogglesState>("set_windows_dark_mode", { dark });
+}
+
+export async function setDisplayBrightness(percent: number): Promise<number> {
+  return invoke<number>("set_display_brightness", { percent: Math.round(percent) });
+}
+
+export async function openVpnSettings(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  return invoke("open_vpn_settings");
+}
+
+export async function searchWeatherLocations(query: string): Promise<WeatherLocation[]> {
+  if (!isTauriRuntime()) return [];
+  return invoke<WeatherLocation[]>("search_weather_locations", { query });
+}
+
+export async function getWeatherForecast(forceRefresh = false): Promise<WeatherSnapshot> {
+  return invoke<WeatherSnapshot>("get_weather_forecast", { forceRefresh });
+}
+
+export async function setWeatherLocation(location: WeatherLocation): Promise<WeatherSnapshot> {
+  return invoke<WeatherSnapshot>("set_weather_location", { location });
+}
+
+export async function searchCommandApps(query: string): Promise<CommandAppEntry[]> {
+  if (!isTauriRuntime()) return [];
+  return invoke<CommandAppEntry[]>("search_command_apps", { query });
+}
+
+export async function launchCommandApp(path: string): Promise<void> {
+  if (!isTauriRuntime()) return;
+  return invoke("launch_command_app", { path });
+}
+
+export async function evalCommandCalc(input: string): Promise<CalcResult | null> {
+  if (!isTauriRuntime()) return null;
+  return invoke<CalcResult | null>("eval_command_calc", { input });
+}
+
+export async function copyPlainText(text: string): Promise<void> {
+  if (!isTauriRuntime()) {
+    await navigator.clipboard?.writeText(text).catch(() => {});
+    return;
+  }
+  return invoke("copy_plain_text", { text });
+}
+
+export async function openExternalUrl(url: string): Promise<void> {
+  if (!isTauriRuntime()) return;
+  return invoke("open_external_url", { url });
+}
+
+export async function getAiConfig(): Promise<AiProviderConfig> {
+  if (!isTauriRuntime()) {
+    return {
+      baseUrl: "http://localhost:11434/v1",
+      model: "llama3.2",
+      systemPrompt: "You are a concise, helpful desktop assistant.",
+      hasApiKey: false,
+    };
+  }
+  return invoke<AiProviderConfig>("get_ai_config");
+}
+
+export async function saveAiConfig(params: {
+  baseUrl: string;
+  model: string;
+  systemPrompt: string;
+  newApiKey: string | null;
+  clearApiKey: boolean;
+}): Promise<AiProviderConfig> {
+  return invoke<AiProviderConfig>("save_ai_config", params);
+}
+
+export async function listAiThreads(): Promise<AiThread[]> {
+  if (!isTauriRuntime()) return [];
+  return invoke<AiThread[]>("list_ai_threads");
+}
+
+export async function createAiThread(title: string): Promise<AiThread> {
+  return invoke<AiThread>("create_ai_thread", { title });
+}
+
+export async function deleteAiThread(id: number): Promise<AiThread[]> {
+  return invoke<AiThread[]>("delete_ai_thread", { id });
+}
+
+export async function listAiMessages(threadId: number): Promise<AiMessage[]> {
+  if (!isTauriRuntime()) return [];
+  return invoke<AiMessage[]>("list_ai_messages", { threadId });
+}
+
+export async function sendAiMessage(threadId: number, prompt: string): Promise<AiMessage> {
+  return invoke<AiMessage>("send_ai_message", { threadId, prompt });
+}
+
 export async function getMonitors(): Promise<MonitorDescriptor[]> {
   if (!isTauriRuntime()) return browserPreviewBootstrap().monitors;
   return invoke<MonitorDescriptor[]>("get_monitors");
@@ -405,6 +611,11 @@ export interface IslandEventHandlers {
   onTimerUpdate: (timer: TimerSnapshot) => void;
   onTimerAlert: (label: string) => void;
   onReminderDue: (reminder: ReminderItem) => void;
+  onCaptureNotice: (message: string) => void;
+  onQrResult: (result: QrScanResult) => void;
+  onRecordingUpdate: (status: RecordingStatus) => void;
+  onOpenCommandBar: () => void;
+  onAiStream: (event: AiStreamEvent) => void;
 }
 
 export async function subscribeIslandEvents(
@@ -437,6 +648,13 @@ export async function subscribeIslandEvents(
     listen<TimerSnapshot>("island://timer-update", (e) => handlers.onTimerUpdate(e.payload)),
     listen<string>("island://timer-alert", (e) => handlers.onTimerAlert(e.payload)),
     listen<ReminderItem>("island://reminder-due", (e) => handlers.onReminderDue(e.payload)),
+    listen<string>("island://capture-notice", (e) => handlers.onCaptureNotice(e.payload)),
+    listen<QrScanResult>("island://qr-result", (e) => handlers.onQrResult(e.payload)),
+    listen<RecordingStatus>("island://recording-update", (e) =>
+      handlers.onRecordingUpdate(e.payload)
+    ),
+    listen<void>("island://open-command-bar", () => handlers.onOpenCommandBar()),
+    listen<AiStreamEvent>("island://ai-stream", (e) => handlers.onAiStream(e.payload)),
   ]);
 
   return () => {

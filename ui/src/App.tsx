@@ -1,14 +1,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { AiChatTab } from "./components/AiChatTab";
 import { ClipboardTab } from "./components/ClipboardTab";
+import { CommandBarModal } from "./components/CommandBarModal";
 import { CompactPill } from "./components/CompactPill";
 import { HeaderNav } from "./components/HeaderNav";
-import { HomeTab } from "./components/HomeTab";
+import { HomeTab, type QuickActionId } from "./components/HomeTab";
 import { LiquidWave } from "./components/LiquidWave";
 import { NoteTab } from "./components/NoteTab";
 import { SettingsTab } from "./components/SettingsTab";
 import { ShelfTab } from "./components/ShelfTab";
 import { TextToolsTab } from "./components/TextToolsTab";
-import { UpcomingTab } from "./components/UpcomingTab";
+import { TogglesTab } from "./components/TogglesTab";
+import { WeatherTab } from "./components/WeatherTab";
 import {
   clearShelfItems,
   clearUnpinnedClipboard,
@@ -20,9 +23,11 @@ import {
   dismissTimerAlert,
   getBootstrapState,
   getSyncedLyrics,
+  getWeatherForecast,
   isTauriRuntime,
   launchPinnedApp,
   loadFolderNote,
+  openExternalUrl,
   pasteClipboardItem,
   pickAndAddShelfFiles,
   pickAndPinApp,
@@ -37,8 +42,11 @@ import {
   setAudioVolume,
   setHitRegion,
   setTypingFocus,
+  setWindowsDarkMode,
   snoozeReminder,
+  startCaptureTool,
   startShelfDrag,
+  stopScreenRecording,
   stripClipboardPlainText,
   subscribeIslandEvents,
   timerAddMinute,
@@ -66,11 +74,14 @@ import {
   type NoteFolder,
   type NoteItem,
   type PinnedApp,
+  type QrScanResult,
+  type RecordingStatus,
   type ReminderItem,
   type ShelfItem,
   type SystemTelemetry,
   type TabId,
   type TimerSnapshot,
+  type WeatherSnapshot,
 } from "./types";
 
 const CANVAS_WIDTH = 840;
@@ -214,7 +225,20 @@ export function App() {
   const [activeNote, setActiveNote] = useState<NoteItem | null>(null);
   const [reminders, setReminders] = useState<ReminderItem[]>([]);
   const [timer, setTimer] = useState<TimerSnapshot>(EMPTY_TIMER);
+  const [recording, setRecording] = useState<RecordingStatus>({
+    active: false,
+    elapsedSecs: 0,
+    format: "MP4",
+    outputPath: null,
+  });
   const [alertBanner, setAlertBanner] = useState<string | null>(null);
+  const [qrBanner, setQrBanner] = useState<QrScanResult | null>(null);
+  const [weather, setWeather] = useState<WeatherSnapshot | null>(null);
+  const [commandOpen, setCommandOpen] = useState(false);
+  const [streamingThreadId, setStreamingThreadId] = useState<number | null>(null);
+  const [streamingText, setStreamingText] = useState("");
+  const [netDownHistory, setNetDownHistory] = useState<number[]>(() => Array(24).fill(0));
+  const [netUpHistory, setNetUpHistory] = useState<number[]>(() => Array(24).fill(0));
   const [monitors, setMonitors] = useState<MonitorDescriptor[]>([]);
   const [lyrics, setLyrics] = useState<LyricLine[]>([]);
   const [livePosSecs, setLivePosSecs] = useState(0);
@@ -297,9 +321,17 @@ export function App() {
       setActiveNote(data.activeNote);
       setReminders(data.reminders);
       setTimer(data.timer);
+      setRecording(data.recording);
       setMonitors(data.monitors);
       setLivePosSecs(data.media.positionSecs);
     });
+
+    // Silently warm cached weather snapshot for pill badge & instant Weather tab load.
+    void getWeatherForecast(false)
+      .then((snap) => {
+        if (active) setWeather(snap);
+      })
+      .catch(() => {});
 
     let cleanup: (() => void) | null = null;
     void subscribeIslandEvents({
@@ -310,7 +342,11 @@ export function App() {
       },
       onAudioUpdate: (nextAudio) => setAudio(nextAudio),
       onActivityUpdate: (nextActivity) => setActivity(nextActivity),
-      onTelemetryUpdate: (nextTelemetry) => setTelemetry(nextTelemetry),
+      onTelemetryUpdate: (nextTelemetry) => {
+        setTelemetry(nextTelemetry);
+        setNetDownHistory((prev) => [...prev.slice(-23), nextTelemetry.netDownBps]);
+        setNetUpHistory((prev) => [...prev.slice(-23), nextTelemetry.netUpBps]);
+      },
       onClipboardUpdate: (item) => {
         setClipboard((prev) => {
           const without = prev.filter((p) => p.id !== item.id);
@@ -349,6 +385,30 @@ export function App() {
         setAlertBanner(`Reminder: ${rem.title}`);
         setActiveTab("note");
         setPinned(true);
+      },
+      onCaptureNotice: (msg) => showNotice(msg),
+      onQrResult: (res) => {
+        setQrBanner(res);
+        setPinned(true);
+        showNotice("QR code copied to clipboard");
+      },
+      onRecordingUpdate: (status) => setRecording(status),
+      onOpenCommandBar: () => {
+        setPinned(true);
+        setExpanded(true);
+        setRenderExpandedLayer(true);
+        setCommandOpen(true);
+        setTypingFocus(true);
+      },
+      onAiStream: (ev) => {
+        if (ev.done) {
+          setStreamingThreadId(null);
+          setStreamingText("");
+          if (ev.error) showNotice(ev.error);
+        } else {
+          setStreamingThreadId(ev.threadId);
+          setStreamingText((prev) => prev + ev.delta);
+        }
       },
     }).then((unlisten) => {
       if (active) cleanup = unlisten;
@@ -650,6 +710,92 @@ export function App() {
     sendMediaCommand({ action: "seek", positionSecs: clamped });
   }, []);
 
+  const handleQuickAction = useCallback(
+    (actionId: QuickActionId) => {
+      if (actionId === "plain") {
+        void stripClipboardPlainText().then((ok) =>
+          showNotice(ok ? "Clipboard stripped to plain text" : "No text on clipboard")
+        );
+        return;
+      }
+      if (actionId === "command") {
+        setPinned(true);
+        setCommandOpen(true);
+        setTypingFocus(true);
+        return;
+      }
+      if (actionId === "record" && recording.active) {
+        void stopScreenRecording().then((status) => setRecording(status));
+        return;
+      }
+      const modeMap = {
+        area: "area",
+        fullscreen: "fullscreen",
+        ocr: "ocr",
+        qr: "qr",
+        color: "color",
+        record: "recordRegion",
+      } as const;
+      setPinned(false);
+      setHovered(false);
+      void startCaptureTool(modeMap[actionId]).catch((e) => showNotice(String(e)));
+    },
+    [recording.active, showNotice]
+  );
+
+  const handleSlashCommand = useCallback(
+    (cmd: string) => {
+      switch (cmd) {
+        case "/area":
+          handleQuickAction("area");
+          break;
+        case "/fullscreen":
+          handleQuickAction("fullscreen");
+          break;
+        case "/ocr":
+          handleQuickAction("ocr");
+          break;
+        case "/qr":
+          handleQuickAction("qr");
+          break;
+        case "/color":
+          handleQuickAction("color");
+          break;
+        case "/record":
+          handleQuickAction("record");
+          break;
+        case "/dark":
+          void setWindowsDarkMode(true)
+            .then(() => showNotice("Windows set to Dark Mode"))
+            .catch((e) => showNotice(String(e)));
+          break;
+        case "/light":
+          void setWindowsDarkMode(false)
+            .then(() => showNotice("Windows set to Light Mode"))
+            .catch((e) => showNotice(String(e)));
+          break;
+        case "/timer":
+          setActiveTab("note");
+          break;
+        case "/clip":
+          setActiveTab("clipboard");
+          break;
+        case "/weather":
+          setActiveTab("weather");
+          break;
+        case "/ai":
+          setActiveTab("aiChat");
+          break;
+        case "/toggles":
+          setActiveTab("toggles");
+          break;
+        default:
+          break;
+      }
+    },
+    [handleQuickAction, showNotice]
+  );
+
   const handlePasteText = useCallback(
     (text: string) => {
       setPinned(false);
@@ -769,6 +915,7 @@ export function App() {
                   activity={activity}
                   media={media}
                   telemetry={telemetry}
+                  weather={weather}
                   character={settings.character}
                   accentHex={accentHex}
                   hovered={hovered}
@@ -781,6 +928,9 @@ export function App() {
                       ? PIXEL_SHIFT_ORBIT[shiftStep]
                       : PIXEL_SHIFT_ORBIT[0]
                   }
+                  onStopRecording={() => {
+                    void stopScreenRecording().then(setRecording);
+                  }}
                 />
               </div>
             )}
@@ -839,17 +989,49 @@ export function App() {
                   </div>
                 )}
 
-                <main className="flex-1 overflow-hidden">
+                {qrBanner && (
+                  <div className="mb-2 flex items-center justify-between gap-2 rounded-xl border border-sky-400/35 bg-sky-500/12 px-3 py-1.5 text-[11.5px] text-sky-200">
+                    <span className="min-w-0 truncate font-medium">QR: {qrBanner.payload}</span>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      {qrBanner.isUrl && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void openExternalUrl(qrBanner.payload).catch((e) =>
+                              showNotice(String(e))
+                            );
+                            setQrBanner(null);
+                          }}
+                          className="cursor-pointer rounded-full bg-sky-400/25 px-2.5 py-0.5 text-[10.5px] font-bold text-sky-100 hover:bg-sky-400/35"
+                        >
+                          Open URL
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setQrBanner(null)}
+                        className="cursor-pointer rounded-full bg-white/10 px-2 py-0.5 text-[10.5px] font-semibold text-white/75 hover:bg-white/20"
+                      >
+                        Dismiss
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                <main className="relative flex-1 overflow-hidden">
                   {activeTab === "home" && (
                     <HomeTab
                       media={media}
                       audio={audio}
                       telemetry={telemetry}
+                      netDownHistory={netDownHistory}
+                      netUpHistory={netUpHistory}
                       pinnedApps={pinnedApps}
                       accentHex={accentHex}
                       livePositionSecs={livePosSecs}
                       activeLyric={activeLyric}
                       showNetworkSpeed={settings.showNetworkSpeed}
+                      isRecording={recording.active}
                       onMediaCommand={handleMediaCommand}
                       onSeekMedia={handleSeekMedia}
                       onSetVolume={(pct) => {
@@ -865,13 +1047,7 @@ export function App() {
                         toggleAudioMute();
                       }}
                       onSelectAudioDevice={(id) => setAudioDevice(id)}
-                      onStripPlainText={() => {
-                        void stripClipboardPlainText().then((ok) =>
-                          showNotice(
-                            ok ? "Clipboard stripped to plain text" : "No text on clipboard"
-                          )
-                        );
-                      }}
+                      onQuickAction={handleQuickAction}
                       onPinApp={() => {
                         void pickAndPinApp().then((apps) => setPinnedApps(apps));
                       }}
@@ -884,7 +1060,6 @@ export function App() {
                           showNotice("App unpinned");
                         });
                       }}
-                      onNotice={showNotice}
                     />
                   )}
                   {activeTab === "clipboard" && (
@@ -1020,6 +1195,26 @@ export function App() {
                       onNotice={showNotice}
                     />
                   )}
+                  {activeTab === "aiChat" && (
+                    <AiChatTab
+                      streamingThreadId={streamingThreadId}
+                      streamingText={streamingText}
+                      latestClipboard={clipboard[0] ?? null}
+                      onStartStreaming={(tid) => {
+                        setStreamingThreadId(tid);
+                        setStreamingText("");
+                      }}
+                      onNotice={showNotice}
+                    />
+                  )}
+                  {activeTab === "weather" && (
+                    <WeatherTab
+                      weather={weather}
+                      onWeatherChange={setWeather}
+                      onNotice={showNotice}
+                    />
+                  )}
+                  {activeTab === "toggles" && <TogglesTab onNotice={showNotice} />}
                   {activeTab === "settings" && (
                     <SettingsTab
                       settings={settings}
@@ -1028,13 +1223,17 @@ export function App() {
                       onQuit={quitApp}
                     />
                   )}
-                  {activeTab !== "home" &&
-                    activeTab !== "clipboard" &&
-                    activeTab !== "shelf" &&
-                    activeTab !== "note" &&
-                    activeTab !== "textTools" &&
-                    activeTab !== "settings" && <UpcomingTab tab={activeTab} />}
                 </main>
+
+                <CommandBarModal
+                  open={commandOpen}
+                  onClose={() => {
+                    setCommandOpen(false);
+                    setTypingFocus(false);
+                  }}
+                  onExecuteSlash={handleSlashCommand}
+                  onNotice={showNotice}
+                />
 
                 {notice && (
                   <div

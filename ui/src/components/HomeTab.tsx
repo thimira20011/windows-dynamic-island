@@ -1,4 +1,5 @@
 import {
+  Activity as ActivityIcon,
   ArrowDown,
   ArrowUp,
   ChevronDown,
@@ -6,6 +7,7 @@ import {
   Disc3,
   Eraser,
   Monitor,
+  Music2,
   Pause,
   Pipette,
   Play,
@@ -15,6 +17,7 @@ import {
   Search,
   SkipBack,
   SkipForward,
+  Square,
   Video,
   Volume2,
   VolumeX,
@@ -28,38 +31,55 @@ import type {
   SystemTelemetry,
 } from "../types";
 import { FluidSlider } from "./FluidSlider";
+import { NetworkSparkline } from "./NetworkSparkline";
 
 interface HomeTabProps {
   media: MediaSnapshot;
   audio: AudioState;
   telemetry: SystemTelemetry;
+  netDownHistory: readonly number[];
+  netUpHistory: readonly number[];
   pinnedApps: PinnedApp[];
   accentHex: string;
   livePositionSecs: number;
   activeLyric: string | null;
   showNetworkSpeed: boolean;
+  isRecording: boolean;
   onMediaCommand: (cmd: MediaCommand) => void;
   onSeekMedia: (positionSecs: number) => void;
   onSetVolume: (pct: number) => void;
   onToggleMute: () => void;
   onSelectAudioDevice: (id: string) => void;
-  onStripPlainText: () => void;
+  onQuickAction: (actionId: QuickActionId) => void;
   onPinApp: () => void;
   onLaunchApp: (id: number) => void;
   onRemoveApp: (id: number) => void;
-  onNotice: (message: string) => void;
 }
 
-const QUICK_ACTIONS = [
-  { id: "area", label: "Area", Icon: Crop, phase: "Phase 6", live: false },
-  { id: "fullscreen", label: "Full screen", Icon: Monitor, phase: "Phase 6", live: false },
-  { id: "ocr", label: "Screen text", Icon: ScanText, phase: "Phase 6", live: false },
-  { id: "qr", label: "QR code", Icon: QrCode, phase: "Phase 6", live: false },
-  { id: "color", label: "Color picker", Icon: Pipette, phase: "Phase 6", live: false },
-  { id: "plain", label: "Plain text", Icon: Eraser, phase: "live", live: true },
-  { id: "record", label: "Record screen", Icon: Video, phase: "Phase 6", live: false },
-  { id: "command", label: "Command", Icon: Search, phase: "Phase 7", live: false },
-] as const;
+export type QuickActionId =
+  | "area"
+  | "fullscreen"
+  | "ocr"
+  | "qr"
+  | "color"
+  | "plain"
+  | "record"
+  | "command";
+
+const QUICK_ACTIONS: ReadonlyArray<{
+  id: QuickActionId;
+  label: string;
+  Icon: typeof Crop;
+}> = [
+  { id: "area", label: "Area", Icon: Crop },
+  { id: "fullscreen", label: "Full screen", Icon: Monitor },
+  { id: "ocr", label: "Screen text", Icon: ScanText },
+  { id: "qr", label: "QR code", Icon: QrCode },
+  { id: "color", label: "Color picker", Icon: Pipette },
+  { id: "plain", label: "Plain text", Icon: Eraser },
+  { id: "record", label: "Record screen", Icon: Video },
+  { id: "command", label: "Command", Icon: Search },
+];
 
 function formatClock(secs: number): string {
   const safe = Math.max(0, Math.floor(secs));
@@ -75,28 +95,39 @@ function formatNetSpeed(bps: number): string {
   return bps > 0 ? `${bps} B/s` : "0 KB/s";
 }
 
+function formatCompactRate(bps: number): string {
+  if (bps >= 1024 * 1024 * 1024) return `${(bps / (1024 * 1024 * 1024)).toFixed(1)}G`;
+  if (bps >= 10 * 1024 * 1024) return `${Math.round(bps / (1024 * 1024))}M`;
+  if (bps >= 1024 * 1024) return `${(bps / (1024 * 1024)).toFixed(1)}M`;
+  if (bps >= 1024) return `${Math.round(bps / 1024)}K`;
+  return bps > 0 ? `${bps}B` : "0K";
+}
+
 export function HomeTab({
   media,
   audio,
   telemetry,
+  netDownHistory,
+  netUpHistory,
   pinnedApps,
   accentHex,
   livePositionSecs,
   activeLyric,
   showNetworkSpeed,
+  isRecording,
   onMediaCommand,
   onSeekMedia,
   onSetVolume,
   onToggleMute,
   onSelectAudioDevice,
-  onStripPlainText,
+  onQuickAction,
   onPinApp,
   onLaunchApp,
   onRemoveApp,
-  onNotice,
 }: HomeTabProps) {
   const [deviceMenuOpen, setDeviceMenuOpen] = useState(false);
   const [scrubSecs, setScrubSecs] = useState<number | null>(null);
+  const [peekTelemetry, setPeekTelemetry] = useState(false);
 
   useEffect(() => {
     setScrubSecs(null);
@@ -106,6 +137,9 @@ export function HomeTab({
   const hasSession =
     (media.status === "playing" || media.status === "paused") &&
     (media.title.length > 0 || media.artist.length > 0);
+  const showMediaCard = hasSession && !peekTelemetry;
+  const netActive = telemetry.netDownBps + telemetry.netUpBps >= 1024;
+  const peakDownBps = netDownHistory.reduce((acc, v) => (v > acc ? v : acc), 0);
 
   const duration = media.durationSecs > 0 ? media.durationSecs : 0;
   const clampedPos = duration > 0 ? Math.min(duration, Math.max(0, livePositionSecs)) : 0;
@@ -116,7 +150,7 @@ export function HomeTab({
       <div className="grid min-w-0 grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)] gap-2.5">
         {/* Left column: Rich Media / Telemetry Card + Custom Hardware WASAPI Bar */}
         <div className="flex min-w-0 flex-col gap-2.5">
-          {hasSession ? (
+          {showMediaCard ? (
             <div
               className="relative flex min-w-0 flex-1 flex-col justify-between overflow-hidden rounded-[18px] p-3.5"
               style={{
@@ -233,22 +267,38 @@ export function HomeTab({
             </div>
           ) : (
             <div
-              className="flex flex-1 flex-col justify-between rounded-[18px] p-4"
+              className="flex flex-1 flex-col justify-between rounded-[18px] px-3.5 py-3"
               style={{
                 backgroundColor: "var(--island-surface)",
                 border: "1px solid var(--island-hairline)",
               }}
             >
-              <div>
-                <div className="font-mono-tabular text-[28px] leading-none font-semibold tracking-[-0.03em] text-[var(--island-text-primary)]">
+              <div className="flex items-baseline justify-between gap-2">
+                <div className="font-mono-tabular text-[24px] leading-none font-semibold tracking-[-0.03em] text-[var(--island-text-primary)]">
                   {telemetry.timeFull}
                 </div>
-                <div className="mt-1.5 text-[12px] text-[var(--island-text-secondary)]">
-                  {telemetry.dateLabel} · Ready for media
-                </div>
+                {hasSession ? (
+                  <button
+                    type="button"
+                    onClick={() => setPeekTelemetry(false)}
+                    className="inline-flex cursor-pointer items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold text-[var(--island-text-primary)] transition-colors hover:bg-[var(--island-surface-hover)]"
+                    style={{
+                      backgroundColor: "var(--island-surface-active)",
+                      border: "1px solid var(--island-hairline)",
+                    }}
+                    title="Return to active media card"
+                  >
+                    <Music2 className="h-2.5 w-2.5" style={{ color: accentHex }} />
+                    Media
+                  </button>
+                ) : (
+                  <span className="truncate text-[11px] text-[var(--island-text-secondary)]">
+                    {telemetry.dateLabel}
+                  </span>
+                )}
               </div>
 
-              <div className="mt-3 grid grid-cols-2 gap-3">
+              <div className="mt-2 grid grid-cols-2 gap-3">
                 <MetricMeter
                   label="CPU"
                   value={`${Math.round(telemetry.cpuPercent)}%`}
@@ -266,6 +316,51 @@ export function HomeTab({
                   color="#a78bfa"
                 />
               </div>
+
+              {showNetworkSpeed ? (
+                <div
+                  className="mt-2 flex flex-col gap-1 rounded-[11px] px-2.5 py-1.5"
+                  style={{
+                    backgroundColor: "rgba(255, 255, 255, 0.028)",
+                    border: "1px solid var(--island-hairline)",
+                  }}
+                  title={`24s peak download: ${formatNetSpeed(peakDownBps)}`}
+                >
+                  <div className="flex items-center justify-between gap-2 text-[10.5px]">
+                    <span className="inline-flex items-center gap-1.5 font-semibold tracking-[0.06em] text-[var(--island-text-muted)] uppercase">
+                      <span
+                        className="h-1.5 w-1.5 rounded-full transition-colors"
+                        style={{
+                          backgroundColor: netActive ? "#38bdf8" : "rgba(255,255,255,0.22)",
+                          boxShadow: netActive ? "0 0 8px #38bdf8" : "none",
+                        }}
+                      />
+                      NET
+                    </span>
+                    <div className="font-mono-tabular flex items-center gap-2.5 font-medium">
+                      <span className="inline-flex items-center gap-0.5 text-sky-400">
+                        <ArrowDown className="h-2.5 w-2.5 shrink-0" strokeWidth={2.4} />
+                        {formatNetSpeed(telemetry.netDownBps)}
+                      </span>
+                      <span className="inline-flex items-center gap-0.5 text-emerald-400">
+                        <ArrowUp className="h-2.5 w-2.5 shrink-0" strokeWidth={2.4} />
+                        {formatNetSpeed(telemetry.netUpBps)}
+                      </span>
+                    </div>
+                  </div>
+                  <NetworkSparkline
+                    downHistory={netDownHistory}
+                    upHistory={netUpHistory}
+                    width={320}
+                    height={32}
+                    className="h-[32px] w-full"
+                  />
+                </div>
+              ) : (
+                <div className="mt-2 text-[11px] text-[var(--island-text-muted)]">
+                  Ready for media · Network speed hidden in Settings
+                </div>
+              )}
             </div>
           )}
 
@@ -363,45 +458,48 @@ export function HomeTab({
 
         {/* Right column: Symmetrical 2x4 Tactile Quick Action Grid */}
         <div className="grid min-w-0 grid-cols-2 gap-2">
-          {QUICK_ACTIONS.map(({ id, label, Icon, phase, live }) => (
-            <button
-              key={id}
-              type="button"
-              onClick={() => {
-                if (id === "plain") {
-                  onStripPlainText();
-                } else {
-                  onNotice(`${label} unlocks in ${phase}`);
-                }
-              }}
-              className="group flex h-[48px] cursor-pointer items-center gap-2 rounded-[13px] px-2 text-left transition-all duration-150 hover:bg-[var(--island-surface-hover)] active:scale-[0.97]"
-              style={{
-                backgroundColor: "var(--island-surface)",
-                border: "1px solid var(--island-hairline)",
-              }}
-            >
-              <span
-                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[8px] transition-colors duration-150 group-hover:bg-[var(--island-surface-active)]"
+          {QUICK_ACTIONS.map(({ id, label, Icon }) => {
+            const activeRecord = id === "record" && isRecording;
+            return (
+              <button
+                key={id}
+                type="button"
+                onClick={() => onQuickAction(id)}
+                className="group flex h-[48px] cursor-pointer items-center gap-2 rounded-[13px] px-2 text-left transition-all duration-150 hover:bg-[var(--island-surface-hover)] active:scale-[0.97]"
                 style={{
-                  backgroundColor: "rgba(255, 255, 255, 0.04)",
-                  color: live
-                    ? "var(--island-text-primary)"
-                    : "var(--island-text-secondary)",
+                  backgroundColor: activeRecord
+                    ? "rgba(248, 113, 113, 0.14)"
+                    : "var(--island-surface)",
+                  border: activeRecord
+                    ? "1px solid rgba(248, 113, 113, 0.45)"
+                    : "1px solid var(--island-hairline)",
                 }}
               >
-                <Icon className="h-[14px] w-[14px]" strokeWidth={1.8} />
-              </span>
-              <span className="min-w-0 flex-1 truncate text-[11.5px] font-medium text-[var(--island-text-primary)]">
-                {label}
-              </span>
-              {live && (
                 <span
-                  className="h-1.5 w-1.5 shrink-0 rounded-full"
-                  style={{ backgroundColor: "var(--island-ok)" }}
+                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[8px] transition-colors duration-150 group-hover:bg-[var(--island-surface-active)]"
+                  style={{
+                    backgroundColor: activeRecord
+                      ? "rgba(248, 113, 113, 0.2)"
+                      : "rgba(255, 255, 255, 0.04)",
+                    color: activeRecord ? "#f87171" : "var(--island-text-primary)",
+                  }}
+                >
+                  {activeRecord ? (
+                    <Square className="h-[13px] w-[13px] fill-current" strokeWidth={2} />
+                  ) : (
+                    <Icon className="h-[14px] w-[14px]" strokeWidth={1.8} />
+                  )}
+                </span>
+                <span className="min-w-0 flex-1 truncate text-[11.5px] font-medium text-[var(--island-text-primary)]">
+                  {activeRecord ? "Stop rec" : label}
+                </span>
+                <span
+                  className={`h-1.5 w-1.5 shrink-0 rounded-full ${activeRecord ? "animate-pulse" : ""}`}
+                  style={{ backgroundColor: activeRecord ? "#f87171" : "var(--island-ok)" }}
                 />
-              )}
-            </button>
-          ))}
+              </button>
+            );
+          })}
         </div>
       </div>
 
@@ -452,28 +550,55 @@ export function HomeTab({
         </div>
 
         {showNetworkSpeed ? (
-          <div
-            className="font-mono-tabular flex shrink-0 items-center gap-2.5 rounded-[9px] px-2.5 py-1 text-[10.5px] font-medium"
-            style={{
-              backgroundColor: "rgba(255, 255, 255, 0.035)",
-              border: "1px solid var(--island-hairline)",
+          <button
+            type="button"
+            onClick={() => {
+              if (hasSession) setPeekTelemetry((v) => !v);
             }}
-            title="Real-time network download / upload throughput"
+            className={`font-mono-tabular flex shrink-0 items-center gap-2 rounded-[10px] px-2 py-1 text-[10.5px] font-medium transition-colors ${
+              hasSession ? "cursor-pointer hover:bg-[var(--island-surface-hover)]" : "cursor-default"
+            }`}
+            style={{
+              backgroundColor:
+                hasSession && peekTelemetry
+                  ? "rgba(56, 189, 248, 0.12)"
+                  : "rgba(255, 255, 255, 0.035)",
+              border:
+                hasSession && peekTelemetry
+                  ? "1px solid rgba(56, 189, 248, 0.4)"
+                  : "1px solid var(--island-hairline)",
+            }}
+            title={
+              hasSession
+                ? peekTelemetry
+                  ? "Show Media Card"
+                  : "Peek live CPU, RAM & Network graph"
+                : "Real-time network download / upload throughput"
+            }
           >
-            <span className="inline-flex items-center gap-1 text-sky-400">
-              <ArrowDown className="h-3 w-3 shrink-0" strokeWidth={2.25} />
-              {formatNetSpeed(telemetry.netDownBps)}
-            </span>
-            <span
-              className="h-3 w-[1px]"
-              style={{ backgroundColor: "var(--island-hairline)" }}
-              aria-hidden="true"
+            {hasSession && (
+              <ActivityIcon
+                className="h-3 w-3 shrink-0"
+                style={{ color: peekTelemetry ? "#38bdf8" : "var(--island-text-muted)" }}
+                strokeWidth={2}
+              />
+            )}
+            <NetworkSparkline
+              downHistory={netDownHistory}
+              upHistory={netUpHistory}
+              width={44}
+              height={16}
+              className="h-[16px] w-[44px] shrink-0"
             />
-            <span className="inline-flex items-center gap-1 text-emerald-400">
-              <ArrowUp className="h-3 w-3 shrink-0" strokeWidth={2.25} />
-              {formatNetSpeed(telemetry.netUpBps)}
+            <span className="inline-flex items-center gap-0.5 text-sky-400">
+              <ArrowDown className="h-2.5 w-2.5 shrink-0" strokeWidth={2.4} />
+              {formatCompactRate(telemetry.netDownBps)}
             </span>
-          </div>
+            <span className="inline-flex items-center gap-0.5 text-emerald-400">
+              <ArrowUp className="h-2.5 w-2.5 shrink-0" strokeWidth={2.4} />
+              {formatCompactRate(telemetry.netUpBps)}
+            </span>
+          </button>
         ) : (
           <span className="hidden pr-1 text-[10.5px] text-[var(--island-text-muted)] sm:inline">
             Right-click icon to unpin
