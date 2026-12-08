@@ -124,6 +124,45 @@ export interface PinnedApp {
   iconDataUrl: string | null;
 }
 
+export interface ShelfItem {
+  id: number;
+  filePath: string;
+  displayName: string;
+  sizeBytes: number;
+  isDir: boolean;
+  extension: string;
+  addedAt: number;
+}
+
+export interface NoteFolder {
+  id: number;
+  name: string;
+  sortOrder: number;
+}
+
+export interface NoteItem {
+  id: number;
+  folderId: number;
+  title: string;
+  content: string;
+  updatedAt: number;
+}
+
+export interface ReminderItem {
+  id: number;
+  title: string;
+  dueAt: number;
+  completed: boolean;
+  createdAt: number;
+}
+
+export interface TimerSnapshot {
+  running: boolean;
+  remainingSecs: number;
+  totalSecs: number;
+  endsAtMs: number | null;
+}
+
 export type TextTransformKind =
   | "upper"
   | "lower"
@@ -183,6 +222,11 @@ export interface BootstrapPayload {
   telemetry: SystemTelemetry;
   clipboard: ClipboardItem[];
   pinnedApps: PinnedApp[];
+  shelfItems: ShelfItem[];
+  noteFolders: NoteFolder[];
+  activeNote: NoteItem | null;
+  reminders: ReminderItem[];
+  timer: TimerSnapshot;
   monitors: MonitorDescriptor[];
 }
 

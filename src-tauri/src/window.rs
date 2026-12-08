@@ -116,6 +116,7 @@ mod win32 {
         MONITORINFOEXW, MonitorFromPoint,
     };
     use windows::Win32::UI::HiDpi::GetDpiForWindow;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
     use windows::Win32::UI::Shell::{
         QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
         SHQueryUserNotificationState,
@@ -322,9 +323,18 @@ mod win32 {
             }
 
             // 5. Global cursor hit-testing against live logical pill/panel bounds.
+            // Also widen the top-center capture zone while left mouse button is held so dragging
+            // files from Explorer onto the top bezel exits Passthrough and triggers native DragDrop.
             let cursor_pos = cursor_in_logical_canvas(hwnd);
-            let cursor_over =
-                cursor_pos.is_some_and(|(cx, cy)| hit_rect.contains_with_margin(cx, cy, 6.0));
+            let lbutton_down = is_left_mouse_down();
+            let drag_over_bezel = lbutton_down
+                && cursor_pos.is_some_and(|(cx, cy)| {
+                    (0.0..=56.0).contains(&cy)
+                        && ((CANVAS_WIDTH - 420.0) * 0.5..=(CANVAS_WIDTH + 420.0) * 0.5)
+                            .contains(&cx)
+                });
+            let cursor_over = drag_over_bezel
+                || cursor_pos.is_some_and(|(cx, cy)| hit_rect.contains_with_margin(cx, cy, 6.0));
             let near_top_bezel = cursor_pos.is_some_and(|(_, cy)| cy <= 180.0);
 
             if cursor_over != last_hover {
@@ -577,6 +587,11 @@ mod win32 {
         // SAFETY: `GetDpiForWindow` returns the DPI for `hwnd` or 0 on error.
         let dpi = unsafe { GetDpiForWindow(hwnd) };
         if dpi == 0 { 1.0 } else { dpi as f32 / 96.0 }
+    }
+
+    fn is_left_mouse_down() -> bool {
+        // SAFETY: `GetAsyncKeyState` is a stateless Win32 input query.
+        unsafe { (GetAsyncKeyState(i32::from(VK_LBUTTON.0)) as u16 & 0x8000) != 0 }
     }
 
     fn is_fullscreen_app_active() -> bool {

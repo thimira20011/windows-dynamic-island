@@ -2,9 +2,11 @@ import {
   ArrowDownToLine,
   BatteryCharging,
   BatteryMedium,
+  BellRing,
   Bot,
   Camera,
   Disc3,
+  Inbox,
   Mic,
   ShieldCheck,
 } from "lucide-react";
@@ -19,8 +21,16 @@ interface CompactPillProps {
   accentHex: string;
   hovered: boolean;
   activeLyric: string | null;
+  shelfCount: number;
   oledDimmed: boolean;
   pixelShift: { x: number; y: number };
+}
+
+function formatPillClock(secs: number): string {
+  const s = Math.max(0, Math.floor(secs));
+  const m = Math.floor(s / 60);
+  const rem = s % 60;
+  return `${String(m).padStart(2, "0")}:${String(rem).padStart(2, "0")}`;
 }
 
 export function CompactPill({
@@ -31,6 +41,7 @@ export function CompactPill({
   accentHex,
   hovered,
   activeLyric,
+  shelfCount,
   oledDimmed,
   pixelShift,
 }: CompactPillProps) {
@@ -39,6 +50,74 @@ export function CompactPill({
     opacity: oledDimmed ? 0.36 : 1,
     transition: "transform 900ms ease-in-out, opacity 500ms ease-out",
   };
+
+  // 0. Timer / Reminder Alert (highest interactive urgency)
+  if (activity.kind === "timerAlert") {
+    return (
+      <div
+        className="flex h-full w-full items-center justify-between gap-2.5 px-3.5"
+        style={shiftStyle}
+      >
+        <div className="flex min-w-0 items-center gap-2">
+          <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-amber-400/20 text-amber-400">
+            <BellRing className="h-3 w-3" strokeWidth={2.2} />
+          </span>
+          <span className="truncate text-[12px] font-semibold text-amber-300">
+            {activity.label}
+          </span>
+        </div>
+        <span className="shrink-0 rounded-full bg-amber-400/18 px-2 py-0.5 text-[10px] font-semibold text-amber-300">
+          Due
+        </span>
+      </div>
+    );
+  }
+
+  // 0.5. Active Pomodoro Countdown Ring
+  if (activity.kind === "timerRunning") {
+    const r = 6.5;
+    const circ = 2 * Math.PI * r;
+    const frac =
+      activity.totalSecs > 0
+        ? Math.max(0, Math.min(1, activity.remainingSecs / activity.totalSecs))
+        : 0;
+    return (
+      <div
+        className="flex h-full w-full items-center justify-between gap-2.5 px-3.5"
+        style={shiftStyle}
+      >
+        <div className="flex items-center gap-2">
+          <svg width="16" height="16" viewBox="0 0 16 16" className="-rotate-90 shrink-0">
+            <circle
+              cx="8"
+              cy="8"
+              r={r}
+              fill="none"
+              stroke="rgba(255,255,255,0.16)"
+              strokeWidth="2"
+            />
+            <circle
+              cx="8"
+              cy="8"
+              r={r}
+              fill="none"
+              stroke="var(--island-warn)"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeDasharray={circ}
+              strokeDashoffset={circ * (1 - frac)}
+            />
+          </svg>
+          <span className="font-mono-tabular text-[12.5px] font-bold text-amber-300">
+            {formatPillClock(activity.remainingSecs)}
+          </span>
+        </div>
+        <span className="font-mono-tabular text-[11px] text-[var(--island-text-secondary)]">
+          Focus · {telemetry.timeShort}
+        </span>
+      </div>
+    );
+  }
 
   // 1. Live Download progress
   if (activity.kind === "download") {
@@ -218,6 +297,15 @@ export function CompactPill({
       </div>
 
       <div className="flex items-center gap-2 text-[11px] text-[var(--island-text-secondary)]">
+        {shelfCount > 0 && (
+          <span
+            className="font-mono-tabular inline-flex items-center gap-1 rounded-full px-1.5 py-[1px] text-[10px] font-semibold text-[var(--island-text-primary)]"
+            style={{ backgroundColor: "var(--island-surface-active)" }}
+          >
+            <Inbox className="h-2.5 w-2.5" strokeWidth={2.2} />
+            {shelfCount}
+          </span>
+        )}
         {activity.kind === "vpn" && (
           <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-400">
             VPN

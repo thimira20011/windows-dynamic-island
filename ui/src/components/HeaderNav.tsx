@@ -16,6 +16,8 @@ interface HeaderNavProps {
   activeTab: TabId;
   pinned: boolean;
   clipboardCount: number;
+  shelfCount: number;
+  timerActive: boolean;
   onSelectTab: (tab: TabId) => void;
   onTogglePin: () => void;
 }
@@ -39,6 +41,8 @@ export function HeaderNav({
   activeTab,
   pinned,
   clipboardCount,
+  shelfCount,
+  timerActive,
   onSelectTab,
   onTogglePin,
 }: HeaderNavProps) {
@@ -47,7 +51,14 @@ export function HeaderNav({
       <nav className="flex items-center gap-1" aria-label="Island sections">
         {NAV_ITEMS.map(({ id, label, Icon }) => {
           const isActive = activeTab === id;
-          const showBadge = id === "clipboard" && clipboardCount > 0 && !isActive;
+          const badgeColor =
+            !isActive && id === "clipboard" && clipboardCount > 0
+              ? "var(--island-accent-dynamic)"
+              : !isActive && id === "shelf" && shelfCount > 0
+                ? "#38bdf8"
+                : !isActive && id === "note" && timerActive
+                  ? "var(--island-warn)"
+                  : null;
           return (
             <button
               key={id}
@@ -68,10 +79,10 @@ export function HeaderNav({
               {isActive && (
                 <span className="text-[12px] font-semibold tracking-[-0.01em]">{label}</span>
               )}
-              {showBadge && (
+              {badgeColor && (
                 <span
                   className="absolute top-1.5 right-1.5 h-1.5 w-1.5 rounded-full"
-                  style={{ backgroundColor: "var(--island-accent-dynamic)" }}
+                  style={{ backgroundColor: badgeColor }}
                 />
               )}
             </button>

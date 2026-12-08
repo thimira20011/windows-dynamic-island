@@ -7,7 +7,10 @@ use sha2::{Digest, Sha256};
 
 use crate::error::Result;
 use crate::lyrics::LyricLine;
-use crate::types::{ClipId, ClipboardItem, IslandSettings, PinnedApp};
+use crate::types::{
+    ClipId, ClipboardItem, FolderId, IslandSettings, NoteFolder, NoteId, NoteItem, PinnedApp,
+    ReminderId, ReminderItem, ShelfItem,
+};
 
 const CURRENT_SCHEMA_VERSION: i32 = 1;
 const SETTINGS_KEY: &str = "island_settings";
@@ -382,6 +385,374 @@ impl IslandStore {
         Ok(())
     }
 
+    // -------------------------------------------------------------------------
+    // Phase 4: Drag-and-Drop File Shelf
+    // -------------------------------------------------------------------------
+
+    /// Lists staged files on the Drag-and-Drop Shelf (newest first).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::IslandError::Database`] on SQLite error.
+    pub fn list_shelf_items(&self) -> Result<Vec<ShelfItem>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, file_path, display_name, size_bytes, added_at
+             FROM shelf_items ORDER BY added_at DESC, id DESC LIMIT 100",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            let file_path: String = row.get(1)?;
+            let display_name: String = row.get(2)?;
+            let size_i64: i64 = row.get(3)?;
+            let p = Path::new(&file_path);
+            let is_dir = p.is_dir();
+            let extension = if is_dir {
+                "DIR".to_owned()
+            } else {
+                p.extension()
+                    .and_then(|e| e.to_str())
+                    .map(|e| e.to_ascii_uppercase())
+                    .unwrap_or_default()
+            };
+            Ok(ShelfItem {
+                id: row.get(0)?,
+                file_path,
+                display_name,
+                size_bytes: u64::try_from(size_i64).unwrap_or(0),
+                is_dir,
+                extension,
+                added_at: row.get(4)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    /// Upserts a local file or folder onto the File Shelf.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::IslandError::Database`] on SQLite error.
+    pub fn add_shelf_item(
+        &self,
+        file_path: &str,
+        display_name: &str,
+        size_bytes: u64,
+    ) -> Result<()> {
+        let now = chrono::Utc::now().timestamp_millis();
+        let size_i64 = i64::try_from(size_bytes).unwrap_or(i64::MAX);
+        self.conn.execute(
+            "INSERT INTO shelf_items (file_path, display_name, size_bytes, added_at)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(file_path) DO UPDATE SET
+                display_name = excluded.display_name,
+                size_bytes = excluded.size_bytes,
+                added_at = excluded.added_at",
+            params![file_path, display_name, size_i64, now],
+        )?;
+        Ok(())
+    }
+
+    /// Looks up a staged shelf file path by ID for secure Rust-side operations.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::IslandError::Database`] on SQLite error.
+    pub fn find_shelf_item_path(&self, id: i64) -> Result<Option<String>> {
+        let path: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT file_path FROM shelf_items WHERE id = ?1",
+                params![id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(path)
+    }
+
+    /// Removes a single staged item from the File Shelf.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::IslandError::Database`] on SQLite error.
+    pub fn remove_shelf_item(&self, id: i64) -> Result<()> {
+        self.conn
+            .execute("DELETE FROM shelf_items WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    /// Clears all staged items from the File Shelf.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::IslandError::Database`] on SQLite error.
+    pub fn clear_shelf_items(&self) -> Result<()> {
+        self.conn.execute("DELETE FROM shelf_items", [])?;
+        Ok(())
+    }
+
+    // -------------------------------------------------------------------------
+    // Phase 5: Notes with Folders & Natural-Language Reminders
+    // -------------------------------------------------------------------------
+
+    /// Lists all note folders ordered by `sort_order`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::IslandError::Database`] on SQLite error.
+    pub fn list_note_folders(&self) -> Result<Vec<NoteFolder>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, name, sort_order FROM note_folders ORDER BY sort_order ASC, id ASC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok(NoteFolder {
+                id: FolderId(row.get(0)?),
+                name: row.get(1)?,
+                sort_order: row.get(2)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    /// Creates a new note folder tab.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::IslandError::InvalidInput`] if blank or [`crate::IslandError::Database`] on error.
+    pub fn create_note_folder(&self, name: &str) -> Result<NoteFolder> {
+        let clean = name.trim();
+        if clean.is_empty() {
+            return Err(crate::IslandError::InvalidInput(
+                "folder name cannot be empty".into(),
+            ));
+        }
+        let clipped: String = clean.chars().take(24).collect();
+        let next_order: i64 = self.conn.query_row(
+            "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM note_folders",
+            [],
+            |row| row.get(0),
+        )?;
+        let now = chrono::Utc::now().timestamp();
+        self.conn.execute(
+            "INSERT OR IGNORE INTO note_folders (name, sort_order, created_at) VALUES (?1, ?2, ?3)",
+            params![clipped, next_order, now],
+        )?;
+        let folder = self.conn.query_row(
+            "SELECT id, name, sort_order FROM note_folders WHERE name = ?1",
+            params![clipped],
+            |row| {
+                Ok(NoteFolder {
+                    id: FolderId(row.get(0)?),
+                    name: row.get(1)?,
+                    sort_order: row.get(2)?,
+                })
+            },
+        )?;
+        Ok(folder)
+    }
+
+    /// Deletes a note folder (and its notes via CASCADE) unless it is the last folder.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::IslandError::Database`] on SQLite error.
+    pub fn delete_note_folder(&self, id: FolderId) -> Result<()> {
+        let count: i64 = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM note_folders", [], |row| row.get(0))?;
+        if count <= 1 {
+            return Ok(());
+        }
+        self.conn
+            .execute("DELETE FROM note_folders WHERE id = ?1", params![id.0])?;
+        Ok(())
+    }
+
+    /// Loads the active note for `folder_id`, creating one lazily if the folder has none yet.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::IslandError::Database`] on SQLite error.
+    pub fn load_or_create_folder_note(&self, folder_id: FolderId) -> Result<NoteItem> {
+        let existing: Option<NoteItem> = self
+            .conn
+            .query_row(
+                "SELECT id, folder_id, title, content_json, updated_at
+                 FROM notes WHERE folder_id = ?1 ORDER BY id ASC LIMIT 1",
+                params![folder_id.0],
+                |row| {
+                    Ok(NoteItem {
+                        id: NoteId(row.get(0)?),
+                        folder_id: FolderId(row.get(1)?),
+                        title: row.get(2)?,
+                        content: row.get(3)?,
+                        updated_at: row.get(4)?,
+                    })
+                },
+            )
+            .optional()?;
+
+        if let Some(note) = existing {
+            return Ok(note);
+        }
+
+        let now = chrono::Utc::now().timestamp_millis();
+        // Seed a clean starter checklist only for the very first default folder.
+        let total_notes: i64 = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM notes", [], |row| row.get(0))?;
+        let (default_title, default_body) = if total_notes == 0 {
+            (
+                "Quick checklist",
+                "[x] Hover top bezel to expand island\n[ ] Drop files into the Shelf tab\n[ ] Try typing a reminder below",
+            )
+        } else {
+            ("", "")
+        };
+
+        self.conn.execute(
+            "INSERT INTO notes (folder_id, title, content_json, updated_at) VALUES (?1, ?2, ?3, ?4)",
+            params![folder_id.0, default_title, default_body, now],
+        )?;
+        let id = self.conn.last_insert_rowid();
+        Ok(NoteItem {
+            id: NoteId(id),
+            folder_id,
+            title: default_title.to_owned(),
+            content: default_body.to_owned(),
+            updated_at: now,
+        })
+    }
+
+    /// Saves updates to a note document.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::IslandError::Database`] on SQLite error.
+    pub fn save_note(&self, id: NoteId, title: &str, content: &str) -> Result<NoteItem> {
+        let now = chrono::Utc::now().timestamp_millis();
+        self.conn.execute(
+            "UPDATE notes SET title = ?1, content_json = ?2, updated_at = ?3 WHERE id = ?4",
+            params![title, content, now, id.0],
+        )?;
+        let note = self.conn.query_row(
+            "SELECT id, folder_id, title, content_json, updated_at FROM notes WHERE id = ?1",
+            params![id.0],
+            |row| {
+                Ok(NoteItem {
+                    id: NoteId(row.get(0)?),
+                    folder_id: FolderId(row.get(1)?),
+                    title: row.get(2)?,
+                    content: row.get(3)?,
+                    updated_at: row.get(4)?,
+                })
+            },
+        )?;
+        Ok(note)
+    }
+
+    /// Lists all reminders ordered with active soonest-due first, then completed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::IslandError::Database`] on SQLite error.
+    pub fn list_reminders(&self) -> Result<Vec<ReminderItem>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, title, due_at, completed, created_at
+             FROM reminders ORDER BY completed ASC, due_at ASC, id ASC LIMIT 80",
+        )?;
+        let rows = stmt.query_map([], map_reminder_row)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    /// Lists uncompleted reminders whose `due_at <= now_secs`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::IslandError::Database`] on SQLite error.
+    pub fn list_due_reminders(&self, now_secs: i64) -> Result<Vec<ReminderItem>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, title, due_at, completed, created_at
+             FROM reminders WHERE completed = 0 AND due_at <= ?1 ORDER BY due_at ASC",
+        )?;
+        let rows = stmt.query_map(params![now_secs], map_reminder_row)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    /// Inserts a new scheduled reminder.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::IslandError::Database`] on SQLite error.
+    pub fn add_reminder(&self, title: &str, due_at: i64) -> Result<ReminderItem> {
+        let now = chrono::Utc::now().timestamp();
+        let clean = title.trim();
+        let final_title = if clean.is_empty() { "Reminder" } else { clean };
+        self.conn.execute(
+            "INSERT INTO reminders (title, due_at, completed, created_at) VALUES (?1, ?2, 0, ?3)",
+            params![final_title, due_at, now],
+        )?;
+        let id = self.conn.last_insert_rowid();
+        Ok(ReminderItem {
+            id: ReminderId(id),
+            title: final_title.to_owned(),
+            due_at,
+            completed: false,
+            created_at: now,
+        })
+    }
+
+    /// Marks a reminder completed or active.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::IslandError::Database`] on SQLite error.
+    pub fn set_reminder_completed(&self, id: ReminderId, completed: bool) -> Result<()> {
+        self.conn.execute(
+            "UPDATE reminders SET completed = ?1 WHERE id = ?2",
+            params![i64::from(completed), id.0],
+        )?;
+        Ok(())
+    }
+
+    /// Snoozes an active reminder to a new future Unix timestamp.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::IslandError::Database`] on SQLite error.
+    pub fn snooze_reminder(&self, id: ReminderId, new_due_at: i64) -> Result<()> {
+        self.conn.execute(
+            "UPDATE reminders SET due_at = ?1, completed = 0 WHERE id = ?2",
+            params![new_due_at, id.0],
+        )?;
+        Ok(())
+    }
+
+    /// Permanently deletes a reminder by ID.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::IslandError::Database`] on SQLite error.
+    pub fn delete_reminder(&self, id: ReminderId) -> Result<()> {
+        self.conn
+            .execute("DELETE FROM reminders WHERE id = ?1", params![id.0])?;
+        Ok(())
+    }
+
     /// Looks up cached synced lyrics for `track_key`.
     ///
     /// # Errors
@@ -439,6 +810,16 @@ fn map_clipboard_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ClipboardItem>
         kind: row.get(1)?,
         content_text: row.get(2)?,
         pinned: row.get::<_, i64>(3)? != 0,
+        created_at: row.get(4)?,
+    })
+}
+
+fn map_reminder_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ReminderItem> {
+    Ok(ReminderItem {
+        id: ReminderId(row.get(0)?),
+        title: row.get(1)?,
+        due_at: row.get(2)?,
+        completed: row.get::<_, i64>(3)? != 0,
         created_at: row.get(4)?,
     })
 }
@@ -505,6 +886,37 @@ mod tests {
         assert_eq!(store.find_pinned_app_path(99_999)?, None);
         store.remove_pinned_app(apps[0].id)?;
         assert!(store.list_pinned_apps()?.is_empty());
+
+        // Shelf items
+        store.add_shelf_item(r"C:\Temp\demo.txt", "demo.txt", 1024)?;
+        let shelf = store.list_shelf_items()?;
+        assert_eq!(shelf.len(), 1);
+        assert_eq!(shelf[0].display_name, "demo.txt");
+        assert_eq!(
+            store.find_shelf_item_path(shelf[0].id)?,
+            Some(r"C:\Temp\demo.txt".to_owned())
+        );
+        store.clear_shelf_items()?;
+        assert!(store.list_shelf_items()?.is_empty());
+
+        // Note folders & notes
+        let folders = store.list_note_folders()?;
+        assert_eq!(folders.len(), 3);
+        let note = store.load_or_create_folder_note(folders[0].id)?;
+        let saved_note = store.save_note(note.id, "Sprint", "[x] Ship Phase 5")?;
+        assert_eq!(saved_note.title, "Sprint");
+        let work_folder = store.create_note_folder("Work")?;
+        assert_eq!(work_folder.name, "Work");
+        store.delete_note_folder(work_folder.id)?;
+
+        // Reminders
+        let rem = store.add_reminder("Call mum", 1_700_000_000)?;
+        assert_eq!(store.list_due_reminders(1_700_000_010)?.len(), 1);
+        store.snooze_reminder(rem.id, 1_900_000_000)?;
+        assert!(store.list_due_reminders(1_700_000_010)?.is_empty());
+        store.set_reminder_completed(rem.id, true)?;
+        store.delete_reminder(rem.id)?;
+        assert!(store.list_reminders()?.is_empty());
         Ok(())
     }
 }

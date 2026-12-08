@@ -5,6 +5,8 @@ mod clipboard_win;
 mod dock;
 mod media_smtc;
 mod monitors;
+mod scheduler;
+mod shelf_ole;
 mod startup;
 mod stats;
 mod window;
@@ -14,19 +16,22 @@ use std::sync::atomic::AtomicIsize;
 use std::sync::{Arc, Mutex};
 
 use island_core::{
-    Activity, AudioState, ClipId, ClipboardItem, HitRect, IslandSettings, IslandStore, LyricLine,
-    MediaCommand, MediaSnapshot, MonitorDescriptor, PinnedApp, SystemTelemetry, TextStats,
-    TextTransformKind, analyze_text, fetch_lrclib_lyrics, transform_text,
+    Activity, ActivityKey, AudioState, ClipId, ClipboardItem, FolderId, HitRect, IslandSettings,
+    IslandStore, LyricLine, MediaCommand, MediaSnapshot, MonitorDescriptor, NoteFolder, NoteId,
+    NoteItem, PinnedApp, ReminderId, ReminderItem, ShelfItem, SystemTelemetry, TextStats,
+    TextTransformKind, TimerSnapshot, analyze_text, fetch_lrclib_lyrics, parse_natural_reminder,
+    transform_text,
 };
 use serde::Serialize;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, DragDropEvent, Emitter, Manager, State, WindowEvent};
 use tokio_util::sync::CancellationToken;
 
 use crate::audio::{AudioBridge, AudioCommand, spawn_audio_worker};
 use crate::media_smtc::{MediaBridge, spawn_media_worker};
 use crate::monitors::{ActivityHub, spawn_all_monitors};
+use crate::scheduler::SchedulerHandle;
 use crate::stats::{SharedTelemetry, spawn_telemetry_worker};
 use crate::window::{OverlayState, SharedOverlayState, init_overlay, list_monitors};
 
@@ -39,6 +44,7 @@ struct AppState {
     media: MediaBridge,
     audio: AudioBridge,
     activity: Arc<ActivityHub>,
+    scheduler: SchedulerHandle,
     telemetry: SharedTelemetry,
     cancel: CancellationToken,
 }
@@ -54,6 +60,11 @@ struct BootstrapPayload {
     telemetry: SystemTelemetry,
     clipboard: Vec<ClipboardItem>,
     pinned_apps: Vec<PinnedApp>,
+    shelf_items: Vec<ShelfItem>,
+    note_folders: Vec<NoteFolder>,
+    active_note: Option<NoteItem>,
+    reminders: Vec<ReminderItem>,
+    timer: TimerSnapshot,
     monitors: Vec<MonitorDescriptor>,
 }
 
@@ -63,7 +74,7 @@ struct BootstrapPayload {
 )]
 #[tauri::command]
 fn get_bootstrap_state(state: State<'_, AppState>) -> Result<BootstrapPayload, String> {
-    let (settings, clipboard, pinned_apps) = {
+    let (settings, clipboard, pinned_apps, shelf_items, note_folders, active_note, reminders) = {
         let store = state
             .store
             .lock()
@@ -71,12 +82,29 @@ fn get_bootstrap_state(state: State<'_, AppState>) -> Result<BootstrapPayload, S
         let settings = store.load_settings().map_err(|e| e.to_string())?;
         let clipboard = store.list_clipboard(None, 60).map_err(|e| e.to_string())?;
         let pinned_apps = store.list_pinned_apps().map_err(|e| e.to_string())?;
-        (settings, clipboard, pinned_apps)
+        let shelf_items = store.list_shelf_items().map_err(|e| e.to_string())?;
+        let note_folders = store.list_note_folders().map_err(|e| e.to_string())?;
+        let active_note = if let Some(first) = note_folders.first() {
+            store.load_or_create_folder_note(first.id).ok()
+        } else {
+            None
+        };
+        let reminders = store.list_reminders().map_err(|e| e.to_string())?;
+        (
+            settings,
+            clipboard,
+            pinned_apps,
+            shelf_items,
+            note_folders,
+            active_note,
+            reminders,
+        )
     };
 
     let media = state.media.snapshot();
     let audio = state.audio.snapshot();
     let activity = state.activity.primary();
+    let timer = state.scheduler.snapshot();
     let telemetry = state
         .telemetry
         .lock()
@@ -92,6 +120,11 @@ fn get_bootstrap_state(state: State<'_, AppState>) -> Result<BootstrapPayload, S
         telemetry,
         clipboard,
         pinned_apps,
+        shelf_items,
+        note_folders,
+        active_note,
+        reminders,
+        timer,
         monitors,
     })
 }
@@ -401,6 +434,348 @@ fn remove_pinned_app(id: i64, state: State<'_, AppState>) -> Result<Vec<PinnedAp
     store.list_pinned_apps().map_err(|e| e.to_string())
 }
 
+// -----------------------------------------------------------------------------
+// Phase 4: Drag-and-Drop File Shelf Commands
+// -----------------------------------------------------------------------------
+
+fn sync_shelf_activity(hub: &ActivityHub, count: usize) {
+    if count > 0 {
+        hub.upsert(ActivityKey::Shelf, Activity::Shelf { count });
+    } else {
+        hub.remove(ActivityKey::Shelf);
+    }
+}
+
+fn add_paths_to_shelf(
+    paths: &[String],
+    store: &Arc<Mutex<IslandStore>>,
+    hub: &ActivityHub,
+    app: &AppHandle,
+) -> Result<Vec<ShelfItem>, String> {
+    let valid: Vec<(String, String, u64)> = paths
+        .iter()
+        .filter_map(|raw| shelf_ole::inspect_local_shelf_path(raw))
+        .collect();
+
+    let items = {
+        let guard = store.lock().map_err(|_| "store lock poisoned".to_owned())?;
+        for (clean_path, name, size) in valid {
+            guard
+                .add_shelf_item(&clean_path, &name, size)
+                .map_err(|e| e.to_string())?;
+        }
+        guard.list_shelf_items().map_err(|e| e.to_string())?
+    };
+
+    sync_shelf_activity(hub, items.len());
+    let _ = app.emit("island://shelf-update", &items);
+    Ok(items)
+}
+
+#[tauri::command]
+async fn pick_and_add_shelf_files(
+    state: State<'_, AppState>,
+    app: AppHandle,
+) -> Result<Vec<ShelfItem>, String> {
+    let picked = tokio::task::spawn_blocking(shelf_ole::pick_shelf_files)
+        .await
+        .map_err(|e| format!("file picker failed: {e}"))?;
+    if picked.is_empty() {
+        let guard = state
+            .store
+            .lock()
+            .map_err(|_| "store lock poisoned".to_owned())?;
+        return guard.list_shelf_items().map_err(|e| e.to_string());
+    }
+    add_paths_to_shelf(&picked, &state.store, &state.activity, &app)
+}
+
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "tauri::command macro requires owned command parameters"
+)]
+#[tauri::command]
+fn remove_shelf_item(
+    id: i64,
+    state: State<'_, AppState>,
+    app: AppHandle,
+) -> Result<Vec<ShelfItem>, String> {
+    let items = {
+        let store = state
+            .store
+            .lock()
+            .map_err(|_| "store lock poisoned".to_owned())?;
+        store.remove_shelf_item(id).map_err(|e| e.to_string())?;
+        store.list_shelf_items().map_err(|e| e.to_string())?
+    };
+    sync_shelf_activity(&state.activity, items.len());
+    let _ = app.emit("island://shelf-update", &items);
+    Ok(items)
+}
+
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "tauri::command macro requires owned command parameters"
+)]
+#[tauri::command]
+fn clear_shelf_items(state: State<'_, AppState>, app: AppHandle) -> Result<Vec<ShelfItem>, String> {
+    {
+        let store = state
+            .store
+            .lock()
+            .map_err(|_| "store lock poisoned".to_owned())?;
+        store.clear_shelf_items().map_err(|e| e.to_string())?;
+    }
+    sync_shelf_activity(&state.activity, 0);
+    let empty: Vec<ShelfItem> = Vec::new();
+    let _ = app.emit("island://shelf-update", &empty);
+    Ok(empty)
+}
+
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "tauri::command macro requires owned command parameters"
+)]
+#[tauri::command]
+fn reveal_shelf_item(id: i64, state: State<'_, AppState>) -> Result<(), String> {
+    let path = {
+        let store = state
+            .store
+            .lock()
+            .map_err(|_| "store lock poisoned".to_owned())?;
+        store
+            .find_shelf_item_path(id)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| "shelf item not found".to_owned())?
+    };
+    shelf_ole::reveal_in_explorer(&path)
+}
+
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "tauri::command macro requires owned command parameters"
+)]
+#[tauri::command]
+fn start_shelf_drag(id: i64, state: State<'_, AppState>) -> Result<(), String> {
+    let path = {
+        let store = state
+            .store
+            .lock()
+            .map_err(|_| "store lock poisoned".to_owned())?;
+        store
+            .find_shelf_item_path(id)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| "shelf item not found".to_owned())?
+    };
+    shelf_ole::start_native_drag_out(&path)
+}
+
+// -----------------------------------------------------------------------------
+// Phase 5: Notes, Pomodoro Timer & Natural-Language Reminder Commands
+// -----------------------------------------------------------------------------
+
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "tauri::command macro requires owned command parameters"
+)]
+#[tauri::command]
+fn create_note_folder(name: String, state: State<'_, AppState>) -> Result<Vec<NoteFolder>, String> {
+    let store = state
+        .store
+        .lock()
+        .map_err(|_| "store lock poisoned".to_owned())?;
+    let _ = store.create_note_folder(&name).map_err(|e| e.to_string())?;
+    store.list_note_folders().map_err(|e| e.to_string())
+}
+
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "tauri::command macro requires owned command parameters"
+)]
+#[tauri::command]
+fn delete_note_folder(id: i64, state: State<'_, AppState>) -> Result<Vec<NoteFolder>, String> {
+    let store = state
+        .store
+        .lock()
+        .map_err(|_| "store lock poisoned".to_owned())?;
+    store
+        .delete_note_folder(FolderId(id))
+        .map_err(|e| e.to_string())?;
+    store.list_note_folders().map_err(|e| e.to_string())
+}
+
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "tauri::command macro requires owned command parameters"
+)]
+#[tauri::command]
+fn load_folder_note(folder_id: i64, state: State<'_, AppState>) -> Result<NoteItem, String> {
+    let store = state
+        .store
+        .lock()
+        .map_err(|_| "store lock poisoned".to_owned())?;
+    store
+        .load_or_create_folder_note(FolderId(folder_id))
+        .map_err(|e| e.to_string())
+}
+
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "tauri::command macro requires owned command parameters"
+)]
+#[tauri::command]
+fn save_note(
+    id: i64,
+    title: String,
+    content: String,
+    state: State<'_, AppState>,
+) -> Result<NoteItem, String> {
+    let store = state
+        .store
+        .lock()
+        .map_err(|_| "store lock poisoned".to_owned())?;
+    store
+        .save_note(NoteId(id), &title, &content)
+        .map_err(|e| e.to_string())
+}
+
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "tauri::command macro requires owned command parameters"
+)]
+#[tauri::command]
+fn timer_start(state: State<'_, AppState>) -> TimerSnapshot {
+    state.scheduler.start_or_resume()
+}
+
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "tauri::command macro requires owned command parameters"
+)]
+#[tauri::command]
+fn timer_pause(state: State<'_, AppState>) -> TimerSnapshot {
+    state.scheduler.pause()
+}
+
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "tauri::command macro requires owned command parameters"
+)]
+#[tauri::command]
+fn timer_add_minute(minutes: u64, state: State<'_, AppState>) -> TimerSnapshot {
+    state.scheduler.add_minutes(minutes)
+}
+
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "tauri::command macro requires owned command parameters"
+)]
+#[tauri::command]
+fn timer_reset(state: State<'_, AppState>) -> TimerSnapshot {
+    state.scheduler.reset()
+}
+
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "tauri::command macro requires owned command parameters"
+)]
+#[tauri::command]
+fn timer_set_preset(minutes: u64, state: State<'_, AppState>) -> TimerSnapshot {
+    state.scheduler.set_preset_minutes(minutes)
+}
+
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "tauri::command macro requires owned command parameters"
+)]
+#[tauri::command]
+fn dismiss_timer_alert(state: State<'_, AppState>) {
+    state.scheduler.dismiss_alert();
+}
+
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "tauri::command macro requires owned command parameters"
+)]
+#[tauri::command]
+fn create_natural_reminder(
+    input: String,
+    state: State<'_, AppState>,
+) -> Result<Vec<ReminderItem>, String> {
+    let now = chrono::Local::now();
+    let parsed = parse_natural_reminder(&input, now).ok_or_else(|| {
+        "Include a time, e.g. \"Call mum tomorrow at 9\" or \"Review PR in 25 min\"".to_owned()
+    })?;
+    let store = state
+        .store
+        .lock()
+        .map_err(|_| "store lock poisoned".to_owned())?;
+    let _ = store
+        .add_reminder(&parsed.title, parsed.due_at)
+        .map_err(|e| e.to_string())?;
+    store.list_reminders().map_err(|e| e.to_string())
+}
+
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "tauri::command macro requires owned command parameters"
+)]
+#[tauri::command]
+fn toggle_reminder_done(
+    id: i64,
+    completed: bool,
+    state: State<'_, AppState>,
+) -> Result<Vec<ReminderItem>, String> {
+    state.scheduler.clear_alerted_reminder(ReminderId(id));
+    let store = state
+        .store
+        .lock()
+        .map_err(|_| "store lock poisoned".to_owned())?;
+    store
+        .set_reminder_completed(ReminderId(id), completed)
+        .map_err(|e| e.to_string())?;
+    store.list_reminders().map_err(|e| e.to_string())
+}
+
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "tauri::command macro requires owned command parameters"
+)]
+#[tauri::command]
+fn snooze_reminder(
+    id: i64,
+    minutes: i64,
+    state: State<'_, AppState>,
+) -> Result<Vec<ReminderItem>, String> {
+    state.scheduler.clear_alerted_reminder(ReminderId(id));
+    let new_due = chrono::Utc::now().timestamp() + minutes.clamp(1, 1440) * 60;
+    let store = state
+        .store
+        .lock()
+        .map_err(|_| "store lock poisoned".to_owned())?;
+    store
+        .snooze_reminder(ReminderId(id), new_due)
+        .map_err(|e| e.to_string())?;
+    store.list_reminders().map_err(|e| e.to_string())
+}
+
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "tauri::command macro requires owned command parameters"
+)]
+#[tauri::command]
+fn delete_reminder(id: i64, state: State<'_, AppState>) -> Result<Vec<ReminderItem>, String> {
+    state.scheduler.clear_alerted_reminder(ReminderId(id));
+    let store = state
+        .store
+        .lock()
+        .map_err(|_| "store lock poisoned".to_owned())?;
+    store
+        .delete_reminder(ReminderId(id))
+        .map_err(|e| e.to_string())?;
+    store.list_reminders().map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 fn get_monitors() -> Vec<MonitorDescriptor> {
     list_monitors()
@@ -493,6 +868,7 @@ pub fn run() {
             })?;
             dock::seed_defaults_if_empty(&store_inner);
             let initial_settings = store_inner.load_settings().unwrap_or_default();
+            let initial_shelf_count = store_inner.list_shelf_items().map(|v| v.len()).unwrap_or(0);
             let store = Arc::new(Mutex::new(store_inner));
 
             let overlay = Arc::new(Mutex::new(OverlayState {
@@ -502,11 +878,18 @@ pub fn run() {
             }));
             let last_external_hwnd = Arc::new(AtomicIsize::new(0));
             let activity = ActivityHub::new(app_handle.clone());
+            sync_shelf_activity(&activity, initial_shelf_count);
 
             let media =
                 spawn_media_worker(app_handle.clone(), Arc::clone(&activity), cancel.clone());
             let audio = spawn_audio_worker(app_handle.clone(), cancel.clone());
             let telemetry = spawn_telemetry_worker(app_handle.clone(), cancel.clone());
+            let scheduler = SchedulerHandle::spawn(
+                app_handle.clone(),
+                Arc::clone(&store),
+                Arc::clone(&activity),
+                cancel.clone(),
+            );
             clipboard_win::spawn_clipboard_listener(
                 app_handle.clone(),
                 Arc::clone(&store),
@@ -522,6 +905,37 @@ pub fn run() {
                     Arc::clone(&last_external_hwnd),
                     cancel.clone(),
                 );
+
+                // Native OS drag-and-drop onto the island stages dropped files straight to the Shelf.
+                let drop_app = app_handle.clone();
+                let drop_store = Arc::clone(&store);
+                let drop_hub = Arc::clone(&activity);
+                island_win.on_window_event(move |event| {
+                    if let WindowEvent::DragDrop(dd) = event {
+                        match dd {
+                            DragDropEvent::Enter { .. } => {
+                                let _ = drop_app.emit("island://shelf-drag-hover", true);
+                            }
+                            DragDropEvent::Leave => {
+                                let _ = drop_app.emit("island://shelf-drag-hover", false);
+                            }
+                            DragDropEvent::Drop { paths, .. } => {
+                                let _ = drop_app.emit("island://shelf-drag-hover", false);
+                                let raw_paths: Vec<String> = paths
+                                    .iter()
+                                    .map(|p| p.to_string_lossy().into_owned())
+                                    .collect();
+                                let _ = add_paths_to_shelf(
+                                    &raw_paths,
+                                    &drop_store,
+                                    &drop_hub,
+                                    &drop_app,
+                                );
+                            }
+                            _ => {}
+                        }
+                    }
+                });
             } else {
                 tracing::warn!("main 'island' webview window not found during setup");
             }
@@ -537,6 +951,7 @@ pub fn run() {
                 media,
                 audio,
                 activity,
+                scheduler,
                 telemetry,
                 cancel,
             });
@@ -565,6 +980,25 @@ pub fn run() {
             pick_and_pin_app,
             launch_pinned_app,
             remove_pinned_app,
+            pick_and_add_shelf_files,
+            remove_shelf_item,
+            clear_shelf_items,
+            reveal_shelf_item,
+            start_shelf_drag,
+            create_note_folder,
+            delete_note_folder,
+            load_folder_note,
+            save_note,
+            timer_start,
+            timer_pause,
+            timer_add_minute,
+            timer_reset,
+            timer_set_preset,
+            dismiss_timer_alert,
+            create_natural_reminder,
+            toggle_reminder_done,
+            snooze_reminder,
+            delete_reminder,
             get_monitors,
             quit_app,
         ]);
