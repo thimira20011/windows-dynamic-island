@@ -13,6 +13,7 @@ import { TextToolsTab } from "./components/TextToolsTab";
 import { TogglesTab } from "./components/TogglesTab";
 import { WeatherTab } from "./components/WeatherTab";
 import {
+  checkForUpdates,
   clearShelfItems,
   clearUnpinnedClipboard,
   createNaturalReminder,
@@ -24,10 +25,12 @@ import {
   getBootstrapState,
   getSyncedLyrics,
   getWeatherForecast,
+  installAppUpdate,
   isTauriRuntime,
   launchPinnedApp,
   loadFolderNote,
   openExternalUrl,
+  pasteClipboardImage,
   pasteClipboardItem,
   pickAndAddShelfFiles,
   pickAndPinApp,
@@ -81,6 +84,7 @@ import {
   type SystemTelemetry,
   type TabId,
   type TimerSnapshot,
+  type UpdateInfo,
   type WeatherSnapshot,
 } from "./types";
 
@@ -239,9 +243,14 @@ export function App() {
   const [streamingText, setStreamingText] = useState("");
   const [netDownHistory, setNetDownHistory] = useState<number[]>(() => Array(24).fill(0));
   const [netUpHistory, setNetUpHistory] = useState<number[]>(() => Array(24).fill(0));
+  const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updateProgress, setUpdateProgress] = useState<number | null>(null);
   const [monitors, setMonitors] = useState<MonitorDescriptor[]>([]);
   const [lyrics, setLyrics] = useState<LyricLine[]>([]);
   const [livePosSecs, setLivePosSecs] = useState(0);
+
+  const audioPeakRef = useRef<number>(0);
 
   const [hovered, setHovered] = useState(false);
   const [expanded, setExpanded] = useState(false);
@@ -326,12 +335,20 @@ export function App() {
       setLivePosSecs(data.media.positionSecs);
     });
 
-    // Silently warm cached weather snapshot for pill badge & instant Weather tab load.
+    // Silently warm cached weather snapshot & check GitHub Releases once after startup.
     void getWeatherForecast(false)
       .then((snap) => {
         if (active) setWeather(snap);
       })
       .catch(() => {});
+
+    const updateTimer = window.setTimeout(() => {
+      void checkForUpdates()
+        .then((info) => {
+          if (active) setUpdateInfo(info);
+        })
+        .catch(() => {});
+    }, 4500);
 
     let cleanup: (() => void) | null = null;
     void subscribeIslandEvents({
@@ -404,11 +421,16 @@ export function App() {
         if (ev.done) {
           setStreamingThreadId(null);
           setStreamingText("");
-          if (ev.error) showNotice(ev.error);
         } else {
           setStreamingThreadId(ev.threadId);
           setStreamingText((prev) => prev + ev.delta);
         }
+      },
+      onAudioPeak: (peak) => {
+        audioPeakRef.current = peak;
+      },
+      onUpdateProgress: (pct) => {
+        setUpdateProgress(pct);
       },
     }).then((unlisten) => {
       if (active) cleanup = unlisten;
@@ -417,6 +439,7 @@ export function App() {
 
     return () => {
       active = false;
+      window.clearTimeout(updateTimer);
       cleanup?.();
     };
   }, []);
@@ -805,6 +828,43 @@ export function App() {
     [showNotice]
   );
 
+  const handlePasteImage = useCallback(
+    (id: number) => {
+      setPinned(false);
+      setHovered(false);
+      void pasteClipboardImage(id).catch((err) => showNotice(String(err)));
+    },
+    [showNotice]
+  );
+
+  const handleCheckUpdate = useCallback(() => {
+    setCheckingUpdate(true);
+    void checkForUpdates()
+      .then((info) => {
+        setUpdateInfo(info);
+        showNotice(
+          info.updateAvailable
+            ? `Update v${info.latestVersion} available!`
+            : `Up to date (v${info.currentVersion})`
+        );
+      })
+      .catch((err) => showNotice(String(err)))
+      .finally(() => setCheckingUpdate(false));
+  }, [showNotice]);
+
+  const handleInstallUpdate = useCallback(() => {
+    if (!updateInfo?.downloadUrl || !updateInfo.assetName) return;
+    setUpdateProgress(1);
+    void installAppUpdate({
+      downloadUrl: updateInfo.downloadUrl,
+      assetName: updateInfo.assetName,
+      isInstaller: updateInfo.isInstaller,
+    }).catch((err) => {
+      setUpdateProgress(null);
+      showNotice(String(err));
+    });
+  }, [updateInfo, showNotice]);
+
   const browserDevProps = isTauriRuntime()
     ? {}
     : {
@@ -962,6 +1022,7 @@ export function App() {
                   clipboardCount={clipboard.length}
                   shelfCount={shelfItems.length}
                   timerActive={timer.running || alertBanner !== null}
+                  updateAvailable={updateInfo?.updateAvailable ?? false}
                   onSelectTab={setActiveTab}
                   onTogglePin={() => setPinned((p) => !p)}
                 />
@@ -1066,6 +1127,7 @@ export function App() {
                     <ClipboardTab
                       items={clipboard}
                       onPaste={handlePasteText}
+                      onPasteImage={handlePasteImage}
                       onTogglePin={(id) => {
                         void toggleClipboardPin(id).then(setClipboard);
                       }}
@@ -1219,7 +1281,12 @@ export function App() {
                     <SettingsTab
                       settings={settings}
                       monitors={monitors}
+                      updateInfo={updateInfo}
+                      checkingUpdate={checkingUpdate}
+                      updateProgress={updateProgress}
                       onChange={handleSettingsChange}
+                      onCheckUpdate={handleCheckUpdate}
+                      onInstallUpdate={handleInstallUpdate}
                       onQuit={quitApp}
                     />
                   )}
@@ -1263,6 +1330,7 @@ export function App() {
               active={waveActive}
               accentHex={accentHex}
               compact={!expanded}
+              audioPeakRef={audioPeakRef}
             />
           </div>
         )}

@@ -6,7 +6,7 @@
 [![Rust](https://img.shields.io/badge/rust-2024%20edition-DEA584)](#architecture)
 [![License: MIT](https://img.shields.io/badge/license-MIT-34d399)](LICENSE)
 
-A lightweight, local-first, hardware-friendly **Dynamic Island desktop hub** for Windows 10 and 11 — powered by a zero-unsafe Rust core, native Win32/WinRT system integration (`windows-rs`), and a fluid top-attached liquid UI running on Windows' built-in WebView2 runtime (**~7.6 MB** standalone executable, zero Electron bloat).
+A lightweight, local-first, hardware-friendly **Dynamic Island desktop hub** for Windows 10 and 11 — powered by a zero-unsafe Rust core, native Win32/WinRT system integration (`windows-rs`), and a fluid top-attached liquid UI running on Windows' built-in WebView2 runtime (**~8 MB** standalone executable, zero Electron bloat).
 
 ---
 
@@ -19,8 +19,8 @@ A lightweight, local-first, hardware-friendly **Dynamic Island desktop hub** for
   - **OLED Black (`#000000`):** True pixel-off background with collapsed hairline hidden for zero subpixel wear.
   - **Liquid Glass:** Smoked translucent obsidian surface with adjustable transparency slider and specular refraction rim.
   - **Frosted Daylight:** Translucent light glass with adjustable transparency for bright workspaces.
-- **Built-In OLED Care Mode:** `±2px` micro pixel shift orbiting compact pill contents every 60 seconds, configurable **Idle Dim** or **Stealth Whisper Collapse** (`15s / 30s / 60s`), and automatic **Fullscreen Auto-Hide** (`SHQueryUserNotificationState`).
-- **Animated Companion:** Optional procedural blinking SVG cat mascot inside the compact pill, plus live audio-reactive bottom wave tinted from active album art.
+- **Built-In OLED Care Mode:** `±2px` micro pixel shift orbiting compact pill contents every 60 seconds, configurable **Idle Dim** or **Stealth Whisper Collapse** (`15s / 30s / 60s`), and flicker-free **Fullscreen Auto-Hide** that also suspends background telemetry & audio-meter IPC when hidden.
+- **Animated Companion & Real WASAPI Audio Wave:** Optional procedural blinking SVG cat mascot inside the compact pill, plus a real-time **WASAPI `IAudioMeterInformation` audio-reactive bottom wave** tinted from active album art (0% CPU when paused or hidden).
 
 ### Live Compact Pill Activities
 - **Music + Album Art + Synced Lyrics:** Windows SMTC integration displaying album artwork, dominant accent color wash, source app badge, scrubbable timeline, transport controls, and cached LRCLIB synced lyrics.
@@ -32,22 +32,34 @@ A lightweight, local-first, hardware-friendly **Dynamic Island desktop hub** for
 
 ### Non-Focus-Stealing Productivity Hub
 - **Home Control Center:** Rich media card, live **WASAPI Master Volume** slider + mute + **Audio Output Device Switcher** (`Speakers ▾`), **Quick App Launcher Dock** with cached native Windows icons (`SHGetFileInfoW`), and one-click **Plain Text** clipboard formatting strip.
-- **Clipboard History (Zero-Focus-Steal Paste):** Event-driven `WM_CLIPBOARDUPDATE` listener storing SHA-256 deduplicated text locally in SQLite (automatically honoring password-manager exclusion markers). Clicking any entry pastes directly into your active window via `SendInput(Ctrl+V)` without stealing focus.
+- **Clipboard History (Text + Image Screenshots, Zero-Focus-Steal Paste):** Event-driven `WM_CLIPBOARDUPDATE` listener storing SHA-256 deduplicated text and `CF_DIB` screenshot thumbnails locally in SQLite (automatically honoring password-manager exclusion markers). Clicking any text or image entry pastes directly into your active window via `SendInput(Ctrl+V)` without stealing focus.
 - **Drag-and-Drop File Shelf:** Drag files onto the top bezel to auto-expand and stage them (with compact pill count badge), then drag any staged card straight back out into browsers, chat apps, or Explorer via native Windows OLE (`SHCreateDataObject` + `DoDragDrop`), or reveal in Explorer in one click.
 - **Notes, Pomodoro Timer & Natural-Language Reminders:** Multi-folder notes with interactive checklists & lightweight inline formatting (`**bold**`, `*italic*`, `~~strike~~`, `==highlight==`), a circular Pomodoro countdown ring (`5m / 15m / 25m / 45m`, `+1 min`, compact pill progress ring + Web Audio chime), and an offline natural-language reminder parser (`"Call mum tomorrow at 9"`, `"Review PR in 25 min"`) with `+5m` snooze alerts.
 - **Offline Text Tools:** Instant `UPPER`, `lower`, `Title`, `camelCase`, `snake_case`, `kebab-case`, whitespace clean, line sort/dedup, JSON pretty/minify, URL & Base64 codec, SHA-256 hash, and live `chars / words / lines / bytes` stats.
 - **Screen Capture Suite:** Area & Full-Screen screenshots with built-in Canvas Markup Editor (Arrow, Box, Pen, Blur/Pixelate redaction, Text, Undo/Redo → Copy `CF_DIB`+`PNG`, Save, or Send to Shelf), offline **Windows OCR** (`Windows::Media::Ocr`), pure-Rust **QR Code Scanner**, **11×11 Magnified Color Picker Loupe** (HEX/RGB/HSL + SQLite swatches), and native **Screen Recorder** to hardware H.264 `.mp4` (Windows Media Foundation) or `.gif` with live `● 0:14 | MP4 | ■ Stop` pill HUD.
-- **Quick Toggles, Weather, Command Bar & Local BYOK AI Chat:** Native Windows Wi-Fi & Bluetooth radio toggles (`Windows::Devices::Radios`), Windows Dark/Light Mode switch, DDC/CI + WMI display brightness slider, keyless Open-Meteo Weather forecast (30-min SQLite cache), global `Alt+Space` **Command Bar** (Start Menu app search, math/unit calculator, `/slash` commands), and streaming OpenAI-compatible **BYOK AI Chat** (Ollama, OpenAI, OpenRouter, Groq, DeepSeek) with Windows DPAPI-encrypted API keys.
+- **Quick Toggles, Weather, Custom Command Bar & Local BYOK AI Chat:** Native Windows Wi-Fi & Bluetooth radio toggles (`Windows::Devices::Radios`), Windows Dark/Light Mode switch, DDC/CI + WMI display brightness slider, keyless Open-Meteo Weather forecast (30-min SQLite cache), live-rebindable **Command Bar** (`Alt+Space` / `Ctrl+Space` / `Ctrl+Shift+Space` / `Alt+K` / `Off` — Start Menu app search, math/unit calculator, `/slash` commands), and streaming OpenAI-compatible **BYOK AI Chat** (**Gemini**, **OpenAI**, **OpenRouter**, **Groq**, **DeepSeek**, **Ollama**, **LM Studio**) with Windows DPAPI-encrypted API keys, **Test Connection**, Markdown/code copy blocks, and Stop streaming.
+- **Built-In GitHub Release Updater:** Checks GitHub Releases automatically on startup and on demand in Settings, downloads official release binaries with live progress, and applies either the NSIS/MSI installer or an atomic portable `.exe` self-swap in one click.
 - **100% Local Data:** Settings, clipboard history, file shelf, notes, reminders, color swatches, AI threads, DPAPI-encrypted API key, pinned dock apps, weather cache, and lyrics cache live locally in SQLite (`%LOCALAPPDATA%\dev.thimira.windows-dynamic-island\island.db`).
 
 ---
 
 ## Installation
 
-### Download Standalone Executable (Recommended)
-1. Grab **`windows-dynamic-island-v0.5.0-windows-x64.exe`** from the [Releases page](https://github.com/thimira20011/windows-dynamic-island/releases).
+### Download Standalone Executable or Installer (Recommended)
+1. Grab **`windows-dynamic-island-v1.0.0-windows-x64.exe`** (portable) or the **NSIS / MSI installer** from the [Releases page](https://github.com/thimira20011/windows-dynamic-island/releases).
 2. Double-click to run — Windows 10/11 includes WebView2 out of the box.
 3. Hover over the top-center pill to expand, click the pill to pin/unpin, or right-click the Windows system tray icon for quick actions.
+4. Future updates show a live indicator on the **Settings** gear icon and install in one click.
+
+### Publishing New Updates (Maintainers)
+Every tag matching `v*` triggers [`.github/workflows/release.yml`](.github/workflows/release.yml), which runs the full TypeScript/Vitest/Clippy/Rust test suite, builds the portable `.exe`, NSIS `*-setup.exe`, and MSI `*.msi` installers, generates `SHA256SUMS.txt`, and publishes a GitHub Release that existing installations automatically detect:
+
+```powershell
+# 1. Bump version in Cargo.toml, src-tauri/tauri.conf.json, and ui/package.json
+# 2. Commit and push a version tag:
+git tag v1.0.1
+git push origin v1.0.1
+```
 
 ### Build From Source
 **Prerequisites:** Windows 10/11, Rust `1.85+` (`x86_64-pc-windows-msvc`), Node.js `22+`.
@@ -115,7 +127,7 @@ flowchart LR
 | **5** | Notes with Folders & Checklists, Pomodoro Timer, Natural-Language Reminders | Shipped |
 | **6** | Area/Full Screenshots + Markup, Offline Windows OCR, QR Scanner, Color Picker, MP4/GIF Recorder | Shipped |
 | **7** | Quick Toggles (Wi-Fi/BT/VPN/Dark Mode/Brightness), Weather, Command Bar (`Alt+Space`), Local BYOK AI Chat | Shipped |
-| **8** | Performance profiling, NSIS/MSI installer automation & multi-DPI QA | Planned |
+| **8** | Live WASAPI audio wave, image clipboard history, custom Command Bar shortcut, resource optimizations, UI polish, in-app GitHub auto-updater & automated NSIS/MSI release pipeline | Shipped |
 
 ---
 

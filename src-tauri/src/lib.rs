@@ -13,10 +13,11 @@ mod shelf_ole;
 mod startup;
 mod stats;
 mod toggles;
+mod updater_win;
 mod window;
 
 use std::path::PathBuf;
-use std::sync::atomic::AtomicIsize;
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use island_core::{
@@ -25,10 +26,10 @@ use island_core::{
     ClipboardItem, ColorSwatch, FolderId, HitRect, IslandSettings, IslandStore, LyricLine,
     MediaCommand, MediaSnapshot, MonitorDescriptor, NoteFolder, NoteId, NoteItem, PinnedApp,
     QrScanResult, RecordingFormat, RecordingStatus, ReminderId, ReminderItem, ShelfItem,
-    StoredAiConfig, SystemTelemetry, TextStats, TextTransformKind, TimerSnapshot, WeatherLocation,
-    WeatherSnapshot, analyze_text, evaluate_command_calc, fetch_lrclib_lyrics,
-    fetch_open_meteo_weather, geolocate_city_by_ip, parse_natural_reminder, search_weather_cities,
-    stream_openai_chat, transform_text,
+    StoredAiConfig, SystemTelemetry, TextStats, TextTransformKind, TimerSnapshot, UpdateInfo,
+    WeatherLocation, WeatherSnapshot, analyze_text, check_latest_release, evaluate_command_calc,
+    fetch_lrclib_lyrics, fetch_open_meteo_weather, geolocate_city_by_ip, parse_natural_reminder,
+    search_weather_cities, stream_openai_chat, test_openai_connection, transform_text,
 };
 use serde::Serialize;
 use tauri::menu::{Menu, MenuItem};
@@ -38,7 +39,9 @@ use tokio_util::sync::CancellationToken;
 
 use crate::audio::{AudioBridge, AudioCommand, spawn_audio_worker};
 use crate::capture::CaptureManager;
-use crate::command_bar::{CommandAppEntry, CommandIndex, spawn_command_hotkey_listener};
+use crate::command_bar::{
+    CommandAppEntry, CommandIndex, HotkeyController, spawn_command_hotkey_listener,
+};
 use crate::media_smtc::{MediaBridge, spawn_media_worker};
 use crate::monitors::{ActivityHub, spawn_all_monitors};
 use crate::scheduler::SchedulerHandle;
@@ -63,6 +66,8 @@ struct AppState {
     scheduler: SchedulerHandle,
     capture: Arc<CaptureManager>,
     commands: Arc<CommandIndex>,
+    hotkeys: HotkeyController,
+    ai_stream_cancel: Arc<AtomicBool>,
     telemetry: SharedTelemetry,
     cancel: CancellationToken,
 }
@@ -176,6 +181,8 @@ fn update_settings(
             overlay.position_dirty = true;
         }
     }
+
+    state.hotkeys.set_shortcut(&saved.command_shortcut);
 
     if let Err(err) = startup::set_launch_at_login(saved.launch_at_login) {
         tracing::warn!(error = %err, "unable to update Windows startup registry entry");
@@ -329,6 +336,28 @@ fn paste_clipboard_item(text: String, state: State<'_, AppState>) -> Result<(), 
     reason = "tauri::command macro requires owned command parameters"
 )]
 #[tauri::command]
+fn paste_clipboard_image(id: i64, state: State<'_, AppState>) -> Result<(), String> {
+    let asset_path = {
+        let store = state
+            .store
+            .lock()
+            .map_err(|_| "store lock poisoned".to_owned())?;
+        store
+            .find_clipboard_asset_path(ClipId(id))
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| "clipboard image asset not found".to_owned())?
+    };
+    if let Ok(mut overlay) = state.overlay.lock() {
+        overlay.typing_focus = false;
+    }
+    clipboard_win::paste_image_file_without_stealing_focus(&asset_path, &state.last_external_hwnd)
+}
+
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "tauri::command macro requires owned command parameters"
+)]
+#[tauri::command]
 fn toggle_clipboard_pin(id: i64, state: State<'_, AppState>) -> Result<Vec<ClipboardItem>, String> {
     let store = state
         .store
@@ -353,6 +382,9 @@ fn delete_clipboard_item(
         .store
         .lock()
         .map_err(|_| "store lock poisoned".to_owned())?;
+    if let Ok(Some(asset_path)) = store.find_clipboard_asset_path(ClipId(id)) {
+        let _ = std::fs::remove_file(asset_path);
+    }
     store
         .delete_clipboard_item(ClipId(id))
         .map_err(|e| e.to_string())?;
@@ -1336,12 +1368,15 @@ async fn send_ai_message(
     };
 
     // 3. Stream tokens over SSE, pushing live chunks via `island://ai-stream`.
+    state.ai_stream_cancel.store(false, Ordering::Release);
+    let cancel_flag = Arc::clone(&state.ai_stream_cancel);
     let app_for_stream = app.clone();
     let stream_res = stream_openai_chat(
         &cfg.base_url,
         &cfg.model,
         api_key.as_deref(),
         &req_messages,
+        &cancel_flag,
         move |delta| {
             let _ = app_for_stream.emit(
                 "island://ai-stream",
@@ -1392,6 +1427,77 @@ async fn send_ai_message(
             Err(msg)
         }
     }
+}
+
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "tauri::command macro requires owned command parameters"
+)]
+#[tauri::command]
+fn cancel_ai_stream(state: State<'_, AppState>) {
+    state.ai_stream_cancel.store(true, Ordering::Release);
+}
+
+#[tauri::command]
+async fn test_ai_connection(
+    base_url: String,
+    model: String,
+    override_api_key: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    let key = if let Some(k) = override_api_key.map(|s| s.trim().to_owned())
+        && !k.is_empty()
+    {
+        Some(k)
+    } else {
+        let encrypted = {
+            let store = state
+                .store
+                .lock()
+                .map_err(|_| "store lock poisoned".to_owned())?;
+            load_stored_ai_config(&store).encrypted_api_key
+        };
+        match encrypted.as_deref() {
+            Some(ct) if !ct.is_empty() => Some(crypto::decrypt_secret(ct)?),
+            _ => None,
+        }
+    };
+
+    test_openai_connection(&base_url, &model, key.as_deref())
+        .await
+        .map_err(|e| e.to_string())
+}
+
+// -----------------------------------------------------------------------------
+// In-App GitHub Release Auto-Updater
+// -----------------------------------------------------------------------------
+
+#[tauri::command]
+async fn check_for_updates() -> Result<UpdateInfo, String> {
+    let current = env!("CARGO_PKG_VERSION");
+    let prefer_installer = updater_win::prefers_installer_asset();
+    check_latest_release(current, prefer_installer)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn install_app_update(
+    download_url: String,
+    asset_name: String,
+    is_installer: bool,
+    state: State<'_, AppState>,
+    app: AppHandle,
+) -> Result<(), String> {
+    let cancel = state.cancel.clone();
+    updater_win::download_and_install_update(
+        &download_url,
+        &asset_name,
+        is_installer,
+        &app,
+        &cancel,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -1495,13 +1601,29 @@ pub fn run() {
                 ..Default::default()
             }));
             let last_external_hwnd = Arc::new(AtomicIsize::new(0));
+            let island_hidden = Arc::new(AtomicBool::new(false));
+            let media_playing = Arc::new(AtomicBool::new(false));
+            let ai_stream_cancel = Arc::new(AtomicBool::new(false));
             let activity = ActivityHub::new(app_handle.clone());
             sync_shelf_activity(&activity, initial_shelf_count);
 
-            let media =
-                spawn_media_worker(app_handle.clone(), Arc::clone(&activity), cancel.clone());
-            let audio = spawn_audio_worker(app_handle.clone(), cancel.clone());
-            let telemetry = spawn_telemetry_worker(app_handle.clone(), cancel.clone());
+            let media = spawn_media_worker(
+                app_handle.clone(),
+                Arc::clone(&activity),
+                Arc::clone(&media_playing),
+                cancel.clone(),
+            );
+            let audio = spawn_audio_worker(
+                app_handle.clone(),
+                Arc::clone(&media_playing),
+                Arc::clone(&island_hidden),
+                cancel.clone(),
+            );
+            let telemetry = spawn_telemetry_worker(
+                app_handle.clone(),
+                Arc::clone(&island_hidden),
+                cancel.clone(),
+            );
             let scheduler = SchedulerHandle::spawn(
                 app_handle.clone(),
                 Arc::clone(&store),
@@ -1514,7 +1636,11 @@ pub fn run() {
                 cancel.clone(),
             );
             spawn_all_monitors(Arc::clone(&activity), cancel.clone());
-            spawn_command_hotkey_listener(app_handle.clone(), cancel.clone());
+            let hotkeys = spawn_command_hotkey_listener(
+                app_handle.clone(),
+                initial_settings.command_shortcut,
+                cancel.clone(),
+            );
             let capture = Arc::new(CaptureManager::new());
             let commands = CommandIndex::new();
 
@@ -1524,6 +1650,7 @@ pub fn run() {
                     &island_win,
                     Arc::clone(&overlay),
                     Arc::clone(&last_external_hwnd),
+                    Arc::clone(&island_hidden),
                     cancel.clone(),
                 );
 
@@ -1575,6 +1702,8 @@ pub fn run() {
                 scheduler,
                 capture,
                 commands,
+                hotkeys,
+                ai_stream_cancel,
                 telemetry,
                 cancel,
             });
@@ -1594,6 +1723,7 @@ pub fn run() {
             get_synced_lyrics,
             list_clipboard,
             paste_clipboard_item,
+            paste_clipboard_image,
             toggle_clipboard_pin,
             delete_clipboard_item,
             clear_unpinned_clipboard,
@@ -1654,6 +1784,10 @@ pub fn run() {
             delete_ai_thread,
             list_ai_messages,
             send_ai_message,
+            cancel_ai_stream,
+            test_ai_connection,
+            check_for_updates,
+            install_app_update,
             get_monitors,
             quit_app,
         ]);

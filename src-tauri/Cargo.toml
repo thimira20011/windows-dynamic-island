@@ -27,8 +27,10 @@ chrono.workspace = true
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp", "webp"] }
 island-core = { path = "../crates/island-core" }
 notify.workspace = true
+reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 tauri = { version = "2", features = ["tray-icon", "image-png"] }
 tokio.workspace = true
 tokio-util.workspace = true

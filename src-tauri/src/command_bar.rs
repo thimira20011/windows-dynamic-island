@@ -4,6 +4,7 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
@@ -146,15 +147,45 @@ fn collect_lnk_recursive(
     }
 }
 
-/// Spawns a zero-idle-CPU Win32 global hotkey listener for `Alt+Space` (`MOD_ALT | VK_SPACE`).
-pub fn spawn_command_hotkey_listener(app: AppHandle, cancel: CancellationToken) {
+/// Controller for live-rebinding the global Command Bar hotkey without restarting the app.
+#[derive(Debug, Clone)]
+pub struct HotkeyController {
+    desired: Arc<Mutex<String>>,
+    thread_id: Arc<AtomicU32>,
+}
+
+impl HotkeyController {
+    /// Applies a new shortcut preset (`"alt+space"`, `"ctrl+space"`, `"ctrl+shift+space"`, `"alt+k"`, `"off"`).
+    pub fn set_shortcut(&self, shortcut: &str) {
+        if let Ok(mut g) = self.desired.lock() {
+            if *g == shortcut {
+                return;
+            }
+            *g = shortcut.to_owned();
+        }
+        #[cfg(windows)]
+        win32::notify_hotkey_reload(self.thread_id.load(Ordering::Acquire));
+    }
+}
+
+/// Spawns a zero-idle-CPU Win32 global hotkey listener supporting live shortcut rebinding.
+pub fn spawn_command_hotkey_listener(
+    app: AppHandle,
+    initial_shortcut: String,
+    cancel: CancellationToken,
+) -> HotkeyController {
+    let desired = Arc::new(Mutex::new(initial_shortcut));
+    let thread_id = Arc::new(AtomicU32::new(0));
+
     #[cfg(windows)]
-    win32::spawn_hotkey_thread(app, cancel);
+    win32::spawn_hotkey_thread(app, Arc::clone(&desired), Arc::clone(&thread_id), cancel);
 
     #[cfg(not(windows))]
     {
         let _ = (app, cancel);
     }
+
+    HotkeyController { desired, thread_id }
 }
 
 /// Safely opens an external `http://` or `https://` URL in the user's default browser.
@@ -179,20 +210,25 @@ pub fn open_http_url(url: &str) -> Result<(), String> {
 
 #[cfg(windows)]
 mod win32 {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::{Arc, Mutex};
+
     use tauri::{AppHandle, Emitter};
     use tokio_util::sync::CancellationToken;
-    use windows::Win32::Foundation::HWND;
+    use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
     use windows::Win32::System::Threading::GetCurrentThreadId;
     use windows::Win32::UI::Input::KeyboardAndMouse::{
-        MOD_ALT, MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey, VK_SPACE,
+        HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, RegisterHotKey,
+        UnregisterHotKey, VK_K, VK_SPACE,
     };
     use windows::Win32::UI::Shell::ShellExecuteW;
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetMessageW, MSG, PostThreadMessageW, SW_SHOWNORMAL, WM_HOTKEY, WM_QUIT,
+        GetMessageW, MSG, PostThreadMessageW, SW_SHOWNORMAL, WM_APP, WM_HOTKEY, WM_QUIT,
     };
     use windows::core::PCWSTR;
 
     const HOTKEY_ID_COMMAND_BAR: i32 = 1;
+    const WM_RELOAD_HOTKEY: u32 = WM_APP + 1;
 
     struct HotkeyGuard(bool);
     impl Drop for HotkeyGuard {
@@ -206,29 +242,69 @@ mod win32 {
         }
     }
 
-    pub fn spawn_hotkey_thread(app: AppHandle, cancel: CancellationToken) {
+    fn parse_hotkey_spec(spec: &str) -> Option<(HOT_KEY_MODIFIERS, u32)> {
+        match spec.trim().to_ascii_lowercase().as_str() {
+            "alt+space" => Some((MOD_ALT | MOD_NOREPEAT, u32::from(VK_SPACE.0))),
+            "ctrl+space" => Some((MOD_CONTROL | MOD_NOREPEAT, u32::from(VK_SPACE.0))),
+            "ctrl+shift+space" => Some((
+                MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT,
+                u32::from(VK_SPACE.0),
+            )),
+            "alt+k" => Some((MOD_ALT | MOD_NOREPEAT, u32::from(VK_K.0))),
+            _ => None,
+        }
+    }
+
+    fn apply_registration(guard: &mut HotkeyGuard, spec: &str) {
+        if guard.0 {
+            // SAFETY: Unregistering previously active thread-bound hotkey before rebinding.
+            unsafe {
+                let _ = UnregisterHotKey(None, HOTKEY_ID_COMMAND_BAR);
+            }
+            guard.0 = false;
+        }
+        let Some((mods, vk)) = parse_hotkey_spec(spec) else {
+            return;
+        };
+        // SAFETY: Registering thread-bound global hotkey tracked by `guard`.
+        if unsafe { RegisterHotKey(None, HOTKEY_ID_COMMAND_BAR, mods, vk) }.is_ok() {
+            guard.0 = true;
+        } else {
+            tracing::info!(
+                shortcut = spec,
+                "global Command Bar hotkey already claimed by another app; Command tile remains available"
+            );
+        }
+    }
+
+    pub fn notify_hotkey_reload(tid: u32) {
+        if tid != 0 {
+            // SAFETY: Posts custom `WM_RELOAD_HOTKEY` message to the hotkey Win32 thread.
+            unsafe {
+                let _ = PostThreadMessageW(tid, WM_RELOAD_HOTKEY, WPARAM(0), LPARAM(0));
+            }
+        }
+    }
+
+    pub fn spawn_hotkey_thread(
+        app: AppHandle,
+        desired: Arc<Mutex<String>>,
+        thread_id: Arc<AtomicU32>,
+        cancel: CancellationToken,
+    ) {
         let _ = std::thread::Builder::new()
             .name("island-command-hotkey".into())
             .spawn(move || {
                 // SAFETY: Obtaining current Win32 thread ID.
                 let tid = unsafe { GetCurrentThreadId() };
-                // SAFETY: Registering thread-bound `Alt+Space` global hotkey paired with `HotkeyGuard`.
-                let registered = unsafe {
-                    RegisterHotKey(
-                        None,
-                        HOTKEY_ID_COMMAND_BAR,
-                        MOD_ALT | MOD_NOREPEAT,
-                        u32::from(VK_SPACE.0),
-                    )
-                }
-                .is_ok();
-                if !registered {
-                    tracing::info!(
-                        "Alt+Space global hotkey already claimed by another app; Command tile remains available"
-                    );
-                    return;
-                }
-                let _guard = HotkeyGuard(true);
+                thread_id.store(tid, Ordering::Release);
+
+                let mut guard = HotkeyGuard(false);
+                let initial = desired
+                    .lock()
+                    .map(|g| g.clone())
+                    .unwrap_or_else(|_| "alt+space".into());
+                apply_registration(&mut guard, &initial);
 
                 // Post `WM_QUIT` when the app shuts down so `GetMessageW` unblocks immediately.
                 let cancel_watcher = cancel.clone();
@@ -236,12 +312,7 @@ mod win32 {
                     cancel_watcher.cancelled().await;
                     // SAFETY: Posts `WM_QUIT` cleanly to the owning hotkey message thread.
                     unsafe {
-                        let _ = PostThreadMessageW(
-                            tid,
-                            WM_QUIT,
-                            windows::Win32::Foundation::WPARAM(0),
-                            windows::Win32::Foundation::LPARAM(0),
-                        );
+                        let _ = PostThreadMessageW(tid, WM_QUIT, WPARAM(0), LPARAM(0));
                     }
                 });
 
@@ -250,6 +321,12 @@ mod win32 {
                 while unsafe { GetMessageW(&mut msg, None, 0, 0) }.as_bool() {
                     if msg.message == WM_HOTKEY && msg.wParam.0 as i32 == HOTKEY_ID_COMMAND_BAR {
                         let _ = app.emit("island://open-command-bar", ());
+                    } else if msg.message == WM_RELOAD_HOTKEY {
+                        let next = desired
+                            .lock()
+                            .map(|g| g.clone())
+                            .unwrap_or_else(|_| "off".into());
+                        apply_registration(&mut guard, &next);
                     }
                 }
             });

@@ -3,6 +3,7 @@
 //! Runs on a dedicated MTA COM thread that sleeps cleanly when idle and refreshes immediately
 //! upon UI expand or command dispatch to keep background CPU usage near 0%.
 
+use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 
@@ -39,16 +40,28 @@ impl AudioBridge {
     }
 }
 
-pub fn spawn_audio_worker(app: AppHandle, cancel: CancellationToken) -> AudioBridge {
+pub fn spawn_audio_worker(
+    app: AppHandle,
+    media_playing: Arc<AtomicBool>,
+    island_hidden: Arc<AtomicBool>,
+    cancel: CancellationToken,
+) -> AudioBridge {
     let state = Arc::new(Mutex::new(AudioState::default()));
     let (tx, rx) = mpsc::channel::<AudioCommand>();
 
     #[cfg(windows)]
-    win32::spawn(app, Arc::clone(&state), rx, cancel);
+    win32::spawn(
+        app,
+        Arc::clone(&state),
+        media_playing,
+        island_hidden,
+        rx,
+        cancel,
+    );
 
     #[cfg(not(windows))]
     {
-        let _ = (app, rx, cancel);
+        let _ = (app, media_playing, island_hidden, rx, cancel);
     }
 
     AudioBridge { state, tx }
@@ -57,14 +70,16 @@ pub fn spawn_audio_worker(app: AppHandle, cancel: CancellationToken) -> AudioBri
 #[cfg(windows)]
 mod win32 {
     use std::ffi::c_void;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc::{Receiver, RecvTimeoutError};
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use island_core::{AudioDevice, AudioState};
     use tauri::{AppHandle, Emitter};
     use tokio_util::sync::CancellationToken;
     use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
-    use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
+    use windows::Win32::Media::Audio::Endpoints::{IAudioEndpointVolume, IAudioMeterInformation};
     use windows::Win32::Media::Audio::{
         DEVICE_STATE_ACTIVE, EDataFlow, ERole, IMMDeviceEnumerator, MMDeviceEnumerator,
         eCommunications, eConsole, eMultimedia, eRender,
@@ -126,12 +141,16 @@ mod win32 {
     pub fn spawn(
         app: AppHandle,
         shared: SharedAudioState,
+        media_playing: Arc<AtomicBool>,
+        island_hidden: Arc<AtomicBool>,
         rx: Receiver<AudioCommand>,
         cancel: CancellationToken,
     ) {
         let res = std::thread::Builder::new()
             .name("island-wasapi-audio".into())
-            .spawn(move || run_worker(&app, &shared, &rx, &cancel));
+            .spawn(move || {
+                run_worker(&app, &shared, &media_playing, &island_hidden, &rx, &cancel);
+            });
 
         if let Err(err) = res {
             tracing::error!(error = %err, "failed to spawn wasapi audio worker");
@@ -141,10 +160,12 @@ mod win32 {
     fn run_worker(
         app: &AppHandle,
         shared: &SharedAudioState,
+        media_playing: &AtomicBool,
+        island_hidden: &AtomicBool,
         rx: &Receiver<AudioCommand>,
         cancel: &CancellationToken,
     ) {
-        // SAFETY: Dedicated MTA COM thread for WASAPI device enumeration and volume control.
+        // SAFETY: Dedicated MTA COM thread for WASAPI device enumeration, volume control, and peak metering.
         let com_ok = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
         let _com_guard = ComGuard(com_ok);
 
@@ -158,11 +179,22 @@ mod win32 {
 
         // Initial snapshot on startup.
         publish_if_changed(app, shared, read_audio_state(&enumerator));
+        let mut last_state_poll = Instant::now();
+        let mut cached_meter: Option<IAudioMeterInformation> = activate_peak_meter(&enumerator);
+        let mut last_peak_emitted: f32 = 0.0;
 
         while !cancel.is_cancelled() {
-            // Low-power 2.5s sleep when no commands arrive; wakes instantaneously on UI action.
-            match rx.recv_timeout(Duration::from_millis(2500)) {
+            let meter_active =
+                media_playing.load(Ordering::Acquire) && !island_hidden.load(Ordering::Acquire);
+            let wait = if meter_active {
+                Duration::from_millis(55)
+            } else {
+                Duration::from_millis(2500)
+            };
+
+            match rx.recv_timeout(wait) {
                 Ok(cmd) => {
+                    let mut device_changed = false;
                     match cmd {
                         AudioCommand::Refresh => {}
                         AudioCommand::SetVolume(pct) => {
@@ -182,16 +214,61 @@ mod win32 {
                                 );
                             } else if let Err(err) = set_default_audio_endpoint(&id) {
                                 tracing::warn!(error = %err, "failed to switch default audio output");
+                            } else {
+                                device_changed = true;
                             }
                         }
                     }
                     publish_if_changed(app, shared, read_audio_state(&enumerator));
+                    last_state_poll = Instant::now();
+                    if device_changed {
+                        cached_meter = activate_peak_meter(&enumerator);
+                    }
                 }
                 Err(RecvTimeoutError::Timeout) => {
-                    publish_if_changed(app, shared, read_audio_state(&enumerator));
+                    if last_state_poll.elapsed() >= Duration::from_millis(2500) {
+                        let prev_id = shared.lock().ok().and_then(|g| g.default_device_id.clone());
+                        let next_state = read_audio_state(&enumerator);
+                        let changed_dev = prev_id != next_state.default_device_id;
+                        publish_if_changed(app, shared, next_state);
+                        last_state_poll = Instant::now();
+                        if changed_dev || cached_meter.is_none() {
+                            cached_meter = activate_peak_meter(&enumerator);
+                        }
+                    }
+
+                    if meter_active {
+                        if let Some(meter) = cached_meter.as_ref() {
+                            // SAFETY: `meter` is a live `IAudioMeterInformation` COM interface on this MTA thread.
+                            match unsafe { meter.GetPeakValue() } {
+                                Ok(raw) => {
+                                    let peak = raw.clamp(0.0, 1.0);
+                                    if (peak - last_peak_emitted).abs() >= 0.015 {
+                                        last_peak_emitted = peak;
+                                        let _ = app.emit("island://audio-peak", peak);
+                                    }
+                                }
+                                Err(_) => {
+                                    cached_meter = activate_peak_meter(&enumerator);
+                                }
+                            }
+                        }
+                    } else if last_peak_emitted > 0.0 {
+                        last_peak_emitted = 0.0;
+                        let _ = app.emit("island://audio-peak", 0.0_f32);
+                    }
                 }
                 Err(RecvTimeoutError::Disconnected) => break,
             }
+        }
+    }
+
+    fn activate_peak_meter(enumerator: &IMMDeviceEnumerator) -> Option<IAudioMeterInformation> {
+        // SAFETY: Activating standard `IAudioMeterInformation` on default render endpoint.
+        unsafe {
+            let dev = enumerator.GetDefaultAudioEndpoint(eRender, eConsole).ok()?;
+            dev.Activate::<IAudioMeterInformation>(CLSCTX_ALL, None)
+                .ok()
         }
     }
 

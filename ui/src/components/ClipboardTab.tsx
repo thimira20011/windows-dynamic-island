@@ -1,10 +1,11 @@
-import { Code2, Link2, Pin, Search, Trash2 } from "lucide-react";
+import { Code2, Image as ImageIcon, Link2, Pin, Search, Trash2 } from "lucide-react";
 import { useMemo, useState } from "react";
 import type { ClipboardItem } from "../types";
 
 interface ClipboardTabProps {
   items: ClipboardItem[];
   onPaste: (text: string) => void;
+  onPasteImage: (id: number) => void;
   onTogglePin: (id: number) => void;
   onDelete: (id: number) => void;
   onClearUnpinned: () => void;
@@ -36,6 +37,7 @@ function detectSnippetTag(text: string): "url" | "code" | null {
 export function ClipboardTab({
   items,
   onPaste,
+  onPasteImage,
   onTogglePin,
   onDelete,
   onClearUnpinned,
@@ -98,7 +100,7 @@ export function ClipboardTab({
             }}
           >
             {items.length === 0
-              ? "Copy text anywhere on Windows — it appears here automatically."
+              ? "Copy text or screenshots anywhere on Windows — they appear here automatically."
               : "No matching clipboard entries."}
           </div>
         ) : (
@@ -122,23 +124,47 @@ export function ClipboardTab({
 
                 <button
                   type="button"
-                  onClick={() => onPaste(item.contentText)}
-                  className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left"
+                  onClick={() =>
+                    item.kind === "image" ? onPasteImage(item.id) : onPaste(item.contentText)
+                  }
+                  className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 text-left"
                   title="Click to paste straight into your active window"
                 >
-                  {tag === "url" && (
-                    <Link2 className="h-3.5 w-3.5 shrink-0 text-sky-400" strokeWidth={1.85} />
+                  {item.kind === "image" && item.imageDataUrl ? (
+                    <>
+                      <img
+                        src={item.imageDataUrl}
+                        alt={item.contentText}
+                        className="h-11 w-[74px] shrink-0 rounded-[8px] border border-white/12 bg-black/40 object-cover"
+                        draggable={false}
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="inline-flex items-center gap-1 rounded bg-emerald-500/15 px-1.5 py-[1px] text-[9.5px] font-bold text-emerald-300 uppercase">
+                          <ImageIcon className="h-2.5 w-2.5" />
+                          Image
+                        </div>
+                        <div className="mt-0.5 truncate text-[11.5px] font-medium text-[var(--island-text-primary)]">
+                          {item.contentText}
+                        </div>
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      {tag === "url" && (
+                        <Link2 className="h-3.5 w-3.5 shrink-0 text-sky-400" strokeWidth={1.85} />
+                      )}
+                      {tag === "code" && (
+                        <Code2 className="h-3.5 w-3.5 shrink-0 text-violet-400" strokeWidth={1.85} />
+                      )}
+                      <div
+                        className={`line-clamp-2 min-w-0 break-words text-[12px] leading-snug text-[var(--island-text-primary)] ${
+                          tag === "code" ? "font-mono-tabular text-[11.5px]" : ""
+                        }`}
+                      >
+                        {item.contentText}
+                      </div>
+                    </>
                   )}
-                  {tag === "code" && (
-                    <Code2 className="h-3.5 w-3.5 shrink-0 text-violet-400" strokeWidth={1.85} />
-                  )}
-                  <div
-                    className={`line-clamp-2 min-w-0 break-words text-[12px] leading-snug text-[var(--island-text-primary)] ${
-                      tag === "code" ? "font-mono-tabular text-[11.5px]" : ""
-                    }`}
-                  >
-                    {item.contentText}
-                  </div>
                 </button>
 
                 <div className="flex shrink-0 items-center gap-1">

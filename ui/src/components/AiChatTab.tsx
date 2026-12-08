@@ -1,17 +1,22 @@
 import {
+  AlertCircle,
   Bot,
   Check,
+  CheckCircle2,
   ClipboardPaste,
   Copy,
   KeyRound,
   Loader2,
+  PlugZap,
   Plus,
   Send,
   Settings2,
+  Square,
   Trash2,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  cancelAiStream,
   copyPlainText,
   createAiThread,
   deleteAiThread,
@@ -20,6 +25,7 @@ import {
   listAiThreads,
   saveAiConfig,
   sendAiMessage,
+  testAiConnection,
 } from "../lib/bridge";
 import type { AiMessage, AiProviderConfig, AiThread, ClipboardItem } from "../types";
 
@@ -32,12 +38,110 @@ interface AiChatTabProps {
 }
 
 const PROVIDER_PRESETS = [
-  { label: "Ollama", baseUrl: "http://localhost:11434/v1", model: "llama3.2" },
-  { label: "OpenAI", baseUrl: "https://api.openai.com/v1", model: "gpt-4o-mini" },
-  { label: "OpenRouter", baseUrl: "https://openrouter.ai/api/v1", model: "openai/gpt-4o-mini" },
-  { label: "Groq", baseUrl: "https://api.groq.com/openai/v1", model: "llama-3.3-70b-versatile" },
-  { label: "DeepSeek", baseUrl: "https://api.deepseek.com/v1", model: "deepseek-chat" },
+  {
+    label: "Gemini",
+    baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
+    model: "gemini-2.5-flash",
+    needsKey: true,
+  },
+  {
+    label: "OpenAI",
+    baseUrl: "https://api.openai.com/v1",
+    model: "gpt-4o-mini",
+    needsKey: true,
+  },
+  {
+    label: "OpenRouter",
+    baseUrl: "https://openrouter.ai/api/v1",
+    model: "openai/gpt-4o-mini",
+    needsKey: true,
+  },
+  {
+    label: "Groq",
+    baseUrl: "https://api.groq.com/openai/v1",
+    model: "llama-3.3-70b-versatile",
+    needsKey: true,
+  },
+  {
+    label: "DeepSeek",
+    baseUrl: "https://api.deepseek.com/v1",
+    model: "deepseek-chat",
+    needsKey: true,
+  },
+  {
+    label: "Ollama",
+    baseUrl: "http://localhost:11434/v1",
+    model: "llama3.2",
+    needsKey: false,
+  },
+  {
+    label: "LM Studio",
+    baseUrl: "http://localhost:1234/v1",
+    model: "local-model",
+    needsKey: false,
+  },
 ] as const;
+
+function renderFormattedContent(content: string, onCopyCode: (code: string) => void) {
+  // Split fenced ```code``` blocks from prose without heavy markdown libraries.
+  const parts = content.split(/(```[\s\S]*?```)/g);
+  return parts.map((segment, idx) => {
+    if (segment.startsWith("```") && segment.endsWith("```")) {
+      const inner = segment.slice(3, -3);
+      const firstNl = inner.indexOf("\n");
+      const lang = firstNl > -1 ? inner.slice(0, firstNl).trim() : "";
+      const code = firstNl > -1 ? inner.slice(firstNl + 1).trimEnd() : inner.trim();
+      return (
+        <div
+          key={idx}
+          className="my-1.5 overflow-hidden rounded-[9px] border border-white/10 bg-black/55"
+        >
+          <div className="flex items-center justify-between border-b border-white/8 px-2.5 py-1 text-[9.5px] text-white/50">
+            <span className="font-mono-tabular uppercase">{lang || "code"}</span>
+            <button
+              type="button"
+              onClick={() => onCopyCode(code)}
+              className="inline-flex cursor-pointer items-center gap-1 text-white/65 hover:text-white"
+            >
+              <Copy className="h-2.5 w-2.5" />
+              Copy
+            </button>
+          </div>
+          <pre className="island-scroll overflow-x-auto p-2.5 font-mono-tabular text-[11px] leading-snug text-sky-100">
+            <code>{code}</code>
+          </pre>
+        </div>
+      );
+    }
+
+    // Inline `code` and **bold** spans inside prose
+    const inlineTokens = segment.split(/(`[^`]+`|\*\*[^*]+\*\*)/g);
+    return (
+      <span key={idx} className="whitespace-pre-wrap break-words">
+        {inlineTokens.map((tok, ti) => {
+          if (tok.startsWith("`") && tok.endsWith("`") && tok.length > 2) {
+            return (
+              <code
+                key={ti}
+                className="font-mono-tabular rounded bg-white/10 px-1 py-[1px] text-[10.5px] text-sky-300"
+              >
+                {tok.slice(1, -1)}
+              </code>
+            );
+          }
+          if (tok.startsWith("**") && tok.endsWith("**") && tok.length > 4) {
+            return (
+              <strong key={ti} className="font-semibold text-[var(--island-text-primary)]">
+                {tok.slice(2, -2)}
+              </strong>
+            );
+          }
+          return tok;
+        })}
+      </span>
+    );
+  });
+}
 
 export function AiChatTab({
   streamingThreadId,
@@ -52,12 +156,15 @@ export function AiChatTab({
   const [model, setModel] = useState("llama3.2");
   const [systemPrompt, setSystemPrompt] = useState("");
   const [apiKeyDraft, setApiKeyDraft] = useState("");
+  const [testing, setTesting] = useState(false);
+  const [testResult, setTestResult] = useState<{ ok: boolean; msg: string } | null>(null);
 
   const [threads, setThreads] = useState<AiThread[]>([]);
   const [activeThreadId, setActiveThreadId] = useState<number | null>(null);
   const [messages, setMessages] = useState<AiMessage[]>([]);
   const [prompt, setPrompt] = useState("");
   const [sending, setSending] = useState(false);
+  const [chatError, setChatError] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<number | null>(null);
 
   const listEndRef = useRef<HTMLDivElement | null>(null);
@@ -90,42 +197,50 @@ export function AiChatTab({
       setMessages([]);
       return;
     }
+    setChatError(null);
     void listAiMessages(activeThreadId).then(setMessages);
   }, [activeThreadId]);
 
   useEffect(() => {
     listEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages, streamingText]);
+  }, [messages, streamingText, chatError]);
 
   const handleSend = async () => {
     const clean = prompt.trim();
     if (!clean || sending) return;
     setSending(true);
+    setChatError(null);
     setPrompt("");
+    let tid = activeThreadId;
     try {
-      let tid = activeThreadId;
       if (tid === null) {
         const created = await createAiThread(clean.slice(0, 36));
         tid = created.id;
         setActiveThreadId(tid);
       }
+      const ensuredTid: number = tid;
       setMessages((prev) => [
         ...prev,
         {
           id: -Date.now(),
-          threadId: tid,
+          threadId: ensuredTid,
           role: "user",
           content: clean,
           createdAt: Math.floor(Date.now() / 1000),
         },
       ]);
-      onStartStreaming(tid);
-      await sendAiMessage(tid, clean);
-      const updated = await listAiMessages(tid);
+      onStartStreaming(ensuredTid);
+      await sendAiMessage(ensuredTid, clean);
+      const updated = await listAiMessages(ensuredTid);
       setMessages(updated);
-      await refreshThreads(tid);
+      await refreshThreads(ensuredTid);
     } catch (e) {
-      onNotice(String(e));
+      const msg = e instanceof Error ? e.message : String(e);
+      setChatError(msg);
+      if (tid !== null) {
+        void listAiMessages(tid).then(setMessages);
+        void refreshThreads(tid);
+      }
     } finally {
       setSending(false);
     }
@@ -133,14 +248,17 @@ export function AiChatTab({
 
   if (showConfig) {
     return (
-      <div className="tab-enter flex h-full flex-col gap-2.5">
+      <div className="tab-enter flex h-full flex-col gap-2">
         <div className="flex items-center justify-between">
           <span className="text-[12px] font-semibold text-[var(--island-text-primary)]">
             AI Provider (BYOK · Windows DPAPI Encrypted)
           </span>
           <button
             type="button"
-            onClick={() => setShowConfig(false)}
+            onClick={() => {
+              setTestResult(null);
+              setShowConfig(false);
+            }}
             className="cursor-pointer rounded-lg px-2.5 py-1 text-[11px] font-semibold text-[var(--island-text-secondary)] hover:bg-[var(--island-surface-hover)]"
           >
             Back to Chat
@@ -148,24 +266,32 @@ export function AiChatTab({
         </div>
 
         <div className="flex flex-wrap gap-1.5">
-          {PROVIDER_PRESETS.map((p) => (
-            <button
-              key={p.label}
-              type="button"
-              onClick={() => {
-                setBaseUrl(p.baseUrl);
-                setModel(p.model);
-              }}
-              className="cursor-pointer rounded-full px-2.5 py-1 text-[10.5px] font-semibold text-[var(--island-text-secondary)] transition-colors hover:bg-[var(--island-surface-active)] hover:text-[var(--island-text-primary)]"
-              style={{
-                backgroundColor:
-                  baseUrl === p.baseUrl ? "var(--island-surface-active)" : "var(--island-surface)",
-                border: "1px solid var(--island-hairline)",
-              }}
-            >
-              {p.label}
-            </button>
-          ))}
+          {PROVIDER_PRESETS.map((p) => {
+            const active = baseUrl.trim().toLowerCase() === p.baseUrl.toLowerCase();
+            return (
+              <button
+                key={p.label}
+                type="button"
+                onClick={() => {
+                  setBaseUrl(p.baseUrl);
+                  setModel(p.model);
+                  setTestResult(null);
+                }}
+                className="cursor-pointer rounded-full px-2.5 py-1 text-[10.5px] font-semibold transition-colors hover:bg-[var(--island-surface-active)] hover:text-[var(--island-text-primary)]"
+                style={{
+                  backgroundColor: active
+                    ? "rgba(56, 189, 248, 0.16)"
+                    : "var(--island-surface)",
+                  color: active ? "#38bdf8" : "var(--island-text-secondary)",
+                  border: active
+                    ? "1px solid rgba(56, 189, 248, 0.45)"
+                    : "1px solid var(--island-hairline)",
+                }}
+              >
+                {p.label}
+              </button>
+            );
+          })}
         </div>
 
         <div className="grid grid-cols-2 gap-2">
@@ -192,44 +318,90 @@ export function AiChatTab({
         <label className="flex flex-col gap-1 text-[10.5px] text-[var(--island-text-secondary)]">
           <span className="inline-flex items-center gap-1.5">
             <KeyRound className="h-3 w-3 text-emerald-400" />
-            API Key {config?.hasApiKey ? "(Saved encrypted via Windows DPAPI)" : "(Optional for Ollama)"}
+            API Key{" "}
+            {config?.hasApiKey
+              ? "(Encrypted via Windows DPAPI)"
+              : "(Required for Gemini / OpenAI / OpenRouter / Groq / DeepSeek)"}
           </span>
           <input
             type="password"
             value={apiKeyDraft}
             onChange={(e) => setApiKeyDraft(e.target.value)}
             placeholder={
-              config?.hasApiKey ? "Leave blank to keep existing encrypted key" : "sk-... (optional for local Ollama)"
+              config?.hasApiKey
+                ? "Leave blank to keep saved encrypted key"
+                : "Paste API key (optional for Ollama / LM Studio)"
             }
             className="h-8 rounded-lg border border-[var(--island-hairline)] bg-[var(--island-surface)] px-2.5 text-[11.5px] text-[var(--island-text-primary)] outline-none focus:border-sky-400/60"
           />
         </label>
 
+        {testResult && (
+          <div
+            className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11px] ${
+              testResult.ok
+                ? "border border-emerald-400/35 bg-emerald-500/12 text-emerald-300"
+                : "border border-rose-400/35 bg-rose-500/12 text-rose-300"
+            }`}
+          >
+            {testResult.ok ? (
+              <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+            ) : (
+              <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+            )}
+            <span className="min-w-0 truncate">{testResult.msg}</span>
+          </div>
+        )}
+
         <div className="mt-auto flex items-center justify-between gap-2">
-          {config?.hasApiKey ? (
+          <div className="flex items-center gap-1.5">
             <button
               type="button"
+              disabled={testing}
               onClick={() => {
-                void saveAiConfig({
+                setTesting(true);
+                setTestResult(null);
+                void testAiConnection({
                   baseUrl,
                   model,
-                  systemPrompt,
-                  newApiKey: null,
-                  clearApiKey: true,
+                  overrideApiKey: apiKeyDraft.trim() ? apiKeyDraft.trim() : null,
                 })
-                  .then((saved) => {
-                    setConfig(saved);
-                    onNotice("Cleared saved API key");
-                  })
-                  .catch((e) => onNotice(String(e)));
+                  .then((okMsg) => setTestResult({ ok: true, msg: okMsg }))
+                  .catch((err) => setTestResult({ ok: false, msg: String(err) }))
+                  .finally(() => setTesting(false));
               }}
-              className="cursor-pointer rounded-lg px-2.5 py-1.5 text-[11px] font-medium text-rose-400 hover:bg-rose-500/15"
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--island-hairline)] bg-[var(--island-surface)] px-2.5 py-1.5 text-[11px] font-semibold text-[var(--island-text-primary)] hover:bg-[var(--island-surface-hover)] disabled:opacity-50"
             >
-              Clear Key
+              {testing ? (
+                <Loader2 className="h-3 w-3 animate-spin" />
+              ) : (
+                <PlugZap className="h-3 w-3 text-sky-400" />
+              )}
+              Test Connection
             </button>
-          ) : (
-            <span />
-          )}
+            {config?.hasApiKey && (
+              <button
+                type="button"
+                onClick={() => {
+                  void saveAiConfig({
+                    baseUrl,
+                    model,
+                    systemPrompt,
+                    newApiKey: null,
+                    clearApiKey: true,
+                  })
+                    .then((saved) => {
+                      setConfig(saved);
+                      onNotice("Cleared saved API key");
+                    })
+                    .catch((e) => onNotice(String(e)));
+                }}
+                className="cursor-pointer rounded-lg px-2 py-1.5 text-[11px] font-medium text-rose-400 hover:bg-rose-500/15"
+              >
+                Clear Key
+              </button>
+            )}
+          </div>
 
           <button
             type="button"
@@ -244,10 +416,12 @@ export function AiChatTab({
                 .then((saved) => {
                   setConfig(saved);
                   setApiKeyDraft("");
+                  setChatError(null);
+                  setTestResult(null);
                   setShowConfig(false);
-                  onNotice(`Saved AI config (${saved.model})`);
+                  onNotice(`Saved AI provider (${saved.model})`);
                 })
-                .catch((e) => onNotice(String(e)));
+                .catch((e) => setTestResult({ ok: false, msg: String(e) }));
             }}
             className="cursor-pointer rounded-lg bg-sky-500 px-3.5 py-1.5 text-[11.5px] font-bold text-black hover:bg-sky-400"
           >
@@ -272,6 +446,7 @@ export function AiChatTab({
           <button
             type="button"
             onClick={() => {
+              setChatError(null);
               void createAiThread("New chat").then((t) => refreshThreads(t.id));
             }}
             className="flex flex-1 cursor-pointer items-center justify-center gap-1 rounded-lg bg-white/8 py-1.5 text-[11px] font-semibold text-[var(--island-text-primary)] hover:bg-white/14"
@@ -283,7 +458,7 @@ export function AiChatTab({
             type="button"
             onClick={() => setShowConfig(true)}
             className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-[var(--island-text-secondary)] hover:bg-white/10 hover:text-[var(--island-text-primary)]"
-            title="Provider & DPAPI API Key Settings"
+            title="Configure AI Provider & API Key"
           >
             <Settings2 className="h-3.5 w-3.5" />
           </button>
@@ -331,29 +506,51 @@ export function AiChatTab({
           )}
         </div>
 
-        <div className="truncate border-t border-[var(--island-hairline)] pt-1.5 text-[10px] text-[var(--island-text-muted)]">
-          {config?.model || "llama3.2"}
-        </div>
+        <button
+          type="button"
+          onClick={() => setShowConfig(true)}
+          className="flex cursor-pointer items-center justify-between gap-1 border-t border-[var(--island-hairline)] pt-1.5 text-left text-[10px] text-[var(--island-text-muted)] hover:text-[var(--island-text-primary)]"
+          title="Click to configure model & API key"
+        >
+          <span className="truncate">{config?.model || "llama3.2"}</span>
+          <span
+            className="h-1.5 w-1.5 shrink-0 rounded-full"
+            style={{
+              backgroundColor:
+                config?.hasApiKey || config?.baseUrl.includes("localhost")
+                  ? "#34d399"
+                  : "#fbbf24",
+            }}
+          />
+        </button>
       </div>
 
       {/* Right Chat Workspace */}
       <div className="flex min-h-0 min-w-0 flex-col gap-2">
         <div
-          className="no-scrollbar flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto rounded-[14px] p-2.5"
+          className="island-scroll flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto rounded-[14px] p-2.5"
           style={{
             backgroundColor: "var(--island-surface)",
             border: "1px solid var(--island-hairline)",
           }}
         >
-          {messages.length === 0 && !streamingText ? (
-            <div className="flex flex-1 flex-col items-center justify-center gap-1.5 text-center">
+          {messages.length === 0 && !streamingText && !chatError ? (
+            <div className="flex flex-1 flex-col items-center justify-center gap-2 text-center">
               <Bot className="h-5 w-5 text-sky-400" />
               <div className="text-[12px] font-semibold text-[var(--island-text-primary)]">
                 Local & BYOK AI Assistant
               </div>
-              <div className="max-w-[290px] text-[10.5px] text-[var(--island-text-muted)]">
-                Connected to <span className="font-mono-tabular text-[var(--island-text-secondary)]">{config?.model}</span>. Click the gear icon to switch between Ollama, OpenAI, OpenRouter, Groq, or DeepSeek.
+              <div className="max-w-[310px] text-[10.5px] leading-relaxed text-[var(--island-text-muted)]">
+                Provider: <span className="font-mono-tabular text-[var(--island-text-secondary)]">{config?.model}</span>.
+                Supports Gemini, OpenAI, OpenRouter, Groq, DeepSeek, Ollama, and LM Studio.
               </div>
+              <button
+                type="button"
+                onClick={() => setShowConfig(true)}
+                className="cursor-pointer rounded-full border border-sky-400/35 bg-sky-500/12 px-3 py-1 text-[10.5px] font-semibold text-sky-300 hover:bg-sky-500/20"
+              >
+                Configure Provider & Test Connection
+              </button>
             </div>
           ) : (
             <>
@@ -362,8 +559,8 @@ export function AiChatTab({
                   key={m.id}
                   className={`group flex flex-col gap-1 rounded-[11px] px-2.5 py-2 text-[11.5px] leading-relaxed ${
                     m.role === "user"
-                      ? "ml-8 bg-sky-500/15 text-[var(--island-text-primary)]"
-                      : "mr-4 bg-white/[0.04] text-[var(--island-text-primary)]"
+                      ? "ml-8 border border-sky-400/20 bg-sky-500/14 text-[var(--island-text-primary)]"
+                      : "mr-3 border border-white/6 bg-white/[0.04] text-[var(--island-text-primary)]"
                   }`}
                 >
                   <div className="flex items-center justify-between gap-2 text-[9.5px] font-semibold tracking-wide text-[var(--island-text-muted)] uppercase">
@@ -387,13 +584,45 @@ export function AiChatTab({
                       </button>
                     )}
                   </div>
-                  <div className="whitespace-pre-wrap break-words">{m.content}</div>
+                  <div>
+                    {renderFormattedContent(m.content, (code) => {
+                      void copyPlainText(code);
+                      onNotice("Code copied to clipboard");
+                    })}
+                  </div>
                 </div>
               ))}
               {streamingThreadId === activeThreadId && streamingText && (
-                <div className="mr-4 rounded-[11px] bg-white/[0.04] px-2.5 py-2 text-[11.5px] leading-relaxed whitespace-pre-wrap text-[var(--island-text-primary)]">
-                  {streamingText}
+                <div className="mr-3 rounded-[11px] border border-white/6 bg-white/[0.04] px-2.5 py-2 text-[11.5px] leading-relaxed text-[var(--island-text-primary)]">
+                  {renderFormattedContent(streamingText, (code) => {
+                    void copyPlainText(code);
+                    onNotice("Code copied to clipboard");
+                  })}
                   <span className="ml-0.5 inline-block h-3 w-1.5 animate-pulse bg-sky-400 align-middle" />
+                </div>
+              )}
+              {chatError && (
+                <div className="flex flex-col gap-1.5 rounded-[11px] border border-rose-400/35 bg-rose-500/12 px-3 py-2 text-[11px] text-rose-200">
+                  <div className="flex items-start gap-1.5">
+                    <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-400" />
+                    <span className="leading-snug">{chatError}</span>
+                  </div>
+                  <div className="flex items-center gap-2 pl-5">
+                    <button
+                      type="button"
+                      onClick={() => setShowConfig(true)}
+                      className="cursor-pointer rounded-md bg-rose-400/20 px-2 py-0.5 text-[10.5px] font-semibold text-rose-100 hover:bg-rose-400/30"
+                    >
+                      Configure Provider
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setChatError(null)}
+                      className="cursor-pointer text-[10.5px] text-rose-300/70 hover:text-rose-200"
+                    >
+                      Dismiss
+                    </button>
+                  </div>
                 </div>
               )}
               <div ref={listEndRef} />
@@ -409,7 +638,7 @@ export function AiChatTab({
           }}
           className="flex items-center gap-1.5"
         >
-          {latestClipboard && (
+          {latestClipboard && latestClipboard.kind === "text" && (
             <button
               type="button"
               onClick={() =>
@@ -433,14 +662,26 @@ export function AiChatTab({
             placeholder="Ask anything... (Enter to stream)"
             className="h-9 min-w-0 flex-1 rounded-[11px] border border-[var(--island-hairline)] bg-[var(--island-surface)] px-3 text-[12px] text-[var(--island-text-primary)] outline-none placeholder:text-[var(--island-text-muted)] focus:border-sky-400/60"
           />
-          <button
-            type="submit"
-            disabled={sending || !prompt.trim()}
-            className="flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-[11px] bg-sky-500 text-black transition-opacity hover:bg-sky-400 disabled:opacity-40"
-            aria-label="Send message"
-          >
-            {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
-          </button>
+          {sending ? (
+            <button
+              type="button"
+              onClick={() => void cancelAiStream()}
+              className="flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-[11px] bg-rose-500/25 text-rose-300 hover:bg-rose-500/35"
+              title="Stop generating"
+              aria-label="Stop generating"
+            >
+              <Square className="h-3.5 w-3.5 fill-current" />
+            </button>
+          ) : (
+            <button
+              type="submit"
+              disabled={!prompt.trim()}
+              className="flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-[11px] bg-sky-500 text-black transition-opacity hover:bg-sky-400 disabled:opacity-40"
+              aria-label="Send message"
+            >
+              <Send className="h-4 w-4" />
+            </button>
+          )}
         </form>
       </div>
     </div>

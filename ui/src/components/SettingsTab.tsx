@@ -1,9 +1,13 @@
 import {
   ArrowUpDown,
   Cat,
+  Download,
+  Keyboard,
+  Loader2,
   Monitor,
   Music,
   Power,
+  RefreshCw,
   ShieldCheck,
   Sparkles,
   Waves,
@@ -13,13 +17,19 @@ import type {
   MonitorDescriptor,
   OledIdleBehavior,
   SurfaceMaterial,
+  UpdateInfo,
 } from "../types";
 import { FluidSlider } from "./FluidSlider";
 
 interface SettingsTabProps {
   settings: IslandSettings;
   monitors: MonitorDescriptor[];
+  updateInfo: UpdateInfo | null;
+  checkingUpdate: boolean;
+  updateProgress: number | null;
   onChange: (next: IslandSettings) => void;
+  onCheckUpdate: () => void;
+  onInstallUpdate: () => void;
   onQuit: () => void;
 }
 
@@ -50,7 +60,12 @@ const IDLE_MODES: ReadonlyArray<{ id: OledIdleBehavior; label: string }> = [
 export function SettingsTab({
   settings,
   monitors,
+  updateInfo,
+  checkingUpdate,
+  updateProgress,
   onChange,
+  onCheckUpdate,
+  onInstallUpdate,
   onQuit,
 }: SettingsTabProps) {
   const patch = (partial: Partial<IslandSettings>) => {
@@ -342,12 +357,110 @@ export function SettingsTab({
             onToggle={(v) => patch({ autoHideFullscreen: v })}
           />
 
+          <div className="flex items-center justify-between gap-2">
+            <label
+              htmlFor="shortcut-select"
+              className="inline-flex items-center gap-1.5 text-[12px] font-medium"
+            >
+              <Keyboard
+                className="h-3.5 w-3.5 text-[var(--island-text-secondary)]"
+                strokeWidth={1.75}
+              />
+              Command Key
+            </label>
+            <select
+              id="shortcut-select"
+              value={settings.commandShortcut}
+              onChange={(e) => patch({ commandShortcut: e.target.value })}
+              className="h-7 max-w-[140px] cursor-pointer rounded-[8px] px-2 text-[11.5px] outline-none"
+              style={{
+                backgroundColor: "var(--island-popover)",
+                color: "var(--island-text-primary)",
+                border: "1px solid var(--island-hairline)",
+              }}
+            >
+              <option value="alt+space">Alt + Space</option>
+              <option value="ctrl+space">Ctrl + Space</option>
+              <option value="ctrl+shift+space">Ctrl + Shift + Space</option>
+              <option value="alt+k">Alt + K</option>
+              <option value="off">Disabled</option>
+            </select>
+          </div>
+
           <ToggleRow
             icon={<Power className="h-3.5 w-3.5" strokeWidth={1.75} />}
             label="Launch at Sign-In"
             checked={settings.launchAtLogin}
             onToggle={(v) => patch({ launchAtLogin: v })}
           />
+
+          {/* Built-in GitHub Releases Updater */}
+          <div
+            className="mt-0.5 flex flex-col gap-1.5 rounded-[11px] p-2"
+            style={{
+              backgroundColor: updateInfo?.updateAvailable
+                ? "rgba(52, 211, 153, 0.1)"
+                : "rgba(255, 255, 255, 0.03)",
+              border: updateInfo?.updateAvailable
+                ? "1px solid rgba(52, 211, 153, 0.35)"
+                : "1px solid var(--island-hairline)",
+            }}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="font-mono-tabular text-[11px] font-semibold text-[var(--island-text-primary)]">
+                  {updateInfo?.updateAvailable
+                    ? `Update v${updateInfo.latestVersion} ready`
+                    : `v${updateInfo?.currentVersion ?? "1.0.0"} · Up to date`}
+                </div>
+                {updateInfo?.updateAvailable && updateInfo.notesSummary && (
+                  <div className="truncate text-[10px] text-[var(--island-text-muted)]">
+                    {updateInfo.notesSummary}
+                  </div>
+                )}
+              </div>
+
+              {updateInfo?.updateAvailable && updateInfo.downloadUrl ? (
+                <button
+                  type="button"
+                  disabled={updateProgress !== null}
+                  onClick={onInstallUpdate}
+                  className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-lg bg-emerald-500 px-2.5 py-1 text-[10.5px] font-bold text-black hover:bg-emerald-400 disabled:opacity-50"
+                >
+                  {updateProgress !== null ? (
+                    <>
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                      {updateProgress}%
+                    </>
+                  ) : (
+                    <>
+                      <Download className="h-3 w-3" />
+                      Update
+                    </>
+                  )}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={checkingUpdate}
+                  onClick={onCheckUpdate}
+                  className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-lg border border-[var(--island-hairline)] bg-[var(--island-surface-active)] px-2 py-1 text-[10.5px] font-semibold text-[var(--island-text-primary)] hover:opacity-90 disabled:opacity-45"
+                >
+                  <RefreshCw className={`h-3 w-3 ${checkingUpdate ? "animate-spin" : ""}`} />
+                  Check
+                </button>
+              )}
+            </div>
+
+            {updateProgress !== null && (
+              <div className="h-1 overflow-hidden rounded-full bg-white/10">
+                <div
+                  className="h-full rounded-full bg-emerald-400 transition-all duration-150"
+                  style={{ width: `${Math.max(4, updateProgress)}%` }}
+                />
+              </div>
+            )}
+          </div>
         </div>
 
         <button

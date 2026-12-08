@@ -3,6 +3,7 @@
 //! Runs on a dedicated MTA COM thread (`COINIT_MULTITHREADED`), reads track metadata, album art
 //! thumbnail, and dominant accent color, and dispatches Play/Pause/Next/Previous transport commands.
 
+use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 
@@ -41,17 +42,18 @@ impl MediaBridge {
 pub fn spawn_media_worker(
     app: AppHandle,
     hub: Arc<ActivityHub>,
+    media_playing: Arc<AtomicBool>,
     cancel: CancellationToken,
 ) -> MediaBridge {
     let state = Arc::new(Mutex::new(MediaSnapshot::default()));
     let (tx, rx) = mpsc::channel::<MediaCommand>();
 
     #[cfg(windows)]
-    winrt::spawn(app, hub, Arc::clone(&state), rx, cancel);
+    winrt::spawn(app, hub, Arc::clone(&state), media_playing, rx, cancel);
 
     #[cfg(not(windows))]
     {
-        let _ = (app, hub, rx, cancel);
+        let _ = (app, hub, media_playing, rx, cancel);
     }
 
     MediaBridge { state, tx }
@@ -123,12 +125,13 @@ mod winrt {
         app: AppHandle,
         hub: Arc<ActivityHub>,
         shared: SharedMediaSnapshot,
+        media_playing: Arc<AtomicBool>,
         rx: Receiver<MediaCommand>,
         cancel: CancellationToken,
     ) {
         let spawn_result = std::thread::Builder::new()
             .name("island-smtc-worker".into())
-            .spawn(move || run_worker(&app, &hub, &shared, &rx, &cancel));
+            .spawn(move || run_worker(&app, &hub, &shared, &media_playing, &rx, &cancel));
 
         if let Err(err) = spawn_result {
             tracing::error!(error = %err, "failed to spawn smtc worker thread");
@@ -139,6 +142,7 @@ mod winrt {
         app: &AppHandle,
         hub: &ActivityHub,
         shared: &SharedMediaSnapshot,
+        media_playing: &AtomicBool,
         rx: &Receiver<MediaCommand>,
         cancel: &CancellationToken,
     ) {
@@ -211,6 +215,7 @@ mod winrt {
                     &mut cached_track_key,
                     &mut cached_art,
                 );
+                media_playing.store(updated.is_playing(), Ordering::Release);
                 publish_state(
                     app,
                     hub,

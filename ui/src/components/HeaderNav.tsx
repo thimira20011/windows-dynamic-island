@@ -18,6 +18,7 @@ interface HeaderNavProps {
   clipboardCount: number;
   shelfCount: number;
   timerActive: boolean;
+  updateAvailable: boolean;
   onSelectTab: (tab: TabId) => void;
   onTogglePin: () => void;
 }
@@ -43,6 +44,7 @@ export function HeaderNav({
   clipboardCount,
   shelfCount,
   timerActive,
+  updateAvailable,
   onSelectTab,
   onTogglePin,
 }: HeaderNavProps) {
@@ -117,8 +119,8 @@ export function HeaderNav({
         <button
           type="button"
           onClick={() => onSelectTab(activeTab === "settings" ? "home" : "settings")}
-          title="Settings"
-          className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full transition-all duration-200 hover:bg-[var(--island-surface-hover)] active:scale-90"
+          title={updateAvailable ? "Settings (Update available!)" : "Settings"}
+          className="relative flex h-8 w-8 cursor-pointer items-center justify-center rounded-full transition-all duration-200 hover:bg-[var(--island-surface-hover)] active:scale-90"
           style={{
             backgroundColor:
               activeTab === "settings" ? "var(--island-surface-active)" : undefined,
@@ -129,6 +131,15 @@ export function HeaderNav({
           }}
         >
           <Settings2 className="h-[15px] w-[15px]" strokeWidth={1.8} />
+          {updateAvailable && activeTab !== "settings" && (
+            <span
+              className="absolute top-1.5 right-1.5 h-2 w-2 animate-pulse rounded-full"
+              style={{
+                backgroundColor: "var(--island-ok)",
+                boxShadow: "0 0 8px var(--island-ok)",
+              }}
+            />
+          )}
         </button>
       </div>
     </header>
