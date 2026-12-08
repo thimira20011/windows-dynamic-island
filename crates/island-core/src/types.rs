@@ -140,6 +140,8 @@ pub struct IslandSettings {
     pub liquid_wave_enabled: bool,
     #[serde(default = "default_true")]
     pub synced_lyrics_enabled: bool,
+    #[serde(default = "default_true")]
+    pub show_network_speed: bool,
 }
 
 const fn default_scale() -> f32 {
@@ -172,6 +174,7 @@ impl Default for IslandSettings {
             launch_at_login: false,
             liquid_wave_enabled: true,
             synced_lyrics_enabled: true,
+            show_network_speed: true,
         }
     }
 }
@@ -380,6 +383,8 @@ pub struct SystemTelemetry {
     pub ram_percent: f32,
     pub battery_percent: Option<u8>,
     pub is_charging: bool,
+    pub net_down_bps: u64,
+    pub net_up_bps: u64,
     pub time_short: String,
     pub time_full: String,
     pub date_label: String,
@@ -395,6 +400,8 @@ impl Default for SystemTelemetry {
             ram_percent: 0.0,
             battery_percent: None,
             is_charging: false,
+            net_down_bps: 0,
+            net_up_bps: 0,
             time_short: now.format("%H:%M").to_string(),
             time_full: now.format("%H:%M:%S").to_string(),
             date_label: now.format("%a, %b %-d").to_string(),

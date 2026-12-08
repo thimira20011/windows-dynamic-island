@@ -77,6 +77,8 @@ const CANVAS_WIDTH = 840;
 const HOVER_LEAVE_GRACE_MS = 180;
 
 const COMPACT_IDLE_W = 216;
+const COMPACT_IDLE_NET_W = 296;
+const COMPACT_IDLE_NET_SHELF_W = 324;
 const COMPACT_ACTIVE_W = 304;
 const COMPACT_H = 38;
 const STEALTH_W = 112;
@@ -135,6 +137,8 @@ const EMPTY_TELEMETRY: SystemTelemetry = {
   ramPercent: 0,
   batteryPercent: null,
   isCharging: false,
+  netDownBps: 0,
+  netUpBps: 0,
   timeShort: "00:00",
   timeFull: "00:00:00",
   dateLabel: "",
@@ -494,14 +498,15 @@ export function App() {
   const scale = settings.scale;
   const targetShoulder = isStealthCollapsed ? 6 : expanded ? 18 : 13;
   const targetBottom = isStealthCollapsed ? 4 : expanded ? 24 : 18;
+  const compactBaseW = hasHighPriorityActivity
+    ? COMPACT_ACTIVE_W
+    : settings.showNetworkSpeed
+      ? shelfItems.length > 0
+        ? COMPACT_IDLE_NET_SHELF_W
+        : COMPACT_IDLE_NET_W
+      : COMPACT_IDLE_W;
   const targetBodyW =
-    (expanded
-      ? EXPANDED_W
-      : isStealthCollapsed
-        ? STEALTH_W
-        : hasHighPriorityActivity
-          ? COMPACT_ACTIVE_W
-          : COMPACT_IDLE_W) * scale;
+    (expanded ? EXPANDED_W : isStealthCollapsed ? STEALTH_W : compactBaseW) * scale;
   const targetBodyH =
     (expanded ? EXPANDED_H : isStealthCollapsed ? STEALTH_H : COMPACT_H) * scale;
 
@@ -754,7 +759,7 @@ export function App() {
                 onClick={() => setPinned(true)}
                 className="h-full w-full cursor-pointer"
                 style={{
-                  width: hasHighPriorityActivity ? COMPACT_ACTIVE_W : COMPACT_IDLE_W,
+                  width: compactBaseW,
                   height: COMPACT_H,
                   transform: `scale(${scale})`,
                   transformOrigin: "top left",
@@ -769,6 +774,7 @@ export function App() {
                   hovered={hovered}
                   activeLyric={activeLyric}
                   shelfCount={shelfItems.length}
+                  showNetworkSpeed={settings.showNetworkSpeed}
                   oledDimmed={isOledDimmed}
                   pixelShift={
                     settings.oledCare.enabled && settings.oledCare.pixelShift
@@ -843,6 +849,7 @@ export function App() {
                       accentHex={accentHex}
                       livePositionSecs={livePosSecs}
                       activeLyric={activeLyric}
+                      showNetworkSpeed={settings.showNetworkSpeed}
                       onMediaCommand={handleMediaCommand}
                       onSeekMedia={handleSeekMedia}
                       onSetVolume={(pct) => {
