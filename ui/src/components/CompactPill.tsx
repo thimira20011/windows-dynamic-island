@@ -1,5 +1,7 @@
 import {
+  ArrowDown,
   ArrowDownToLine,
+  ArrowUp,
   BatteryCharging,
   BatteryMedium,
   BellRing,
@@ -22,6 +24,7 @@ interface CompactPillProps {
   hovered: boolean;
   activeLyric: string | null;
   shelfCount: number;
+  showNetworkSpeed: boolean;
   oledDimmed: boolean;
   pixelShift: { x: number; y: number };
 }
@@ -33,6 +36,14 @@ function formatPillClock(secs: number): string {
   return `${String(m).padStart(2, "0")}:${String(rem).padStart(2, "0")}`;
 }
 
+function formatCompactNet(bps: number): string {
+  if (bps >= 1024 * 1024 * 1024) return `${(bps / (1024 * 1024 * 1024)).toFixed(1)}G`;
+  if (bps >= 10 * 1024 * 1024) return `${Math.round(bps / (1024 * 1024))}M`;
+  if (bps >= 1024 * 1024) return `${(bps / (1024 * 1024)).toFixed(1)}M`;
+  if (bps >= 1024) return `${Math.round(bps / 1024)}K`;
+  return bps > 0 ? `${bps}B` : "0K";
+}
+
 export function CompactPill({
   activity,
   media,
@@ -42,6 +53,7 @@ export function CompactPill({
   hovered,
   activeLyric,
   shelfCount,
+  showNetworkSpeed,
   oledDimmed,
   pixelShift,
 }: CompactPillProps) {
@@ -280,7 +292,7 @@ export function CompactPill({
       className="flex h-full w-full items-center justify-between gap-3 px-4"
       style={shiftStyle}
     >
-      <div className="flex items-center gap-2">
+      <div className="flex shrink-0 items-center gap-2 whitespace-nowrap">
         {character === "cat" ? (
           <PillCharacter isPlaying={false} hovered={hovered} />
         ) : activity.kind === "vpn" ? (
@@ -296,7 +308,19 @@ export function CompactPill({
         </span>
       </div>
 
-      <div className="flex items-center gap-2 text-[11px] text-[var(--island-text-secondary)]">
+      <div className="flex shrink-0 items-center gap-2 whitespace-nowrap text-[11px] text-[var(--island-text-secondary)]">
+        {showNetworkSpeed && (
+          <span className="font-mono-tabular inline-flex items-center gap-1.5 text-[10.5px]">
+            <span className="inline-flex items-center gap-0.5 text-sky-400">
+              <ArrowDown className="h-2.5 w-2.5" strokeWidth={2.4} />
+              {formatCompactNet(telemetry.netDownBps)}
+            </span>
+            <span className="inline-flex items-center gap-0.5 text-emerald-400">
+              <ArrowUp className="h-2.5 w-2.5" strokeWidth={2.4} />
+              {formatCompactNet(telemetry.netUpBps)}
+            </span>
+          </span>
+        )}
         {shelfCount > 0 && (
           <span
             className="font-mono-tabular inline-flex items-center gap-1 rounded-full px-1.5 py-[1px] text-[10px] font-semibold text-[var(--island-text-primary)]"

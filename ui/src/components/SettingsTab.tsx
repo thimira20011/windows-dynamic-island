@@ -1,4 +1,5 @@
 import {
+  ArrowUpDown,
   Cat,
   Monitor,
   Music,
@@ -312,6 +313,13 @@ export function SettingsTab({
               ))}
             </div>
           </div>
+
+          <ToggleRow
+            icon={<ArrowUpDown className="h-3.5 w-3.5" strokeWidth={1.75} />}
+            label="Network Speed (↓/↑)"
+            checked={settings.showNetworkSpeed}
+            onToggle={(v) => patch({ showNetworkSpeed: v })}
+          />
 
           <ToggleRow
             icon={<Waves className="h-3.5 w-3.5" strokeWidth={1.75} />}

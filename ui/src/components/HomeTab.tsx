@@ -1,4 +1,6 @@
 import {
+  ArrowDown,
+  ArrowUp,
   ChevronDown,
   Crop,
   Disc3,
@@ -35,6 +37,7 @@ interface HomeTabProps {
   accentHex: string;
   livePositionSecs: number;
   activeLyric: string | null;
+  showNetworkSpeed: boolean;
   onMediaCommand: (cmd: MediaCommand) => void;
   onSeekMedia: (positionSecs: number) => void;
   onSetVolume: (pct: number) => void;
@@ -65,6 +68,13 @@ function formatClock(secs: number): string {
   return `${m}:${String(s).padStart(2, "0")}`;
 }
 
+function formatNetSpeed(bps: number): string {
+  if (bps >= 1024 * 1024 * 1024) return `${(bps / (1024 * 1024 * 1024)).toFixed(1)} GB/s`;
+  if (bps >= 1024 * 1024) return `${(bps / (1024 * 1024)).toFixed(1)} MB/s`;
+  if (bps >= 1024) return `${Math.round(bps / 1024)} KB/s`;
+  return bps > 0 ? `${bps} B/s` : "0 KB/s";
+}
+
 export function HomeTab({
   media,
   audio,
@@ -73,6 +83,7 @@ export function HomeTab({
   accentHex,
   livePositionSecs,
   activeLyric,
+  showNetworkSpeed,
   onMediaCommand,
   onSeekMedia,
   onSetVolume,
@@ -440,9 +451,34 @@ export function HomeTab({
           </button>
         </div>
 
-        <span className="hidden pr-1 text-[10.5px] text-[var(--island-text-muted)] sm:inline">
-          Right-click icon to unpin
-        </span>
+        {showNetworkSpeed ? (
+          <div
+            className="font-mono-tabular flex shrink-0 items-center gap-2.5 rounded-[9px] px-2.5 py-1 text-[10.5px] font-medium"
+            style={{
+              backgroundColor: "rgba(255, 255, 255, 0.035)",
+              border: "1px solid var(--island-hairline)",
+            }}
+            title="Real-time network download / upload throughput"
+          >
+            <span className="inline-flex items-center gap-1 text-sky-400">
+              <ArrowDown className="h-3 w-3 shrink-0" strokeWidth={2.25} />
+              {formatNetSpeed(telemetry.netDownBps)}
+            </span>
+            <span
+              className="h-3 w-[1px]"
+              style={{ backgroundColor: "var(--island-hairline)" }}
+              aria-hidden="true"
+            />
+            <span className="inline-flex items-center gap-1 text-emerald-400">
+              <ArrowUp className="h-3 w-3 shrink-0" strokeWidth={2.25} />
+              {formatNetSpeed(telemetry.netUpBps)}
+            </span>
+          </div>
+        ) : (
+          <span className="hidden pr-1 text-[10.5px] text-[var(--island-text-muted)] sm:inline">
+            Right-click icon to unpin
+          </span>
+        )}
       </div>
     </div>
   );

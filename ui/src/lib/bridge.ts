@@ -74,6 +74,8 @@ function browserPreviewBootstrap(): BootstrapPayload {
       ramPercent: 58,
       batteryPercent: 84,
       isCharging: false,
+      netDownBps: 1_480_000,
+      netUpBps: 145_000,
       timeShort: `${hh}:${mm}`,
       timeFull: `${hh}:${mm}:${ss}`,
       dateLabel: now.toLocaleDateString("en-US", {

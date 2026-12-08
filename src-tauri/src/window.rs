@@ -108,12 +108,13 @@ mod win32 {
     use tokio_util::sync::CancellationToken;
     use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
     use windows::Win32::Graphics::Dwm::{
-        DWMNCRP_DISABLED, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_NCRENDERING_POLICY,
-        DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DwmSetWindowAttribute,
+        DWMNCRP_DISABLED, DWMWA_BORDER_COLOR, DWMWA_CLOAKED, DWMWA_COLOR_NONE,
+        DWMWA_EXTENDED_FRAME_BOUNDS, DWMWA_NCRENDERING_POLICY, DWMWA_WINDOW_CORNER_PREFERENCE,
+        DWMWCP_DONOTROUND, DwmGetWindowAttribute, DwmSetWindowAttribute,
     };
     use windows::Win32::Graphics::Gdi::{
-        EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTOPRIMARY, MONITORINFO,
-        MONITORINFOEXW, MonitorFromPoint,
+        EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTONEAREST,
+        MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MONITORINFOEXW, MonitorFromPoint, MonitorFromWindow,
     };
     use windows::Win32::UI::HiDpi::GetDpiForWindow;
     use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
@@ -122,19 +123,26 @@ mod win32 {
         SHQueryUserNotificationState,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        GWL_EXSTYLE, GWL_STYLE, GetCursorPos, GetForegroundWindow, GetWindowLongPtrW,
-        GetWindowRect, HWND_TOPMOST, IsWindow, SW_HIDE, SW_SHOWNOACTIVATE, SWP_FRAMECHANGED,
-        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetForegroundWindow, SetWindowLongPtrW,
-        SetWindowPos, ShowWindow, WS_BORDER, WS_CAPTION, WS_DLGFRAME, WS_EX_APPWINDOW,
-        WS_EX_CLIENTEDGE, WS_EX_DLGMODALFRAME, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_STATICEDGE,
-        WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_EX_WINDOWEDGE, WS_MAXIMIZEBOX,
-        WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
+        GW_HWNDPREV, GWL_EXSTYLE, GWL_STYLE, GetClassNameW, GetCursorPos, GetDesktopWindow,
+        GetForegroundWindow, GetShellWindow, GetWindow, GetWindowLongPtrW, GetWindowRect,
+        HWND_TOPMOST, IsIconic, IsWindow, IsWindowVisible, SW_HIDE, SW_SHOWNOACTIVATE,
+        SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
+        SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow, WS_BORDER, WS_CAPTION,
+        WS_DLGFRAME, WS_EX_APPWINDOW, WS_EX_CLIENTEDGE, WS_EX_DLGMODALFRAME, WS_EX_LAYERED,
+        WS_EX_NOACTIVATE, WS_EX_STATICEDGE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+        WS_EX_WINDOWEDGE, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
     };
     use windows::core::BOOL;
 
-    use super::{CANVAS_HEIGHT, CANVAS_WIDTH, FocusMode, SharedOverlayState};
+    use super::{
+        Bounds, CANVAS_HEIGHT, CANVAS_WIDTH, FocusMode, SharedOverlayState, ShellNotifyState,
+        is_desktop_shell_class, is_genuine_fullscreen_window,
+    };
 
     const MONITORINFOF_PRIMARY_FLAG: u32 = 1;
+    /// Consecutive positive fullscreen polls required before hiding (prevents transient flicker).
+    const FULLSCREEN_CONFIRM_THRESHOLD: u8 = 2;
+    const FULLSCREEN_POLL_INTERVAL: Duration = Duration::from_millis(600);
 
     struct MonitorEntry {
         descriptor: MonitorDescriptor,
@@ -257,6 +265,7 @@ mod win32 {
         let mut focus_mode = FocusMode::Passthrough;
         let mut last_hover = false;
         let mut hidden_for_fullscreen = false;
+        let mut fullscreen_confirm_count: u8 = 0;
         let mut last_external_hwnd: Option<HWND> = None;
         let mut last_fullscreen_check = Instant::now();
         let mut last_style_check = Instant::now();
@@ -279,12 +288,16 @@ mod win32 {
                     continue;
                 };
 
-            // 2. Periodically re-verify borderless styles & monitor placement against DPI/WebView resets.
+            // 2. Periodically re-verify borderless styles, monitor placement, and desktop Z-order
+            //    (recovers cleanly if `Win+D` / Show Desktop or a shell flyout bumps our overlay).
             if position_dirty || last_style_check.elapsed() >= Duration::from_millis(1200) {
                 if strip_frame_styles(hwnd) {
                     disable_dwm_decorations(hwnd);
                 }
                 position_top_center(hwnd, preferred_monitor.as_deref());
+                if !hidden_for_fullscreen && needs_desktop_visibility_recovery(hwnd) {
+                    set_overlay_visibility_on_ui_thread(app, hwnd, true);
+                }
                 last_style_check = Instant::now();
             }
 
@@ -296,22 +309,30 @@ mod win32 {
                 shared_last_ext.store(fg.0 as isize, Ordering::Release);
             }
 
-            // 4. Fullscreen auto-hide check (~1.25 Hz).
-            if last_fullscreen_check.elapsed() >= Duration::from_millis(800) {
-                let should_hide = auto_hide && is_fullscreen_app_active();
+            // 4. Verified, debounced same-monitor fullscreen auto-hide check.
+            //    Never triggers on Desktop (`Progman`/`WorkerW`), shell overlays, other monitors,
+            //    normal maximized windows, or while the user is actively interacting with the island.
+            if last_fullscreen_check.elapsed() >= FULLSCREEN_POLL_INTERVAL {
+                let detected_fullscreen = auto_hide
+                    && !last_hover
+                    && !want_typing
+                    && is_fullscreen_app_on_island_monitor(hwnd);
+
+                if detected_fullscreen {
+                    fullscreen_confirm_count = fullscreen_confirm_count.saturating_add(1);
+                } else {
+                    fullscreen_confirm_count = 0;
+                }
+
+                let should_hide = if hidden_for_fullscreen {
+                    detected_fullscreen
+                } else {
+                    fullscreen_confirm_count >= FULLSCREEN_CONFIRM_THRESHOLD
+                };
+
                 if should_hide != hidden_for_fullscreen {
                     hidden_for_fullscreen = should_hide;
-                    // SAFETY: `hwnd` is the valid island window handle owned by this application.
-                    unsafe {
-                        let _ = ShowWindow(
-                            hwnd,
-                            if should_hide {
-                                SW_HIDE
-                            } else {
-                                SW_SHOWNOACTIVATE
-                            },
-                        );
-                    }
+                    set_overlay_visibility_on_ui_thread(app, hwnd, !should_hide);
                     let _ = app.emit("island://fullscreen-hidden", should_hide);
                 }
                 last_fullscreen_check = Instant::now();
@@ -594,15 +615,361 @@ mod win32 {
         unsafe { (GetAsyncKeyState(i32::from(VK_LBUTTON.0)) as u16 & 0x8000) != 0 }
     }
 
-    fn is_fullscreen_app_active() -> bool {
+    /// Dispatches `ShowWindow` + `HWND_TOPMOST` restoration on the main UI thread so WebView2's
+    /// DirectComposition visual tree (`WS_EX_NOREDIRECTIONBITMAP`) never desynchronizes cross-thread.
+    fn set_overlay_visibility_on_ui_thread(app: &AppHandle, hwnd: HWND, visible: bool) {
+        let hwnd_raw = hwnd.0 as isize;
+        let _ = app.run_on_main_thread(move || {
+            let target = HWND(hwnd_raw as *mut c_void);
+            // SAFETY: Executing on the owning UI thread for our validated island HWND.
+            unsafe {
+                if !IsWindow(Some(target)).as_bool() {
+                    return;
+                }
+                if visible {
+                    let _ = ShowWindow(target, SW_SHOWNOACTIVATE);
+                    let _ = SetWindowPos(
+                        target,
+                        Some(HWND_TOPMOST),
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                    );
+                } else {
+                    let _ = ShowWindow(target, SW_HIDE);
+                }
+            }
+        });
+    }
+
+    /// Detects whether Windows Shell (`Win+D`, desktop focus, or a topmost shell band) hid,
+    /// minimized, stripped `WS_EX_TOPMOST` from, or pushed the desktop above our island window.
+    fn needs_desktop_visibility_recovery(hwnd: HWND) -> bool {
+        // SAFETY: Read-only Win32 window state and Z-order queries on our live island HWND.
+        unsafe {
+            if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
+                return true;
+            }
+            let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            if (ex_style & (WS_EX_TOPMOST.0 as isize)) == 0 {
+                return true;
+            }
+            // Walk a bounded slice of higher-Z windows to detect if `Win+D` / Show Desktop
+            // elevated `Progman`/`WorkerW` above our topmost overlay.
+            let mut cursor = hwnd;
+            for _ in 0..32 {
+                let Ok(prev_above) = GetWindow(cursor, GW_HWNDPREV) else {
+                    break;
+                };
+                if prev_above.0.is_null() {
+                    break;
+                }
+                if IsWindowVisible(prev_above).as_bool() {
+                    let cls = window_class_name(prev_above);
+                    if is_desktop_shell_class(&cls) {
+                        return true;
+                    }
+                }
+                cursor = prev_above;
+            }
+        }
+        false
+    }
+
+    /// Verifies that the active foreground window is a real fullscreen application on the exact
+    /// same monitor as the Dynamic Island (ignoring Desktop `Progman`/`WorkerW`, Shell flyouts,
+    /// cloaked virtual-desktop windows, and normal maximized windows).
+    fn is_fullscreen_app_on_island_monitor(island_hwnd: HWND) -> bool {
+        // SAFETY: Read-only Win32 foreground/monitor/DWM inspection calls with validated stack structs.
+        unsafe {
+            let fg = GetForegroundWindow();
+            if fg.0.is_null()
+                || fg == island_hwnd
+                || fg == GetDesktopWindow()
+                || fg == GetShellWindow()
+            {
+                return false;
+            }
+            if !IsWindowVisible(fg).as_bool() || IsIconic(fg).as_bool() {
+                return false;
+            }
+
+            // Skip windows cloaked on another virtual desktop or suspended UWP shells.
+            let mut cloaked: u32 = 0;
+            if DwmGetWindowAttribute(
+                fg,
+                DWMWA_CLOAKED,
+                (&raw mut cloaked).cast::<c_void>(),
+                size_of_val(&cloaked) as u32,
+            )
+            .is_ok()
+                && cloaked != 0
+            {
+                return false;
+            }
+
+            // Only hide when the fullscreen window occupies the SAME monitor as the Dynamic Island.
+            let island_mon = MonitorFromWindow(island_hwnd, MONITOR_DEFAULTTONEAREST);
+            let fg_mon = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
+            if island_mon.0.is_null() || fg_mon != island_mon {
+                return false;
+            }
+
+            let mut mon_info = MONITORINFO {
+                cbSize: size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            if !GetMonitorInfoW(island_mon, &mut mon_info).as_bool() {
+                return false;
+            }
+
+            let mut fg_rect = RECT::default();
+            if DwmGetWindowAttribute(
+                fg,
+                DWMWA_EXTENDED_FRAME_BOUNDS,
+                (&raw mut fg_rect).cast::<c_void>(),
+                size_of_val(&fg_rect) as u32,
+            )
+            .is_err()
+                && GetWindowRect(fg, &mut fg_rect).is_err()
+            {
+                return false;
+            }
+
+            let class_name = window_class_name(fg);
+            let fg_style = GetWindowLongPtrW(fg, GWL_STYLE);
+            let caption_bits = WS_CAPTION.0 as isize;
+            let has_caption = (fg_style & caption_bits) == caption_bits;
+            let notify_state = query_shell_notify_state();
+
+            is_genuine_fullscreen_window(
+                &class_name,
+                rect_to_bounds(fg_rect),
+                rect_to_bounds(mon_info.rcMonitor),
+                rect_to_bounds(mon_info.rcWork),
+                has_caption,
+                notify_state,
+            )
+        }
+    }
+
+    fn window_class_name(hwnd: HWND) -> String {
+        let mut buf = [0u16; 128];
+        // SAFETY: `buf` is a valid stack UTF-16 buffer of length `buf.len()`.
+        let len = unsafe { GetClassNameW(hwnd, &mut buf) };
+        if len <= 0 {
+            return String::new();
+        }
+        String::from_utf16_lossy(&buf[..(len as usize).min(buf.len())])
+    }
+
+    fn query_shell_notify_state() -> ShellNotifyState {
         // SAFETY: `SHQueryUserNotificationState` is a stateless Windows shell query.
         match unsafe { SHQueryUserNotificationState() } {
-            Ok(state) => {
-                state == QUNS_BUSY
-                    || state == QUNS_RUNNING_D3D_FULL_SCREEN
-                    || state == QUNS_PRESENTATION_MODE
+            Ok(state)
+                if state == QUNS_RUNNING_D3D_FULL_SCREEN || state == QUNS_PRESENTATION_MODE =>
+            {
+                ShellNotifyState::ExclusiveD3dOrPresentation
             }
-            Err(_) => false,
+            Ok(state) if state == QUNS_BUSY => ShellNotifyState::Busy,
+            _ => ShellNotifyState::Normal,
         }
+    }
+
+    const fn rect_to_bounds(r: RECT) -> Bounds {
+        Bounds {
+            left: r.left,
+            top: r.top,
+            right: r.right,
+            bottom: r.bottom,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Bounds {
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ShellNotifyState {
+    ExclusiveD3dOrPresentation,
+    Busy,
+    Normal,
+}
+
+/// Windows desktop wallpaper/icon host classes that must never cover or hide the island.
+fn is_desktop_shell_class(class_name: &str) -> bool {
+    matches!(
+        class_name,
+        "Progman" | "WorkerW" | "SysListView32" | "SHELLDLL_DefView"
+    )
+}
+
+/// Shell chrome & desktop classes excluded from fullscreen auto-hide detection.
+fn is_ignored_fullscreen_class(class_name: &str) -> bool {
+    class_name.is_empty()
+        || is_desktop_shell_class(class_name)
+        || matches!(
+            class_name,
+            "Shell_TrayWnd"
+                | "Shell_SecondaryTrayWnd"
+                | "NotifyIconOverflowWindow"
+                | "TopLevelWindowForOverflowXamlIsland"
+                | "Windows.UI.Core.CoreWindow"
+                | "MultitaskingViewFrame"
+                | "TaskListThumbnailWnd"
+                | "XamlExplorerHostIslandWindow"
+                | "ForegroundStaging"
+                | "Shell_InputSwitchTopLevelWindow"
+                | "DV2ControlHost"
+                | "EdgeUiInputTopWndClass"
+        )
+}
+
+/// Pure predicate deciding whether a foreground window on the island's monitor is a genuine
+/// fullscreen application (game, F11 browser, fullscreen video) rather than the Windows desktop,
+/// shell overlay, or a regular maximized window.
+fn is_genuine_fullscreen_window(
+    class_name: &str,
+    fg_bounds: Bounds,
+    monitor_bounds: Bounds,
+    work_bounds: Bounds,
+    has_caption: bool,
+    notify_state: ShellNotifyState,
+) -> bool {
+    if is_ignored_fullscreen_class(class_name) {
+        return false;
+    }
+
+    const TOLERANCE_PX: i32 = 2;
+    let covers_monitor = fg_bounds.left <= monitor_bounds.left + TOLERANCE_PX
+        && fg_bounds.top <= monitor_bounds.top + TOLERANCE_PX
+        && fg_bounds.right >= monitor_bounds.right - TOLERANCE_PX
+        && fg_bounds.bottom >= monitor_bounds.bottom - TOLERANCE_PX;
+    if !covers_monitor {
+        return false;
+    }
+
+    if notify_state == ShellNotifyState::ExclusiveD3dOrPresentation {
+        return true;
+    }
+
+    // Borderless fullscreen games, F11 browsers, YouTube/Netflix fullscreen, and VLC/mpv strip `WS_CAPTION`.
+    if !has_caption {
+        return true;
+    }
+
+    // UWP fullscreen (`ApplicationFrameWindow`) can retain `WS_CAPTION` while reporting `QUNS_BUSY`.
+    // Only accept that when the taskbar reserves real work-area inset (>= 8px) so normal maximized
+    // windows on an auto-hidden taskbar never trigger false hides.
+    let taskbar_inset = (work_bounds.left - monitor_bounds.left).max(0)
+        + (work_bounds.top - monitor_bounds.top).max(0)
+        + (monitor_bounds.right - work_bounds.right).max(0)
+        + (monitor_bounds.bottom - work_bounds.bottom).max(0);
+
+    notify_state == ShellNotifyState::Busy && taskbar_inset >= 8
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MON_1080P: Bounds = Bounds {
+        left: 0,
+        top: 0,
+        right: 1920,
+        bottom: 1080,
+    };
+    const WORK_NORMAL_TASKBAR: Bounds = Bounds {
+        left: 0,
+        top: 0,
+        right: 1920,
+        bottom: 1032,
+    };
+    const WORK_AUTOHIDE_TASKBAR: Bounds = Bounds {
+        left: 0,
+        top: 0,
+        right: 1920,
+        bottom: 1078,
+    };
+
+    #[test]
+    fn desktop_and_shell_windows_never_trigger_fullscreen_hide_even_on_quns_busy() {
+        for cls in [
+            "Progman",
+            "WorkerW",
+            "Shell_TrayWnd",
+            "Windows.UI.Core.CoreWindow",
+            "",
+        ] {
+            assert!(
+                !is_genuine_fullscreen_window(
+                    cls,
+                    MON_1080P,
+                    MON_1080P,
+                    WORK_NORMAL_TASKBAR,
+                    false,
+                    ShellNotifyState::Busy,
+                ),
+                "shell class {cls:?} must never hide the island"
+            );
+        }
+    }
+
+    #[test]
+    fn maximized_app_never_hides_with_normal_or_autohide_taskbar() {
+        assert!(!is_genuine_fullscreen_window(
+            "Chrome_WidgetWin_1",
+            WORK_NORMAL_TASKBAR,
+            MON_1080P,
+            WORK_NORMAL_TASKBAR,
+            true,
+            ShellNotifyState::Busy,
+        ));
+        assert!(!is_genuine_fullscreen_window(
+            "Chrome_WidgetWin_1",
+            MON_1080P,
+            MON_1080P,
+            WORK_AUTOHIDE_TASKBAR,
+            true,
+            ShellNotifyState::Busy,
+        ));
+    }
+
+    #[test]
+    fn borderless_f11_video_d3d_and_uwp_fullscreen_apps_hide_cleanly() {
+        // F11 browser / YouTube fullscreen / borderless game (no caption)
+        assert!(is_genuine_fullscreen_window(
+            "Chrome_WidgetWin_1",
+            MON_1080P,
+            MON_1080P,
+            WORK_AUTOHIDE_TASKBAR,
+            false,
+            ShellNotifyState::Normal,
+        ));
+        // Exclusive Direct3D game
+        assert!(is_genuine_fullscreen_window(
+            "UnrealWindow",
+            MON_1080P,
+            MON_1080P,
+            WORK_NORMAL_TASKBAR,
+            true,
+            ShellNotifyState::ExclusiveD3dOrPresentation,
+        ));
+        // UWP fullscreen video covering taskbar on standard desktop
+        assert!(is_genuine_fullscreen_window(
+            "ApplicationFrameWindow",
+            MON_1080P,
+            MON_1080P,
+            WORK_NORMAL_TASKBAR,
+            true,
+            ShellNotifyState::Busy,
+        ));
     }
 }

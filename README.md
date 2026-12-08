@@ -27,6 +27,7 @@ A lightweight, local-first, hardware-friendly **Dynamic Island desktop hub** for
 - **Active Downloads:** Kernel-event watcher (`ReadDirectoryChangesW`) on `%USERPROFILE%\Downloads` showing live filename, downloaded size, and `MB/s` speed.
 - **AI Coding Agent Monitor:** Watches **Claude Code** (`~/.claude/projects`) and **Codex** (`~/.codex/sessions`) transcripts and exposes a local loopback hook (`POST http://127.0.0.1:47821/agent`) for live agent steps and approval alerts.
 - **Mic & Camera Privacy:** Reads Windows `ConsentStore` registry to surface active microphone/webcam indicators and app names.
+- **Real-Time Network Speed (`↓ / ↑`):** Zero-allocation 64-bit kernel `GetIfTable2` per-`NET_LUID` throughput sampler showing live Download & Upload speeds in both the compact pill and Home tab (filters out loopback, tunnels, and NDIS filter drivers; toggleable in Settings).
 - **VPN & Battery Status:** Detects active WireGuard / Wintun / OpenVPN / Tailscale / PPP tunnel interfaces via `GetAdaptersAddresses`, alongside live battery percentage & charge state.
 
 ### Non-Focus-Stealing Productivity Hub
@@ -42,7 +43,7 @@ A lightweight, local-first, hardware-friendly **Dynamic Island desktop hub** for
 ## Installation
 
 ### Download Standalone Executable (Recommended)
-1. Grab **`windows-dynamic-island-v0.4.0-windows-x64.exe`** from the [Releases page](https://github.com/thimira20011/windows-dynamic-island/releases).
+1. Grab **`windows-dynamic-island-v0.4.1-windows-x64.exe`** from the [Releases page](https://github.com/thimira20011/windows-dynamic-island/releases).
 2. Double-click to run — Windows 10/11 includes WebView2 out of the box.
 3. Hover over the top-center pill to expand, click the pill to pin/unpin, or right-click the Windows system tray icon for quick actions.
 

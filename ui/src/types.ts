@@ -40,6 +40,7 @@ export interface IslandSettings {
   launchAtLogin: boolean;
   liquidWaveEnabled: boolean;
   syncedLyricsEnabled: boolean;
+  showNetworkSpeed: boolean;
 }
 
 export interface MediaSnapshot {
@@ -194,6 +195,8 @@ export interface SystemTelemetry {
   ramPercent: number;
   batteryPercent: number | null;
   isCharging: boolean;
+  netDownBps: number;
+  netUpBps: number;
   timeShort: string;
   timeFull: string;
   dateLabel: string;
@@ -247,4 +250,5 @@ export const DEFAULT_SETTINGS: IslandSettings = {
   launchAtLogin: false,
   liquidWaveEnabled: true,
   syncedLyricsEnabled: true,
+  showNetworkSpeed: true,
 };
