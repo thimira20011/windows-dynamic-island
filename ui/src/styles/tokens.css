@@ -124,6 +124,13 @@ body,
   border-radius: 999px;
 }
 
+.no-scrollbar {
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
 @keyframes eq-bar {
   0%,
   100% {

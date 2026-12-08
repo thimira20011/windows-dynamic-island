@@ -4,30 +4,51 @@ import { CompactPill } from "./components/CompactPill";
 import { HeaderNav } from "./components/HeaderNav";
 import { HomeTab } from "./components/HomeTab";
 import { LiquidWave } from "./components/LiquidWave";
+import { NoteTab } from "./components/NoteTab";
 import { SettingsTab } from "./components/SettingsTab";
+import { ShelfTab } from "./components/ShelfTab";
 import { TextToolsTab } from "./components/TextToolsTab";
 import { UpcomingTab } from "./components/UpcomingTab";
 import {
+  clearShelfItems,
   clearUnpinnedClipboard,
+  createNaturalReminder,
+  createNoteFolder,
   deleteClipboardItem,
+  deleteNoteFolder,
+  deleteReminder,
+  dismissTimerAlert,
   getBootstrapState,
   getSyncedLyrics,
   isTauriRuntime,
   launchPinnedApp,
+  loadFolderNote,
   pasteClipboardItem,
+  pickAndAddShelfFiles,
   pickAndPinApp,
   quitApp,
   refreshAudio,
   removePinnedApp,
+  removeShelfItem,
+  revealShelfItem,
+  saveNote,
   sendMediaCommand,
   setAudioDevice,
   setAudioVolume,
   setHitRegion,
   setTypingFocus,
+  snoozeReminder,
+  startShelfDrag,
   stripClipboardPlainText,
   subscribeIslandEvents,
+  timerAddMinute,
+  timerPause,
+  timerReset,
+  timerSetPreset,
+  timerStart,
   toggleAudioMute,
   toggleClipboardPin,
+  toggleReminderDone,
   updateSettings,
 } from "./lib/bridge";
 import { createSpring, isSpringSettled, stepSpring } from "./lib/liquidSpring";
@@ -42,9 +63,14 @@ import {
   type MediaCommand,
   type MediaSnapshot,
   type MonitorDescriptor,
+  type NoteFolder,
+  type NoteItem,
   type PinnedApp,
+  type ReminderItem,
+  type ShelfItem,
   type SystemTelemetry,
   type TabId,
+  type TimerSnapshot,
 } from "./types";
 
 const CANVAS_WIDTH = 840;
@@ -114,6 +140,40 @@ const EMPTY_TELEMETRY: SystemTelemetry = {
   dateLabel: "",
 };
 
+const EMPTY_TIMER: TimerSnapshot = {
+  running: false,
+  remainingSecs: 25 * 60,
+  totalSecs: 25 * 60,
+  endsAtMs: null,
+};
+
+/** Plays a soft two-tone Web Audio sine chime (zero audio asset files, zero idle overhead). */
+function playGentleChime(): void {
+  try {
+    const AudioCtx = window.AudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const now = ctx.currentTime;
+    const notes = [587.33, 880.0]; // D5 -> A5
+    notes.forEach((freq, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(freq, now + idx * 0.14);
+      gain.gain.setValueAtTime(0.001, now + idx * 0.14);
+      gain.gain.exponentialRampToValueAtTime(0.12, now + idx * 0.14 + 0.03);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + idx * 0.14 + 0.5);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + idx * 0.14);
+      osc.stop(now + idx * 0.14 + 0.55);
+    });
+    window.setTimeout(() => void ctx.close(), 900);
+  } catch {
+    // Audio playback may be restricted by OS policy; visual alert still appears.
+  }
+}
+
 function findActiveLyric(lines: LyricLine[], posSecs: number): string | null {
   if (lines.length === 0) return null;
   let lo = 0;
@@ -144,6 +204,13 @@ export function App() {
   const [telemetry, setTelemetry] = useState<SystemTelemetry>(EMPTY_TELEMETRY);
   const [clipboard, setClipboard] = useState<ClipboardItem[]>([]);
   const [pinnedApps, setPinnedApps] = useState<PinnedApp[]>([]);
+  const [shelfItems, setShelfItems] = useState<ShelfItem[]>([]);
+  const [shelfDragHover, setShelfDragHover] = useState(false);
+  const [noteFolders, setNoteFolders] = useState<NoteFolder[]>([]);
+  const [activeNote, setActiveNote] = useState<NoteItem | null>(null);
+  const [reminders, setReminders] = useState<ReminderItem[]>([]);
+  const [timer, setTimer] = useState<TimerSnapshot>(EMPTY_TIMER);
+  const [alertBanner, setAlertBanner] = useState<string | null>(null);
   const [monitors, setMonitors] = useState<MonitorDescriptor[]>([]);
   const [lyrics, setLyrics] = useState<LyricLine[]>([]);
   const [livePosSecs, setLivePosSecs] = useState(0);
@@ -221,6 +288,11 @@ export function App() {
       setTelemetry(data.telemetry);
       setClipboard(data.clipboard);
       setPinnedApps(data.pinnedApps);
+      setShelfItems(data.shelfItems);
+      setNoteFolders(data.noteFolders);
+      setActiveNote(data.activeNote);
+      setReminders(data.reminders);
+      setTimer(data.timer);
       setMonitors(data.monitors);
       setLivePosSecs(data.media.positionSecs);
     });
@@ -253,6 +325,27 @@ export function App() {
         }
       },
       onMediaNotice: (msg) => showNotice(msg),
+      onShelfUpdate: (items) => setShelfItems(items),
+      onShelfDragHover: (activeDrag) => {
+        setShelfDragHover(activeDrag);
+        if (activeDrag) {
+          setActiveTab("shelf");
+          setHovered(true);
+        }
+      },
+      onTimerUpdate: (nextTimer) => setTimer(nextTimer),
+      onTimerAlert: (label) => {
+        playGentleChime();
+        setAlertBanner(label);
+        setActiveTab("note");
+        setPinned(true);
+      },
+      onReminderDue: (rem) => {
+        playGentleChime();
+        setAlertBanner(`Reminder: ${rem.title}`);
+        setActiveTab("note");
+        setPinned(true);
+      },
     }).then((unlisten) => {
       if (active) cleanup = unlisten;
       else unlisten();
@@ -312,7 +405,7 @@ export function App() {
       window.clearTimeout(leaveTimerRef.current);
       leaveTimerRef.current = null;
     }
-    if (pinned || hovered) {
+    if (pinned || hovered || shelfDragHover) {
       setExpanded(true);
       setRenderExpandedLayer(true);
     } else {
@@ -324,13 +417,15 @@ export function App() {
     return () => {
       if (leaveTimerRef.current !== null) window.clearTimeout(leaveTimerRef.current);
     };
-  }, [hovered, pinned]);
+  }, [hovered, pinned, shelfDragHover]);
 
   const hasHighPriorityActivity =
     activity.kind === "download" ||
     activity.kind === "agentAttention" ||
     activity.kind === "privacy" ||
     activity.kind === "screenRecording" ||
+    activity.kind === "timerRunning" ||
+    activity.kind === "timerAlert" ||
     media.status === "playing";
 
   useEffect(() => {
@@ -673,6 +768,7 @@ export function App() {
                   accentHex={accentHex}
                   hovered={hovered}
                   activeLyric={activeLyric}
+                  shelfCount={shelfItems.length}
                   oledDimmed={isOledDimmed}
                   pixelShift={
                     settings.oledCare.enabled && settings.oledCare.pixelShift
@@ -708,9 +804,34 @@ export function App() {
                   activeTab={activeTab}
                   pinned={pinned}
                   clipboardCount={clipboard.length}
+                  shelfCount={shelfItems.length}
+                  timerActive={timer.running || alertBanner !== null}
                   onSelectTab={setActiveTab}
                   onTogglePin={() => setPinned((p) => !p)}
                 />
+
+                {alertBanner && (
+                  <div
+                    className="tab-enter mb-2 flex items-center justify-between gap-2 rounded-[10px] px-3 py-1.5 text-[11.5px] font-semibold"
+                    style={{
+                      backgroundColor: "rgba(251, 191, 36, 0.16)",
+                      border: "1px solid rgba(251, 191, 36, 0.35)",
+                      color: "#fcd34d",
+                    }}
+                  >
+                    <span className="truncate">{alertBanner}</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAlertBanner(null);
+                        dismissTimerAlert();
+                      }}
+                      className="shrink-0 cursor-pointer rounded-full bg-amber-400/20 px-2.5 py-0.5 text-[10.5px] font-bold text-amber-200 hover:bg-amber-400/30"
+                    >
+                      Dismiss
+                    </button>
+                  </div>
+                )}
 
                 <main className="flex-1 overflow-hidden">
                   {activeTab === "home" && (
@@ -777,6 +898,114 @@ export function App() {
                       }}
                     />
                   )}
+                  {activeTab === "shelf" && (
+                    <ShelfTab
+                      items={shelfItems}
+                      dragHover={shelfDragHover}
+                      onPickFiles={() => {
+                        void pickAndAddShelfFiles()
+                          .then(setShelfItems)
+                          .catch((e) => showNotice(String(e)));
+                      }}
+                      onStartDrag={(id) => {
+                        void startShelfDrag(id).catch((e) => showNotice(String(e)));
+                      }}
+                      onReveal={(id) => {
+                        void revealShelfItem(id).catch((e) => showNotice(String(e)));
+                      }}
+                      onCopyPath={(path) => {
+                        void navigator.clipboard.writeText(path);
+                        showNotice("File path copied");
+                      }}
+                      onRemove={(id) => {
+                        void removeShelfItem(id).then(setShelfItems);
+                      }}
+                      onClear={() => {
+                        void clearShelfItems().then((next) => {
+                          setShelfItems(next);
+                          showNotice("Shelf cleared");
+                        });
+                      }}
+                    />
+                  )}
+                  {activeTab === "note" && (
+                    <NoteTab
+                      folders={noteFolders}
+                      activeNote={activeNote}
+                      reminders={reminders}
+                      timer={timer}
+                      onSelectFolder={(folderId) => {
+                        void loadFolderNote(folderId).then(setActiveNote);
+                      }}
+                      onCreateFolder={(name) => {
+                        void createNoteFolder(name)
+                          .then((nextFolders) => {
+                            setNoteFolders(nextFolders);
+                            const created = nextFolders.find(
+                              (f) => f.name.toLowerCase() === name.toLowerCase()
+                            );
+                            if (created) {
+                              void loadFolderNote(created.id).then(setActiveNote);
+                            }
+                          })
+                          .catch((e) => showNotice(String(e)));
+                      }}
+                      onDeleteFolder={(folderId) => {
+                        void deleteNoteFolder(folderId).then((nextFolders) => {
+                          setNoteFolders(nextFolders);
+                          if (activeNote?.folderId === folderId && nextFolders[0]) {
+                            void loadFolderNote(nextFolders[0].id).then(setActiveNote);
+                          }
+                        });
+                      }}
+                      onSaveNote={(id, titleText, contentText) => {
+                        void saveNote(id, titleText, contentText).then(setActiveNote);
+                      }}
+                      onTimerStart={() => {
+                        void timerStart().then(setTimer);
+                      }}
+                      onTimerPause={() => {
+                        void timerPause().then(setTimer);
+                      }}
+                      onTimerAddMinute={(mins) => {
+                        void timerAddMinute(mins).then(setTimer);
+                      }}
+                      onTimerReset={() => {
+                        setAlertBanner(null);
+                        void timerReset().then(setTimer);
+                      }}
+                      onTimerSetPreset={(mins) => {
+                        setAlertBanner(null);
+                        void timerSetPreset(mins).then(setTimer);
+                      }}
+                      onCreateReminder={async (input) => {
+                        try {
+                          const next = await createNaturalReminder(input);
+                          setReminders(next);
+                          showNotice("Reminder scheduled");
+                          return true;
+                        } catch (err) {
+                          showNotice(err instanceof Error ? err.message : String(err));
+                          return false;
+                        }
+                      }}
+                      onToggleReminder={(id, completed) => {
+                        setAlertBanner(null);
+                        void toggleReminderDone(id, completed).then(setReminders);
+                      }}
+                      onSnoozeReminder={(id, mins) => {
+                        setAlertBanner(null);
+                        void snoozeReminder(id, mins).then((next) => {
+                          setReminders(next);
+                          showNotice(`Snoozed +${mins}m`);
+                        });
+                      }}
+                      onDeleteReminder={(id) => {
+                        void deleteReminder(id).then(setReminders);
+                      }}
+                      onNotice={showNotice}
+                    />
+                  )}
                   {activeTab === "textTools" && (
                     <TextToolsTab
                       latestClipText={clipboard[0]?.contentText ?? null}
@@ -794,6 +1023,8 @@ export function App() {
                   )}
                   {activeTab !== "home" &&
                     activeTab !== "clipboard" &&
+                    activeTab !== "shelf" &&
+                    activeTab !== "note" &&
                     activeTab !== "textTools" &&
                     activeTab !== "settings" && <UpcomingTab tab={activeTab} />}
                 </main>

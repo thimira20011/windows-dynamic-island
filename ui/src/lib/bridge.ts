@@ -12,10 +12,15 @@ import {
   type MediaCommand,
   type MediaSnapshot,
   type MonitorDescriptor,
+  type NoteFolder,
+  type NoteItem,
   type PinnedApp,
+  type ReminderItem,
+  type ShelfItem,
   type SystemTelemetry,
   type TextStats,
   type TextTransformKind,
+  type TimerSnapshot,
 } from "../types";
 
 export function isTauriRuntime(): boolean {
@@ -94,6 +99,27 @@ function browserPreviewBootstrap(): BootstrapPayload {
       },
     ],
     pinnedApps: [],
+    shelfItems: [],
+    noteFolders: [
+      { id: 1, name: "Note", sortOrder: 0 },
+      { id: 2, name: "Ideas", sortOrder: 1 },
+      { id: 3, name: "Shopping", sortOrder: 2 },
+    ],
+    activeNote: {
+      id: 1,
+      folderId: 1,
+      title: "Quick checklist",
+      content:
+        "[x] Hover top bezel to expand island\n[ ] Drop files into the Shelf tab\n[ ] Try typing a reminder below",
+      updatedAt: Date.now(),
+    },
+    reminders: [],
+    timer: {
+      running: false,
+      remainingSecs: 25 * 60,
+      totalSecs: 25 * 60,
+      endsAtMs: null,
+    },
     monitors: [
       {
         id: "DISPLAY1",
@@ -231,6 +257,127 @@ export async function removePinnedApp(id: number): Promise<PinnedApp[]> {
   return invoke<PinnedApp[]>("remove_pinned_app", { id });
 }
 
+// Phase 4: Drag-and-Drop File Shelf
+export async function pickAndAddShelfFiles(): Promise<ShelfItem[]> {
+  if (!isTauriRuntime()) return [];
+  return invoke<ShelfItem[]>("pick_and_add_shelf_files");
+}
+
+export async function removeShelfItem(id: number): Promise<ShelfItem[]> {
+  if (!isTauriRuntime()) return [];
+  return invoke<ShelfItem[]>("remove_shelf_item", { id });
+}
+
+export async function clearShelfItems(): Promise<ShelfItem[]> {
+  if (!isTauriRuntime()) return [];
+  return invoke<ShelfItem[]>("clear_shelf_items");
+}
+
+export async function revealShelfItem(id: number): Promise<void> {
+  if (!isTauriRuntime()) return;
+  return invoke("reveal_shelf_item", { id });
+}
+
+export async function startShelfDrag(id: number): Promise<void> {
+  if (!isTauriRuntime()) return;
+  return invoke("start_shelf_drag", { id });
+}
+
+// Phase 5: Notes, Pomodoro Timer & Natural-Language Reminders
+export async function createNoteFolder(name: string): Promise<NoteFolder[]> {
+  if (!isTauriRuntime()) return [];
+  return invoke<NoteFolder[]>("create_note_folder", { name });
+}
+
+export async function deleteNoteFolder(id: number): Promise<NoteFolder[]> {
+  if (!isTauriRuntime()) return [];
+  return invoke<NoteFolder[]>("delete_note_folder", { id });
+}
+
+export async function loadFolderNote(folderId: number): Promise<NoteItem> {
+  if (!isTauriRuntime()) {
+    return { id: folderId, folderId, title: "", content: "", updatedAt: Date.now() };
+  }
+  return invoke<NoteItem>("load_folder_note", { folderId });
+}
+
+export async function saveNote(id: number, title: string, content: string): Promise<NoteItem> {
+  if (!isTauriRuntime()) {
+    return { id, folderId: 1, title, content, updatedAt: Date.now() };
+  }
+  return invoke<NoteItem>("save_note", { id, title, content });
+}
+
+export async function timerStart(): Promise<TimerSnapshot> {
+  if (!isTauriRuntime()) {
+    return {
+      running: true,
+      remainingSecs: 25 * 60,
+      totalSecs: 25 * 60,
+      endsAtMs: Date.now() + 25 * 60 * 1000,
+    };
+  }
+  return invoke<TimerSnapshot>("timer_start");
+}
+
+export async function timerPause(): Promise<TimerSnapshot> {
+  if (!isTauriRuntime()) {
+    return { running: false, remainingSecs: 25 * 60, totalSecs: 25 * 60, endsAtMs: null };
+  }
+  return invoke<TimerSnapshot>("timer_pause");
+}
+
+export async function timerAddMinute(minutes: number): Promise<TimerSnapshot> {
+  if (!isTauriRuntime()) {
+    return { running: false, remainingSecs: 26 * 60, totalSecs: 26 * 60, endsAtMs: null };
+  }
+  return invoke<TimerSnapshot>("timer_add_minute", { minutes });
+}
+
+export async function timerReset(): Promise<TimerSnapshot> {
+  if (!isTauriRuntime()) {
+    return { running: false, remainingSecs: 25 * 60, totalSecs: 25 * 60, endsAtMs: null };
+  }
+  return invoke<TimerSnapshot>("timer_reset");
+}
+
+export async function timerSetPreset(minutes: number): Promise<TimerSnapshot> {
+  if (!isTauriRuntime()) {
+    return {
+      running: false,
+      remainingSecs: minutes * 60,
+      totalSecs: minutes * 60,
+      endsAtMs: null,
+    };
+  }
+  return invoke<TimerSnapshot>("timer_set_preset", { minutes });
+}
+
+export function dismissTimerAlert(): void {
+  if (!isTauriRuntime()) return;
+  void invoke("dismiss_timer_alert");
+}
+
+export async function createNaturalReminder(input: string): Promise<ReminderItem[]> {
+  if (!isTauriRuntime()) return [];
+  return invoke<ReminderItem[]>("create_natural_reminder", { input });
+}
+
+export async function toggleReminderDone(id: number, completed: boolean): Promise<ReminderItem[]> {
+  if (!isTauriRuntime()) return [];
+  return invoke<ReminderItem[]>("toggle_reminder_done", { id, completed });
+}
+
+export async function snoozeReminder(id: number, minutes: number): Promise<ReminderItem[]> {
+  if (!isTauriRuntime()) return [];
+  return invoke<ReminderItem[]>("snooze_reminder", { id, minutes });
+}
+
+export async function deleteReminder(id: number): Promise<ReminderItem[]> {
+  if (!isTauriRuntime()) return [];
+  return invoke<ReminderItem[]>("delete_reminder", { id });
+}
+
 export async function getMonitors(): Promise<MonitorDescriptor[]> {
   if (!isTauriRuntime()) return browserPreviewBootstrap().monitors;
   return invoke<MonitorDescriptor[]>("get_monitors");
@@ -251,6 +398,11 @@ export interface IslandEventHandlers {
   onSettingsUpdate: (settings: IslandSettings) => void;
   onTrayAction: (action: "togglePin" | "openSettings") => void;
   onMediaNotice: (message: string) => void;
+  onShelfUpdate: (items: ShelfItem[]) => void;
+  onShelfDragHover: (active: boolean) => void;
+  onTimerUpdate: (timer: TimerSnapshot) => void;
+  onTimerAlert: (label: string) => void;
+  onReminderDue: (reminder: ReminderItem) => void;
 }
 
 export async function subscribeIslandEvents(
@@ -278,6 +430,11 @@ export async function subscribeIslandEvents(
       handlers.onTrayAction(e.payload)
     ),
     listen<string>("island://media-notice", (e) => handlers.onMediaNotice(e.payload)),
+    listen<ShelfItem[]>("island://shelf-update", (e) => handlers.onShelfUpdate(e.payload)),
+    listen<boolean>("island://shelf-drag-hover", (e) => handlers.onShelfDragHover(e.payload)),
+    listen<TimerSnapshot>("island://timer-update", (e) => handlers.onTimerUpdate(e.payload)),
+    listen<string>("island://timer-alert", (e) => handlers.onTimerAlert(e.payload)),
+    listen<ReminderItem>("island://reminder-due", (e) => handlers.onReminderDue(e.payload)),
   ]);
 
   return () => {

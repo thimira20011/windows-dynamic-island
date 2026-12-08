@@ -305,6 +305,71 @@ pub struct PinnedApp {
     pub icon_data_url: Option<String>,
 }
 
+/// Staged file or folder held on the Drag-and-Drop File Shelf.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShelfItem {
+    pub id: i64,
+    pub file_path: String,
+    pub display_name: String,
+    pub size_bytes: u64,
+    pub is_dir: bool,
+    pub extension: String,
+    pub added_at: i64,
+}
+
+/// User note folder tab (e.g. `Note`, `Ideas`, `Shopping`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NoteFolder {
+    pub id: FolderId,
+    pub name: String,
+    pub sort_order: i64,
+}
+
+/// Note document living inside a [`NoteFolder`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NoteItem {
+    pub id: NoteId,
+    pub folder_id: FolderId,
+    pub title: String,
+    pub content: String,
+    pub updated_at: i64,
+}
+
+/// Scheduled local reminder persisted in SQLite.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReminderItem {
+    pub id: ReminderId,
+    pub title: String,
+    pub due_at: i64,
+    pub completed: bool,
+    pub created_at: i64,
+}
+
+/// Live countdown / Pomodoro timer state shared with the compact pill.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TimerSnapshot {
+    pub running: bool,
+    pub remaining_secs: u64,
+    pub total_secs: u64,
+    pub ends_at_ms: Option<i64>,
+}
+
+impl Default for TimerSnapshot {
+    fn default() -> Self {
+        Self {
+            running: false,
+            remaining_secs: 25 * 60,
+            total_secs: 25 * 60,
+            ends_at_ms: None,
+        }
+    }
+}
+
 /// Periodic local clock, CPU/RAM, and battery telemetry snapshot.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

@@ -32,15 +32,17 @@ A lightweight, local-first, hardware-friendly **Dynamic Island desktop hub** for
 ### Non-Focus-Stealing Productivity Hub
 - **Home Control Center:** Rich media card, live **WASAPI Master Volume** slider + mute + **Audio Output Device Switcher** (`Speakers ▾`), **Quick App Launcher Dock** with cached native Windows icons (`SHGetFileInfoW`), and one-click **Plain Text** clipboard formatting strip.
 - **Clipboard History (Zero-Focus-Steal Paste):** Event-driven `WM_CLIPBOARDUPDATE` listener storing SHA-256 deduplicated text locally in SQLite (automatically honoring password-manager exclusion markers). Clicking any entry pastes directly into your active window via `SendInput(Ctrl+V)` without stealing focus.
+- **Drag-and-Drop File Shelf:** Drag files onto the top bezel to auto-expand and stage them (with compact pill count badge), then drag any staged card straight back out into browsers, chat apps, or Explorer via native Windows OLE (`SHCreateDataObject` + `DoDragDrop`), or reveal in Explorer in one click.
+- **Notes, Pomodoro Timer & Natural-Language Reminders:** Multi-folder notes with interactive checklists & lightweight inline formatting (`**bold**`, `*italic*`, `~~strike~~`, `==highlight==`), a circular Pomodoro countdown ring (`5m / 15m / 25m / 45m`, `+1 min`, compact pill progress ring + Web Audio chime), and an offline natural-language reminder parser (`"Call mum tomorrow at 9"`, `"Review PR in 25 min"`) with `+5m` snooze alerts.
 - **Offline Text Tools:** Instant `UPPER`, `lower`, `Title`, `camelCase`, `snake_case`, `kebab-case`, whitespace clean, line sort/dedup, JSON pretty/minify, URL & Base64 codec, SHA-256 hash, and live `chars / words / lines / bytes` stats.
-- **100% Local Data:** Settings, clipboard history, pinned dock apps, and lyrics cache live locally in SQLite (`%LOCALAPPDATA%\dev.thimira.windows-dynamic-island\island.db`).
+- **100% Local Data:** Settings, clipboard history, file shelf, notes, reminders, pinned dock apps, and lyrics cache live locally in SQLite (`%LOCALAPPDATA%\dev.thimira.windows-dynamic-island\island.db`).
 
 ---
 
 ## Installation
 
 ### Download Standalone Executable (Recommended)
-1. Grab **`windows-dynamic-island-v0.3.2-windows-x64.exe`** from the [Releases page](https://github.com/thimira20011/windows-dynamic-island/releases).
+1. Grab **`windows-dynamic-island-v0.4.0-windows-x64.exe`** from the [Releases page](https://github.com/thimira20011/windows-dynamic-island/releases).
 2. Double-click to run — Windows 10/11 includes WebView2 out of the box.
 3. Hover over the top-center pill to expand, click the pill to pin/unpin, or right-click the Windows system tray icon for quick actions.
 

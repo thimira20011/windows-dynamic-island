@@ -363,7 +363,7 @@ export function HomeTab({
                   onNotice(`${label} unlocks in ${phase}`);
                 }
               }}
-              className="group flex h-[48px] cursor-pointer items-center gap-2.5 rounded-[13px] px-2.5 text-left transition-all duration-150 hover:bg-[var(--island-surface-hover)] active:scale-[0.97]"
+              className="group flex h-[48px] cursor-pointer items-center gap-2 rounded-[13px] px-2 text-left transition-all duration-150 hover:bg-[var(--island-surface-hover)] active:scale-[0.97]"
               style={{
                 backgroundColor: "var(--island-surface)",
                 border: "1px solid var(--island-hairline)",
@@ -380,7 +380,7 @@ export function HomeTab({
               >
                 <Icon className="h-[14px] w-[14px]" strokeWidth={1.8} />
               </span>
-              <span className="min-w-0 flex-1 truncate text-[12px] font-medium text-[var(--island-text-primary)]">
+              <span className="min-w-0 flex-1 truncate text-[11.5px] font-medium text-[var(--island-text-primary)]">
                 {label}
               </span>
               {live && (
@@ -402,7 +402,7 @@ export function HomeTab({
           border: "1px solid var(--island-hairline)",
         }}
       >
-        <div className="flex items-center gap-1.5 overflow-x-auto">
+        <div className="no-scrollbar flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto overflow-y-hidden py-1">
           {pinnedApps.map((app) => (
             <button
               key={app.id}
@@ -413,7 +413,7 @@ export function HomeTab({
                 onRemoveApp(app.id);
               }}
               title={`${app.name} (Right-click to unpin)`}
-              className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-[9px] transition-all duration-150 hover:scale-110 hover:bg-[var(--island-surface-hover)] active:scale-95"
+              className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-[9px] transition-all duration-150 hover:scale-105 hover:bg-[var(--island-surface-hover)] active:scale-95"
             >
               {app.iconDataUrl ? (
                 <img

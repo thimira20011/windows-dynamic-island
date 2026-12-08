@@ -181,6 +181,7 @@ mod winrt {
         let mut active: Option<SubscribedSession> = None;
         let mut last_sync = Instant::now();
         let mut force_publish = false;
+        let mut seek_grace_until: Option<Instant> = None;
         let mut cached_track_key = String::new();
         let mut cached_art: (Option<String>, Option<String>) = (None, None);
 
@@ -193,8 +194,11 @@ mod winrt {
                 state_dirty.store(true, Ordering::Release);
             }
 
+            let in_seek_grace = seek_grace_until.is_some_and(|until| Instant::now() < until);
             let periodic_due = last_sync.elapsed() >= Duration::from_millis(1500);
-            if state_dirty.swap(false, Ordering::AcqRel) || periodic_due || force_publish {
+            if (!in_seek_grace && (state_dirty.swap(false, Ordering::AcqRel) || periodic_due))
+                || force_publish
+            {
                 if active.is_none() || periodic_due {
                     let latest = manager.GetCurrentSession().ok();
                     if active.as_ref().map(|a| &a.session) != latest.as_ref() {
@@ -202,12 +206,19 @@ mod winrt {
                     }
                 }
 
-                let updated = read_session_state(
+                let (updated, has_authoritative_ts) = read_session_state(
                     active.as_ref().map(|a| &a.session),
                     &mut cached_track_key,
                     &mut cached_art,
                 );
-                publish_state(app, hub, shared, updated, force_publish);
+                publish_state(
+                    app,
+                    hub,
+                    shared,
+                    updated,
+                    has_authoritative_ts,
+                    force_publish,
+                );
                 force_publish = false;
                 last_sync = Instant::now();
             }
@@ -233,8 +244,17 @@ mod winrt {
                     }
                     if let Some(sub) = active.as_ref() {
                         let accepted = execute_command(&sub.session, cmd);
-                        if matches!(cmd, MediaCommand::Seek { .. }) {
-                            if !accepted {
+                        if let MediaCommand::Seek { position_secs } = cmd {
+                            if accepted {
+                                // Hold a brief grace window so pre-seek stale SMTC snapshots
+                                // never snap the UI thumb back while the player seeks asynchronously.
+                                if let Ok(mut guard) = shared.lock() {
+                                    guard.position_secs = position_secs as f64;
+                                    guard.sampled_at_ms = chrono::Utc::now().timestamp_millis();
+                                }
+                                seek_grace_until =
+                                    Some(Instant::now() + Duration::from_millis(650));
+                            } else {
                                 let label = sub
                                     .session
                                     .SourceAppUserModelId()
@@ -244,8 +264,9 @@ mod winrt {
                                     "island://media-notice",
                                     format!("{label} doesn't support taskbar seeking"),
                                 );
+                                seek_grace_until = None;
+                                force_publish = true;
                             }
-                            force_publish = true;
                         }
                         state_dirty.store(true, Ordering::Release);
                     }
@@ -313,14 +334,15 @@ mod winrt {
         session: Option<&GlobalSystemMediaTransportControlsSession>,
         cached_track_key: &mut String,
         cached_art: &mut (Option<String>, Option<String>),
-    ) -> MediaSnapshot {
+    ) -> (MediaSnapshot, bool) {
         let Some(session) = session else {
             cached_track_key.clear();
             *cached_art = (None, None);
-            return MediaSnapshot::default();
+            return (MediaSnapshot::default(), false);
         };
 
         let mut snap = MediaSnapshot::default();
+        let mut has_authoritative_ts = false;
 
         if let Ok(app_id) = session.SourceAppUserModelId() {
             snap.source_app = format_source_app(&app_id.to_string_lossy());
@@ -362,11 +384,16 @@ mod winrt {
                     let delta = now_ms.saturating_sub(ms);
                     delta >= 0 && (delta as f64 / 1000.0) <= snap.duration_secs.max(10.0) + 5.0
                 });
-            snap.sampled_at_ms = if snap.status == PlaybackStatus::Playing {
-                updated_ms.unwrap_or(now_ms)
+            if snap.status == PlaybackStatus::Playing {
+                if let Some(ms) = updated_ms {
+                    snap.sampled_at_ms = ms;
+                    has_authoritative_ts = true;
+                } else {
+                    snap.sampled_at_ms = now_ms;
+                }
             } else {
-                now_ms
-            };
+                snap.sampled_at_ms = now_ms;
+            }
         }
 
         if let Ok(props) = session
@@ -400,7 +427,7 @@ mod winrt {
             snap.accent_hex.clone_from(&cached_art.1);
         }
 
-        snap
+        (snap, has_authoritative_ts)
     }
 
     fn extract_thumbnail_and_accent(
@@ -513,34 +540,71 @@ mod winrt {
         }
     }
 
+    fn effective_position_secs(snap: &MediaSnapshot, now_ms: i64) -> f64 {
+        let base = if snap.status == PlaybackStatus::Playing && snap.sampled_at_ms > 0 {
+            let elapsed = now_ms.saturating_sub(snap.sampled_at_ms) as f64 / 1000.0;
+            snap.position_secs + elapsed.max(0.0)
+        } else {
+            snap.position_secs
+        };
+        if snap.duration_secs > 0.0 {
+            base.clamp(0.0, snap.duration_secs)
+        } else {
+            base.max(0.0)
+        }
+    }
+
     fn publish_state(
         app: &AppHandle,
         hub: &ActivityHub,
         shared: &SharedMediaSnapshot,
-        next: MediaSnapshot,
+        mut next: MediaSnapshot,
+        has_authoritative_ts: bool,
         force: bool,
     ) {
+        let now_ms = chrono::Utc::now().timestamp_millis();
         let changed = if let Ok(mut guard) = shared.lock() {
-            let same_core = !force
-                && guard.title == next.title
+            let same_track = guard.title == next.title
                 && guard.artist == next.artist
                 && guard.album == next.album
-                && guard.source_app == next.source_app
+                && guard.source_app == next.source_app;
+            let same_meta = same_track
                 && guard.status == next.status
                 && guard.can_play_pause == next.can_play_pause
                 && guard.can_next == next.can_next
                 && guard.can_previous == next.can_previous
                 && guard.can_seek == next.can_seek
                 && (guard.duration_secs - next.duration_secs).abs() < 0.5
-                && (guard.position_secs - next.position_secs).abs() < 1.2
-                && (guard.sampled_at_ms - next.sampled_at_ms).abs() < 1500
                 && guard.artwork_data_url == next.artwork_data_url;
 
-            if !same_core {
-                *guard = next.clone();
-                true
-            } else {
+            // When a player (like Spotify Desktop) sends stale `Position` with `LastUpdatedTime = 0`,
+            // preserve our running `sampled_at_ms` anchor instead of resetting backwards every 1.5s.
+            let raw_pos_same = (guard.position_secs - next.position_secs).abs() < 0.8;
+            if same_meta && !force && !has_authoritative_ts && raw_pos_same {
                 false
+            } else {
+                // If transitioning Playing -> Paused on a sparse player whose raw `Position` didn't
+                // advance, freeze at the interpolated position so the bar doesn't jump backwards.
+                if same_track
+                    && guard.status == PlaybackStatus::Playing
+                    && next.status == PlaybackStatus::Paused
+                    && !has_authoritative_ts
+                    && raw_pos_same
+                {
+                    next.position_secs = effective_position_secs(&guard, now_ms);
+                    next.sampled_at_ms = now_ms;
+                }
+
+                let eff_guard = effective_position_secs(&guard, now_ms);
+                let eff_next = effective_position_secs(&next, now_ms);
+                let same_core = !force && same_meta && (eff_guard - eff_next).abs() < 1.5;
+
+                if !same_core {
+                    *guard = next.clone();
+                    true
+                } else {
+                    false
+                }
             }
         } else {
             false
