@@ -11,14 +11,22 @@ import {
   Inbox,
   Mic,
   ShieldCheck,
+  Square,
 } from "lucide-react";
-import type { Activity, CharacterStyle, MediaSnapshot, SystemTelemetry } from "../types";
+import type {
+  Activity,
+  CharacterStyle,
+  MediaSnapshot,
+  SystemTelemetry,
+  WeatherSnapshot,
+} from "../types";
 import { PillCharacter } from "./PillCharacter";
 
 interface CompactPillProps {
   activity: Activity;
   media: MediaSnapshot;
   telemetry: SystemTelemetry;
+  weather: WeatherSnapshot | null;
   character: CharacterStyle;
   accentHex: string;
   hovered: boolean;
@@ -27,6 +35,7 @@ interface CompactPillProps {
   showNetworkSpeed: boolean;
   oledDimmed: boolean;
   pixelShift: { x: number; y: number };
+  onStopRecording: () => void;
 }
 
 function formatPillClock(secs: number): string {
@@ -48,6 +57,7 @@ export function CompactPill({
   activity,
   media,
   telemetry,
+  weather,
   character,
   accentHex,
   hovered,
@@ -56,12 +66,44 @@ export function CompactPill({
   showNetworkSpeed,
   oledDimmed,
   pixelShift,
+  onStopRecording,
 }: CompactPillProps) {
   const shiftStyle: React.CSSProperties = {
     transform: `translate3d(${pixelShift.x}px, ${pixelShift.y}px, 0)`,
     opacity: oledDimmed ? 0.36 : 1,
     transition: "transform 900ms ease-in-out, opacity 500ms ease-out",
   };
+
+  // -1. Live Screen Recording HUD (highest priority)
+  if (activity.kind === "screenRecording") {
+    return (
+      <div
+        className="flex h-full w-full items-center justify-between gap-2.5 px-3.5"
+        style={shiftStyle}
+      >
+        <div className="flex items-center gap-2">
+          <span className="h-2.5 w-2.5 animate-pulse rounded-full bg-rose-500 shadow-[0_0_8px_#f43f5e]" />
+          <span className="font-mono-tabular text-[12.5px] font-bold text-rose-300">
+            {formatPillClock(activity.elapsedSecs)}
+          </span>
+          <span className="rounded bg-white/10 px-1.5 py-[1px] text-[9.5px] font-bold text-white/80">
+            {activity.format}
+          </span>
+        </div>
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            onStopRecording();
+          }}
+          className="inline-flex cursor-pointer items-center gap-1 rounded-full bg-rose-500/25 px-2.5 py-0.5 text-[10.5px] font-bold text-rose-200 transition-colors hover:bg-rose-500/40"
+        >
+          <Square className="h-2.5 w-2.5 fill-current" />
+          Stop
+        </button>
+      </div>
+    );
+  }
 
   // 0. Timer / Reminder Alert (highest interactive urgency)
   if (activity.kind === "timerAlert") {
@@ -306,6 +348,11 @@ export function CompactPill({
         <span className="font-mono-tabular text-[12.5px] font-semibold tracking-[-0.02em] text-[var(--island-text-primary)]">
           {telemetry.timeShort}
         </span>
+        {weather && !showNetworkSpeed && (
+          <span className="font-mono-tabular text-[11px] text-[var(--island-text-secondary)]">
+            {Math.round(weather.tempC)}°
+          </span>
+        )}
       </div>
 
       <div className="flex shrink-0 items-center gap-2 whitespace-nowrap text-[11px] text-[var(--island-text-secondary)]">

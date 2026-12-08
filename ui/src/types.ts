@@ -217,6 +217,142 @@ export interface HitRect {
   height: number;
 }
 
+export type CaptureMode =
+  | "area"
+  | "fullscreen"
+  | "ocr"
+  | "qr"
+  | "color"
+  | "recordRegion";
+
+export type RecordingFormat = "mp4" | "gif";
+
+export interface CaptureRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface ColorSwatch {
+  id: number;
+  hex: string;
+  rgb: string;
+  hsl: string;
+  createdAt: number;
+}
+
+export interface CaptureSession {
+  mode: CaptureMode;
+  width: number;
+  height: number;
+  monitorLeft: number;
+  monitorTop: number;
+  dpiScale: number;
+  imageDataUrl: string;
+  recentSwatches: ColorSwatch[];
+}
+
+export interface QrScanResult {
+  payload: string;
+  isUrl: boolean;
+}
+
+export interface RecordingStatus {
+  active: boolean;
+  elapsedSecs: number;
+  format: string;
+  outputPath: string | null;
+}
+
+export interface QuickTogglesState {
+  wifiAvailable: boolean;
+  wifiEnabled: boolean;
+  bluetoothAvailable: boolean;
+  bluetoothEnabled: boolean;
+  vpnName: string | null;
+  windowsDarkMode: boolean;
+  brightnessAvailable: boolean;
+  brightnessPercent: number;
+}
+
+export interface WeatherLocation {
+  name: string;
+  region: string;
+  country: string;
+  latitude: number;
+  longitude: number;
+}
+
+export interface WeatherHourly {
+  timeLabel: string;
+  tempC: number;
+  icon: string;
+  precipProb: number;
+}
+
+export interface WeatherDaily {
+  dayLabel: string;
+  minC: number;
+  maxC: number;
+  icon: string;
+  precipProb: number;
+}
+
+export interface WeatherSnapshot {
+  location: WeatherLocation;
+  tempC: number;
+  feelsLikeC: number;
+  humidity: number;
+  windKmh: number;
+  conditionLabel: string;
+  icon: string;
+  isDay: boolean;
+  hourly: WeatherHourly[];
+  daily: WeatherDaily[];
+  fetchedAt: number;
+}
+
+export interface CommandAppEntry {
+  name: string;
+  path: string;
+}
+
+export interface CalcResult {
+  input: string;
+  formatted: string;
+  kind: "math" | "unit";
+}
+
+export interface AiProviderConfig {
+  baseUrl: string;
+  model: string;
+  systemPrompt: string;
+  hasApiKey: boolean;
+}
+
+export interface AiThread {
+  id: number;
+  title: string;
+  model: string;
+  updatedAt: number;
+}
+
+export interface AiMessage {
+  id: number;
+  threadId: number;
+  role: "user" | "assistant" | "system";
+  content: string;
+  createdAt: number;
+}
+
+export interface AiStreamEvent {
+  threadId: number;
+  delta: string;
+  done: boolean;
+  error: string | null;
+}
+
 export interface BootstrapPayload {
   settings: IslandSettings;
   media: MediaSnapshot;
@@ -230,6 +366,7 @@ export interface BootstrapPayload {
   activeNote: NoteItem | null;
   reminders: ReminderItem[];
   timer: TimerSnapshot;
+  recording: RecordingStatus;
   monitors: MonitorDescriptor[];
 }
 

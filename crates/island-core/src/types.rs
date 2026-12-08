@@ -352,6 +352,27 @@ pub struct ReminderItem {
     pub created_at: i64,
 }
 
+/// Local AI conversation thread persisted in SQLite.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiThread {
+    pub id: i64,
+    pub title: String,
+    pub model: String,
+    pub updated_at: i64,
+}
+
+/// Single message inside an [`AiThread`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiMessage {
+    pub id: i64,
+    pub thread_id: i64,
+    pub role: String,
+    pub content: String,
+    pub created_at: i64,
+}
+
 /// Live countdown / Pomodoro timer state shared with the compact pill.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

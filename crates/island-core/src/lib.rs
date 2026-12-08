@@ -7,6 +7,9 @@
 
 pub mod activity;
 pub mod agent;
+pub mod ai;
+pub mod calc;
+pub mod capture;
 pub mod db;
 pub mod error;
 pub mod lyrics;
@@ -15,9 +18,20 @@ pub mod reminder;
 pub mod spring;
 pub mod text_tools;
 pub mod types;
+pub mod weather;
 
 pub use activity::{Activity, ActivityKey, ActivityQueue, PrivacySource};
 pub use agent::{AgentEvent, parse_agent_jsonl_line};
+pub use ai::{
+    AiProviderConfig, AiStreamEvent, ChatRequestMessage, SseChunk, StoredAiConfig,
+    parse_sse_data_line, resolve_chat_completions_url, stream_openai_chat,
+};
+pub use calc::{CalcResult, evaluate_command_calc};
+pub use capture::{
+    CaptureMode, CaptureRect, CaptureSession, ColorSwatch, QrScanResult, RecordingFormat,
+    RecordingStatus, RgbColor, decode_qr_from_bgra, decode_qr_from_luma,
+    encode_gif_from_rgba_frames,
+};
 pub use db::IslandStore;
 pub use error::{IslandError, Result};
 pub use lyrics::{LyricLine, active_lyric_index, fetch_lrclib_lyrics, parse_lrc};
@@ -26,8 +40,12 @@ pub use reminder::{ParsedReminder, parse_natural_reminder};
 pub use spring::Spring;
 pub use text_tools::{TextStats, TextTransformKind, analyze_text, transform_text};
 pub use types::{
-    AudioDevice, AudioState, CharacterStyle, ClipId, ClipboardItem, FolderId, HitRect,
-    IslandSettings, MediaCommand, MediaSnapshot, MonitorDescriptor, NoteFolder, NoteId, NoteItem,
-    OledCareSettings, OledIdleBehavior, PinnedApp, PlaybackStatus, ReminderId, ReminderItem,
-    ShelfItem, SurfaceMaterial, SystemTelemetry, TabId, ThemeMode, TimerSnapshot,
+    AiMessage, AiThread, AudioDevice, AudioState, CharacterStyle, ClipId, ClipboardItem, FolderId,
+    HitRect, IslandSettings, MediaCommand, MediaSnapshot, MonitorDescriptor, NoteFolder, NoteId,
+    NoteItem, OledCareSettings, OledIdleBehavior, PinnedApp, PlaybackStatus, ReminderId,
+    ReminderItem, ShelfItem, SurfaceMaterial, SystemTelemetry, TabId, ThemeMode, TimerSnapshot,
+};
+pub use weather::{
+    WeatherDaily, WeatherHourly, WeatherLocation, WeatherSnapshot, fetch_open_meteo_weather,
+    geolocate_city_by_ip, parse_open_meteo_response, search_weather_cities, wmo_code_to_meta,
 };

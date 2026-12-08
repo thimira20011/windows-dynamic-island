@@ -5,14 +5,15 @@ use std::path::Path;
 use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
 
+use crate::capture::ColorSwatch;
 use crate::error::Result;
 use crate::lyrics::LyricLine;
 use crate::types::{
-    ClipId, ClipboardItem, FolderId, IslandSettings, NoteFolder, NoteId, NoteItem, PinnedApp,
-    ReminderId, ReminderItem, ShelfItem,
+    AiMessage, AiThread, ClipId, ClipboardItem, FolderId, IslandSettings, NoteFolder, NoteId,
+    NoteItem, PinnedApp, ReminderId, ReminderItem, ShelfItem,
 };
 
-const CURRENT_SCHEMA_VERSION: i32 = 1;
+const CURRENT_SCHEMA_VERSION: i32 = 2;
 const SETTINGS_KEY: &str = "island_settings";
 const MAX_UNPINNED_CLIPBOARD_ITEMS: i64 = 100;
 
@@ -141,6 +142,23 @@ impl IslandStore {
             tx.execute(
                 "INSERT OR IGNORE INTO note_folders (name, sort_order, created_at) VALUES (?1, 0, ?2), (?3, 1, ?2), (?4, 2, ?2)",
                 params!["Note", now, "Ideas", "Shopping"],
+            )?;
+            tx.pragma_update(None, "user_version", 1)?;
+            tx.commit()?;
+        }
+
+        if version < 2 {
+            let tx = self.conn.transaction()?;
+            tx.execute_batch(
+                "
+                CREATE TABLE IF NOT EXISTS color_swatches (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    hex TEXT NOT NULL UNIQUE,
+                    rgb TEXT NOT NULL,
+                    hsl TEXT NOT NULL,
+                    created_at INTEGER NOT NULL
+                );
+                ",
             )?;
             tx.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION)?;
             tx.commit()?;
@@ -791,6 +809,218 @@ impl IslandStore {
         Ok(())
     }
 
+    /// Reads a raw JSON/text value from `kv_store` along with its Unix timestamp.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::IslandError::Database`] on SQLite error.
+    pub fn get_kv_raw(&self, key: &str) -> Result<Option<(String, i64)>> {
+        let row = self
+            .conn
+            .query_row(
+                "SELECT value_json, updated_at FROM kv_store WHERE key = ?1",
+                params![key],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
+            )
+            .optional()?;
+        Ok(row)
+    }
+
+    /// Writes a raw JSON/text value to `kv_store` with the current Unix timestamp.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::IslandError::Database`] on SQLite error.
+    pub fn set_kv_raw(&self, key: &str, value: &str) -> Result<()> {
+        let now = chrono::Utc::now().timestamp();
+        self.conn.execute(
+            "INSERT INTO kv_store (key, value_json, updated_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at",
+            params![key, value, now],
+        )?;
+        Ok(())
+    }
+
+    /// Records a picked screen color swatch (deduplicated by HEX, capped to 16 recent swatches).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::IslandError::Database`] on SQLite error.
+    pub fn add_color_swatch(&self, hex: &str, rgb: &str, hsl: &str) -> Result<Vec<ColorSwatch>> {
+        let now = chrono::Utc::now().timestamp_millis();
+        self.conn.execute(
+            "INSERT INTO color_swatches (hex, rgb, hsl, created_at) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(hex) DO UPDATE SET rgb = excluded.rgb, hsl = excluded.hsl, created_at = excluded.created_at",
+            params![hex, rgb, hsl, now],
+        )?;
+        self.conn.execute(
+            "DELETE FROM color_swatches WHERE id NOT IN (
+                SELECT id FROM color_swatches ORDER BY created_at DESC LIMIT 16
+             )",
+            [],
+        )?;
+        self.list_color_swatches()
+    }
+
+    /// Lists recently picked screen color swatches (newest first).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::IslandError::Database`] on SQLite error.
+    pub fn list_color_swatches(&self) -> Result<Vec<ColorSwatch>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, hex, rgb, hsl, created_at FROM color_swatches ORDER BY created_at DESC LIMIT 16",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok(ColorSwatch {
+                id: row.get(0)?,
+                hex: row.get(1)?,
+                rgb: row.get(2)?,
+                hsl: row.get(3)?,
+                created_at: row.get(4)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    /// Lists local AI conversation threads ordered by most recently updated.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::IslandError::Database`] on SQLite error.
+    pub fn list_ai_threads(&self) -> Result<Vec<AiThread>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, title, model, updated_at FROM ai_threads ORDER BY updated_at DESC, id DESC LIMIT 40",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok(AiThread {
+                id: row.get(0)?,
+                title: row.get(1)?,
+                model: row.get(2)?,
+                updated_at: row.get(3)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    /// Creates a new AI chat thread.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::IslandError::Database`] on SQLite error.
+    pub fn create_ai_thread(&self, title: &str, model: &str) -> Result<AiThread> {
+        let now = chrono::Utc::now().timestamp();
+        let clean = title.trim();
+        let final_title = if clean.is_empty() { "New chat" } else { clean };
+        self.conn.execute(
+            "INSERT INTO ai_threads (title, model, updated_at) VALUES (?1, ?2, ?3)",
+            params![final_title, model, now],
+        )?;
+        let id = self.conn.last_insert_rowid();
+        Ok(AiThread {
+            id,
+            title: final_title.to_owned(),
+            model: model.to_owned(),
+            updated_at: now,
+        })
+    }
+
+    /// Updates an AI thread's title and timestamp.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::IslandError::Database`] on SQLite error.
+    pub fn touch_ai_thread(&self, id: i64, title: Option<&str>, model: &str) -> Result<()> {
+        let now = chrono::Utc::now().timestamp();
+        if let Some(t) = title {
+            self.conn.execute(
+                "UPDATE ai_threads SET title = ?1, model = ?2, updated_at = ?3 WHERE id = ?4",
+                params![t, model, now, id],
+            )?;
+        } else {
+            self.conn.execute(
+                "UPDATE ai_threads SET model = ?1, updated_at = ?2 WHERE id = ?3",
+                params![model, now, id],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Deletes an AI conversation thread and its messages via cascade.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::IslandError::Database`] on SQLite error.
+    pub fn delete_ai_thread(&self, id: i64) -> Result<()> {
+        self.conn
+            .execute("DELETE FROM ai_threads WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    /// Lists messages inside an AI thread in chronological order.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::IslandError::Database`] on SQLite error.
+    pub fn list_ai_messages(&self, thread_id: i64) -> Result<Vec<AiMessage>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, thread_id, role, content, created_at
+             FROM ai_messages WHERE thread_id = ?1 ORDER BY id ASC LIMIT 200",
+        )?;
+        let rows = stmt.query_map(params![thread_id], |row| {
+            Ok(AiMessage {
+                id: row.get(0)?,
+                thread_id: row.get(1)?,
+                role: row.get(2)?,
+                content: row.get(3)?,
+                created_at: row.get(4)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    /// Appends a user or assistant message to an AI thread.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::IslandError::Database`] on SQLite error.
+    pub fn append_ai_message(
+        &self,
+        thread_id: i64,
+        role: &str,
+        content: &str,
+    ) -> Result<AiMessage> {
+        let now = chrono::Utc::now().timestamp();
+        self.conn.execute(
+            "INSERT INTO ai_messages (thread_id, role, content, created_at) VALUES (?1, ?2, ?3, ?4)",
+            params![thread_id, role, content, now],
+        )?;
+        let id = self.conn.last_insert_rowid();
+        self.conn.execute(
+            "UPDATE ai_threads SET updated_at = ?1 WHERE id = ?2",
+            params![now, thread_id],
+        )?;
+        Ok(AiMessage {
+            id,
+            thread_id,
+            role: role.to_owned(),
+            content: content.to_owned(),
+            created_at: now,
+        })
+    }
+
     /// Returns the active SQLite schema `user_version`.
     ///
     /// # Errors
@@ -917,6 +1147,20 @@ mod tests {
         store.set_reminder_completed(rem.id, true)?;
         store.delete_reminder(rem.id)?;
         assert!(store.list_reminders()?.is_empty());
+
+        // Color swatches
+        let swatches =
+            store.add_color_swatch("#34D399", "rgb(52, 211, 153)", "hsl(158, 64%, 52%)")?;
+        assert_eq!(swatches.len(), 1);
+        assert_eq!(swatches[0].hex, "#34D399");
+
+        // AI threads & messages
+        let thread = store.create_ai_thread("Test Chat", "gpt-4o-mini")?;
+        let msg = store.append_ai_message(thread.id, "user", "hello")?;
+        assert_eq!(msg.content, "hello");
+        assert_eq!(store.list_ai_messages(thread.id)?.len(), 1);
+        store.delete_ai_thread(thread.id)?;
+        assert!(store.list_ai_threads()?.is_empty());
         Ok(())
     }
 }

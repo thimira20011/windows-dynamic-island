@@ -32,6 +32,7 @@ pub struct OverlayState {
     pub auto_hide_fullscreen: bool,
     pub preferred_monitor: Option<String>,
     pub position_dirty: bool,
+    pub capture_suspended: bool,
 }
 
 impl Default for OverlayState {
@@ -47,11 +48,26 @@ impl Default for OverlayState {
             auto_hide_fullscreen: true,
             preferred_monitor: None,
             position_dirty: true,
+            capture_suspended: false,
         }
     }
 }
 
 pub type SharedOverlayState = Arc<Mutex<OverlayState>>;
+
+/// Returns physical `(left, top, width, height)` of the target monitor for screen capture.
+#[must_use]
+pub fn active_monitor_rect(preferred_monitor: Option<&str>) -> (i32, i32, u32, u32) {
+    #[cfg(windows)]
+    {
+        win32::active_monitor_bounds(preferred_monitor)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = preferred_monitor;
+        (0, 0, 1920, 1080)
+    }
+}
 
 /// Enumerates connected displays for the Settings monitor selector.
 #[must_use]
@@ -147,6 +163,16 @@ mod win32 {
     struct MonitorEntry {
         descriptor: MonitorDescriptor,
         rect: RECT,
+    }
+
+    pub fn active_monitor_bounds(preferred_monitor: Option<&str>) -> (i32, i32, u32, u32) {
+        let r = resolve_monitor_rect(preferred_monitor);
+        (
+            r.left,
+            r.top,
+            (r.right - r.left).max(1) as u32,
+            (r.bottom - r.top).max(1) as u32,
+        )
     }
 
     pub fn enumerate_monitors() -> Vec<MonitorDescriptor> {
@@ -272,21 +298,33 @@ mod win32 {
 
         while !cancel.is_cancelled() {
             // 1. Read shared overlay configuration quickly without holding the lock across Win32 waits.
-            let (hit_rect, want_typing, auto_hide, preferred_monitor, position_dirty) =
-                if let Ok(mut guard) = shared.lock() {
-                    let dirty = guard.position_dirty;
-                    guard.position_dirty = false;
-                    (
-                        guard.hit_rect,
-                        guard.typing_focus,
-                        guard.auto_hide_fullscreen,
-                        guard.preferred_monitor.clone(),
-                        dirty,
-                    )
-                } else {
-                    std::thread::sleep(Duration::from_millis(80));
-                    continue;
-                };
+            let (
+                hit_rect,
+                want_typing,
+                auto_hide,
+                preferred_monitor,
+                position_dirty,
+                capture_suspended,
+            ) = if let Ok(mut guard) = shared.lock() {
+                let dirty = guard.position_dirty;
+                guard.position_dirty = false;
+                (
+                    guard.hit_rect,
+                    guard.typing_focus,
+                    guard.auto_hide_fullscreen,
+                    guard.preferred_monitor.clone(),
+                    dirty,
+                    guard.capture_suspended,
+                )
+            } else {
+                std::thread::sleep(Duration::from_millis(80));
+                continue;
+            };
+
+            if capture_suspended {
+                std::thread::sleep(Duration::from_millis(80));
+                continue;
+            }
 
             // 2. Periodically re-verify borderless styles, monitor placement, and desktop Z-order
             //    (recovers cleanly if `Win+D` / Show Desktop or a shell flyout bumps our overlay).
