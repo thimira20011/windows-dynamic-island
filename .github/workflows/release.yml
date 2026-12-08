@@ -62,6 +62,13 @@ jobs:
       - name: Build portable executable & NSIS/MSI installers
         shell: pwsh
         run: |
+          $tag = "${{ steps.meta.outputs.tag }}"
+          New-Item -ItemType Directory -Force -Path release-assets | Out-Null
+
+          cargo build --release -p windows-dynamic-island
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item -Force "target/release/windows-dynamic-island.exe" "release-assets/windows-dynamic-island-$tag-windows-x64.exe"
+
           npx --yes @tauri-apps/cli@2 build --bundles nsis,msi
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
@@ -69,13 +76,14 @@ jobs:
         shell: pwsh
         run: |
           $tag = "${{ steps.meta.outputs.tag }}"
-          New-Item -ItemType Directory -Force -Path release-assets | Out-Null
-
-          Copy-Item -Force "target/release/windows-dynamic-island.exe" "release-assets/windows-dynamic-island-$tag-windows-x64.exe"
-          Get-ChildItem -Path "target/release/bundle/nsis" -Filter "*-setup.exe" -ErrorAction SilentlyContinue |
-            Copy-Item -Destination "release-assets/" -Force
-          Get-ChildItem -Path "target/release/bundle/msi" -Filter "*.msi" -ErrorAction SilentlyContinue |
-            Copy-Item -Destination "release-assets/" -Force
+          $nsis = Get-ChildItem -Path "target/release/bundle/nsis" -Filter "*-setup.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($nsis) {
+            Copy-Item -Force $nsis.FullName "release-assets/windows-dynamic-island-$tag-x64-setup.exe"
+          }
+          $msi = Get-ChildItem -Path "target/release/bundle/msi" -Filter "*.msi" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($msi) {
+            Copy-Item -Force $msi.FullName "release-assets/windows-dynamic-island-$tag-x64.msi"
+          }
 
           $lines = Get-ChildItem -Path "release-assets" -File | Sort-Object Name | ForEach-Object {
             $h = (Get-FileHash $_.FullName -Algorithm SHA256).Hash
