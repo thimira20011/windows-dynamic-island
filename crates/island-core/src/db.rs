@@ -13,7 +13,7 @@ use crate::types::{
     NoteItem, PinnedApp, ReminderId, ReminderItem, ShelfItem,
 };
 
-const CURRENT_SCHEMA_VERSION: i32 = 2;
+const CURRENT_SCHEMA_VERSION: i32 = 3;
 const SETTINGS_KEY: &str = "island_settings";
 const MAX_UNPINNED_CLIPBOARD_ITEMS: i64 = 100;
 
@@ -160,6 +160,16 @@ impl IslandStore {
                 );
                 ",
             )?;
+            tx.pragma_update(None, "user_version", 2)?;
+            tx.commit()?;
+        }
+
+        if version < 3 {
+            let tx = self.conn.transaction()?;
+            let _ = tx.execute(
+                "ALTER TABLE clipboard_items ADD COLUMN thumb_data_url TEXT",
+                [],
+            );
             tx.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION)?;
             tx.commit()?;
         }
@@ -229,27 +239,77 @@ impl IslandStore {
         self.conn.execute(
             "DELETE FROM clipboard_items
              WHERE pinned = 0 AND id NOT IN (
-                 SELECT id FROM clipboard_items WHERE pinned = 0 ORDER BY created_at DESC LIMIT ?1
+                 SELECT id FROM clipboard_items WHERE pinned = 0 ORDER BY created_at DESC, id DESC LIMIT ?1
              )",
             params![MAX_UNPINNED_CLIPBOARD_ITEMS],
         )?;
 
         let item = self.conn.query_row(
-            "SELECT id, kind, COALESCE(content_text, ''), pinned, created_at
+            "SELECT id, kind, COALESCE(content_text, ''), thumb_data_url, pinned, created_at
              FROM clipboard_items WHERE content_hash = ?1",
             params![hash],
-            |row| {
-                Ok(ClipboardItem {
-                    id: ClipId(row.get(0)?),
-                    kind: row.get(1)?,
-                    content_text: row.get(2)?,
-                    pinned: row.get::<_, i64>(3)? != 0,
-                    created_at: row.get(4)?,
-                })
-            },
+            map_clipboard_row,
         )?;
 
         Ok(Some(item))
+    }
+
+    /// Records a copied clipboard image deduplicated by SHA-256 hash with a compact preview data URL.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::IslandError::Database`] on SQLite failure.
+    pub fn record_clipboard_image(
+        &self,
+        label: &str,
+        content_hash: &str,
+        asset_path: &str,
+        thumb_data_url: &str,
+    ) -> Result<ClipboardItem> {
+        let now = chrono::Utc::now().timestamp_millis();
+        self.conn.execute(
+            "INSERT INTO clipboard_items (kind, content_text, content_hash, asset_path, thumb_data_url, pinned, created_at)
+             VALUES ('image', ?1, ?2, ?3, ?4, 0, ?5)
+             ON CONFLICT(content_hash) DO UPDATE SET
+                asset_path = excluded.asset_path,
+                thumb_data_url = excluded.thumb_data_url,
+                created_at = excluded.created_at",
+            params![label, content_hash, asset_path, thumb_data_url, now],
+        )?;
+
+        self.conn.execute(
+            "DELETE FROM clipboard_items
+             WHERE pinned = 0 AND id NOT IN (
+                 SELECT id FROM clipboard_items WHERE pinned = 0 ORDER BY created_at DESC, id DESC LIMIT ?1
+             )",
+            params![MAX_UNPINNED_CLIPBOARD_ITEMS],
+        )?;
+
+        let item = self.conn.query_row(
+            "SELECT id, kind, COALESCE(content_text, ''), thumb_data_url, pinned, created_at
+             FROM clipboard_items WHERE content_hash = ?1",
+            params![content_hash],
+            map_clipboard_row,
+        )?;
+        Ok(item)
+    }
+
+    /// Looks up the local PNG asset path for an image clipboard entry by ID.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::IslandError::Database`] on SQLite error.
+    pub fn find_clipboard_asset_path(&self, id: ClipId) -> Result<Option<String>> {
+        let path: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT asset_path FROM clipboard_items WHERE id = ?1",
+                params![id.0],
+                |row| row.get(0),
+            )
+            .optional()?
+            .flatten();
+        Ok(path)
     }
 
     /// Lists clipboard history ordered with pinned entries first, then newest first.
@@ -265,10 +325,10 @@ impl IslandStore {
         if let Some(q) = search {
             let pattern = format!("%{q}%");
             let mut stmt = self.conn.prepare(
-                "SELECT id, kind, COALESCE(content_text, ''), pinned, created_at
+                "SELECT id, kind, COALESCE(content_text, ''), thumb_data_url, pinned, created_at
                  FROM clipboard_items
                  WHERE content_text LIKE ?1
-                 ORDER BY pinned DESC, created_at DESC
+                 ORDER BY pinned DESC, created_at DESC, id DESC
                  LIMIT ?2",
             )?;
             let rows = stmt.query_map(params![pattern, cap], map_clipboard_row)?;
@@ -277,9 +337,9 @@ impl IslandStore {
             }
         } else {
             let mut stmt = self.conn.prepare(
-                "SELECT id, kind, COALESCE(content_text, ''), pinned, created_at
+                "SELECT id, kind, COALESCE(content_text, ''), thumb_data_url, pinned, created_at
                  FROM clipboard_items
-                 ORDER BY pinned DESC, created_at DESC
+                 ORDER BY pinned DESC, created_at DESC, id DESC
                  LIMIT ?1",
             )?;
             let rows = stmt.query_map(params![cap], map_clipboard_row)?;
@@ -1039,8 +1099,9 @@ fn map_clipboard_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ClipboardItem>
         id: ClipId(row.get(0)?),
         kind: row.get(1)?,
         content_text: row.get(2)?,
-        pinned: row.get::<_, i64>(3)? != 0,
-        created_at: row.get(4)?,
+        image_data_url: row.get(3)?,
+        pinned: row.get::<_, i64>(4)? != 0,
+        created_at: row.get(5)?,
     })
 }
 
@@ -1083,18 +1144,32 @@ mod tests {
             preferred_monitor: Some("DISPLAY1".into()),
             launch_at_login: true,
             liquid_wave_enabled: true,
+            command_shortcut: "ctrl+shift+space".into(),
             ..Default::default()
         };
         let saved = store.save_settings(&updated)?;
         assert_eq!(store.load_settings()?, saved);
 
-        // Clipboard deduplication + pinning
+        // Clipboard deduplication + pinning + image history
         let first = store.record_clipboard_text("alpha")?;
         let second = store.record_clipboard_text("beta")?;
         let _dup = store.record_clipboard_text("alpha")?;
+        let img = store.record_clipboard_image(
+            "Image 1920x1080",
+            "img-hash-1",
+            r"C:\Temp\clip1.png",
+            "data:image/png;base64,AA==",
+        )?;
+        assert_eq!(img.kind, "image");
+        assert_eq!(img.content_text, "Image 1920x1080");
+        assert_eq!(
+            store.find_clipboard_asset_path(img.id)?,
+            Some(r"C:\Temp\clip1.png".to_owned())
+        );
         let list = store.list_clipboard(None, 20)?;
-        assert_eq!(list.len(), 2);
-        assert_eq!(list[0].content_text, "alpha");
+        assert_eq!(list.len(), 3);
+        assert_eq!(list[0].kind, "image");
+        assert!(list.iter().any(|item| item.content_text == "alpha"));
 
         if let Some(beta) = second {
             store.toggle_clipboard_pin(beta.id)?;

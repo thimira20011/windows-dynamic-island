@@ -18,13 +18,15 @@ pub mod reminder;
 pub mod spring;
 pub mod text_tools;
 pub mod types;
+pub mod updater;
 pub mod weather;
 
 pub use activity::{Activity, ActivityKey, ActivityQueue, PrivacySource};
 pub use agent::{AgentEvent, parse_agent_jsonl_line};
 pub use ai::{
     AiProviderConfig, AiStreamEvent, ChatRequestMessage, SseChunk, StoredAiConfig,
-    parse_sse_data_line, resolve_chat_completions_url, stream_openai_chat,
+    parse_non_streaming_json, parse_sse_data_line, provider_requires_api_key,
+    resolve_chat_completions_url, stream_openai_chat, test_openai_connection,
 };
 pub use calc::{CalcResult, evaluate_command_calc};
 pub use capture::{
@@ -44,6 +46,10 @@ pub use types::{
     HitRect, IslandSettings, MediaCommand, MediaSnapshot, MonitorDescriptor, NoteFolder, NoteId,
     NoteItem, OledCareSettings, OledIdleBehavior, PinnedApp, PlaybackStatus, ReminderId,
     ReminderItem, ShelfItem, SurfaceMaterial, SystemTelemetry, TabId, ThemeMode, TimerSnapshot,
+};
+pub use updater::{
+    UpdateInfo, check_latest_release, is_newer_semver, is_official_release_download_url,
+    parse_github_release, parse_semver,
 };
 pub use weather::{
     WeatherDaily, WeatherHourly, WeatherLocation, WeatherSnapshot, fetch_open_meteo_weather,

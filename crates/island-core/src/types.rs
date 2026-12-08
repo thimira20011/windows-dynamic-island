@@ -142,6 +142,9 @@ pub struct IslandSettings {
     pub synced_lyrics_enabled: bool,
     #[serde(default = "default_true")]
     pub show_network_speed: bool,
+    /// Global shortcut for waking the Command Bar (`alt+space`, `ctrl+space`, `ctrl+shift+space`, `alt+k`, `off`).
+    #[serde(default = "default_command_shortcut")]
+    pub command_shortcut: String,
 }
 
 const fn default_scale() -> f32 {
@@ -160,6 +163,10 @@ const fn default_oled_timeout() -> u16 {
     30
 }
 
+fn default_command_shortcut() -> String {
+    "alt+space".into()
+}
+
 impl Default for IslandSettings {
     fn default() -> Self {
         Self {
@@ -175,6 +182,7 @@ impl Default for IslandSettings {
             liquid_wave_enabled: true,
             synced_lyrics_enabled: true,
             show_network_speed: true,
+            command_shortcut: default_command_shortcut(),
         }
     }
 }
@@ -204,6 +212,12 @@ impl IslandSettings {
         self.theme = match self.surface {
             SurfaceMaterial::FrostedLight => ThemeMode::Light,
             SurfaceMaterial::OledBlack | SurfaceMaterial::LiquidGlassDark => ThemeMode::Dark,
+        };
+        self.command_shortcut = match self.command_shortcut.trim().to_ascii_lowercase().as_str() {
+            "alt+space" | "ctrl+space" | "ctrl+shift+space" | "alt+k" | "off" => {
+                self.command_shortcut.trim().to_ascii_lowercase()
+            }
+            _ => default_command_shortcut(),
         };
         self
     }
@@ -294,6 +308,8 @@ pub struct ClipboardItem {
     pub id: ClipId,
     pub kind: String,
     pub content_text: String,
+    #[serde(default)]
+    pub image_data_url: Option<String>,
     pub pinned: bool,
     pub created_at: i64,
 }

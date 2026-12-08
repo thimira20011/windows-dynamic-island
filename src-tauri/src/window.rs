@@ -1,7 +1,7 @@
 //! Win32/DWM borderless top-center overlay controller, 3-state non-focus-stealing machine,
 //! global cursor hit-testing, multi-monitor positioning, and fullscreen auto-hide.
 
-use std::sync::atomic::AtomicIsize;
+use std::sync::atomic::{AtomicBool, AtomicIsize};
 use std::sync::{Arc, Mutex};
 
 use island_core::{HitRect, MonitorDescriptor};
@@ -88,6 +88,7 @@ pub fn init_overlay(
     window: &WebviewWindow,
     shared: SharedOverlayState,
     last_external_hwnd: Arc<AtomicIsize>,
+    island_hidden: Arc<AtomicBool>,
     cancel: CancellationToken,
 ) {
     #[cfg(windows)]
@@ -98,7 +99,14 @@ pub fn init_overlay(
                 // Harden borderless Win32/DWM attributes synchronously on the UI thread before
                 // the worker loop starts so `WS_CAPTION` / frame edges never linger on screen.
                 win32::harden_window_initial(hwnd_raw, &shared);
-                win32::spawn_overlay_worker(app, hwnd_raw, shared, last_external_hwnd, cancel);
+                win32::spawn_overlay_worker(
+                    app,
+                    hwnd_raw,
+                    shared,
+                    last_external_hwnd,
+                    island_hidden,
+                    cancel,
+                );
             }
             Err(err) => {
                 tracing::error!(error = %err, "failed to acquire native HWND for island window");
@@ -107,7 +115,14 @@ pub fn init_overlay(
     }
     #[cfg(not(windows))]
     {
-        let _ = (app, window, shared, last_external_hwnd, cancel);
+        let _ = (
+            app,
+            window,
+            shared,
+            last_external_hwnd,
+            island_hidden,
+            cancel,
+        );
     }
 }
 
@@ -116,7 +131,7 @@ mod win32 {
     use std::ffi::c_void;
     use std::mem::{size_of, size_of_val};
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicIsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
     use std::time::{Duration, Instant};
 
     use island_core::MonitorDescriptor;
@@ -267,13 +282,21 @@ mod win32 {
         hwnd_raw: isize,
         shared: SharedOverlayState,
         last_external_hwnd: Arc<AtomicIsize>,
+        island_hidden: Arc<AtomicBool>,
         cancel: CancellationToken,
     ) {
         let spawn_result = std::thread::Builder::new()
             .name("island-win32-overlay".into())
             .spawn(move || {
                 let hwnd = HWND(hwnd_raw as *mut c_void);
-                run_overlay_loop(&app, hwnd, &shared, &last_external_hwnd, &cancel);
+                run_overlay_loop(
+                    &app,
+                    hwnd,
+                    &shared,
+                    &last_external_hwnd,
+                    &island_hidden,
+                    &cancel,
+                );
             });
 
         if let Err(err) = spawn_result {
@@ -286,6 +309,7 @@ mod win32 {
         hwnd: HWND,
         shared: &SharedOverlayState,
         shared_last_ext: &AtomicIsize,
+        island_hidden: &AtomicBool,
         cancel: &CancellationToken,
     ) {
         let mut focus_mode = FocusMode::Passthrough;
@@ -370,6 +394,7 @@ mod win32 {
 
                 if should_hide != hidden_for_fullscreen {
                     hidden_for_fullscreen = should_hide;
+                    island_hidden.store(should_hide, Ordering::Release);
                     set_overlay_visibility_on_ui_thread(app, hwnd, !should_hide);
                     let _ = app.emit("island://fullscreen-hidden", should_hide);
                 }

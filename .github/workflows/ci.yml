@@ -27,8 +27,9 @@ jobs:
       - name: Install frontend dependencies
         run: npm --prefix ui ci
 
-      - name: Run frontend tests and build
+      - name: Run frontend typecheck, tests, and production build
         run: |
+          npm --prefix ui run typecheck
           npm --prefix ui run test
           npm --prefix ui run build
 

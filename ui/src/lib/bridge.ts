@@ -35,6 +35,7 @@ import {
   type TextStats,
   type TextTransformKind,
   type TimerSnapshot,
+  type UpdateInfo,
   type WeatherLocation,
   type WeatherSnapshot,
 } from "../types";
@@ -224,6 +225,11 @@ export async function listClipboard(query?: string): Promise<ClipboardItem[]> {
 export async function pasteClipboardItem(text: string): Promise<void> {
   if (!isTauriRuntime()) return;
   return invoke("paste_clipboard_item", { text });
+}
+
+export async function pasteClipboardImage(id: number): Promise<void> {
+  if (!isTauriRuntime()) return;
+  return invoke("paste_clipboard_image", { id });
 }
 
 export async function toggleClipboardPin(id: number): Promise<ClipboardItem[]> {
@@ -586,6 +592,44 @@ export async function sendAiMessage(threadId: number, prompt: string): Promise<A
   return invoke<AiMessage>("send_ai_message", { threadId, prompt });
 }
 
+export async function cancelAiStream(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  return invoke("cancel_ai_stream");
+}
+
+export async function testAiConnection(params: {
+  baseUrl: string;
+  model: string;
+  overrideApiKey: string | null;
+}): Promise<string> {
+  return invoke<string>("test_ai_connection", params);
+}
+
+export async function checkForUpdates(): Promise<UpdateInfo> {
+  if (!isTauriRuntime()) {
+    return {
+      currentVersion: "1.0.0",
+      latestVersion: "1.0.0",
+      updateAvailable: false,
+      releaseUrl: "https://github.com/thimira20011/windows-dynamic-island/releases",
+      assetName: null,
+      downloadUrl: null,
+      isInstaller: false,
+      notesSummary: "",
+      publishedAt: "",
+    };
+  }
+  return invoke<UpdateInfo>("check_for_updates");
+}
+
+export async function installAppUpdate(params: {
+  downloadUrl: string;
+  assetName: string;
+  isInstaller: boolean;
+}): Promise<void> {
+  return invoke("install_app_update", params);
+}
+
 export async function getMonitors(): Promise<MonitorDescriptor[]> {
   if (!isTauriRuntime()) return browserPreviewBootstrap().monitors;
   return invoke<MonitorDescriptor[]>("get_monitors");
@@ -616,6 +660,8 @@ export interface IslandEventHandlers {
   onRecordingUpdate: (status: RecordingStatus) => void;
   onOpenCommandBar: () => void;
   onAiStream: (event: AiStreamEvent) => void;
+  onAudioPeak: (peak: number) => void;
+  onUpdateProgress: (percent: number) => void;
 }
 
 export async function subscribeIslandEvents(
@@ -655,6 +701,8 @@ export async function subscribeIslandEvents(
     ),
     listen<void>("island://open-command-bar", () => handlers.onOpenCommandBar()),
     listen<AiStreamEvent>("island://ai-stream", (e) => handlers.onAiStream(e.payload)),
+    listen<number>("island://audio-peak", (e) => handlers.onAudioPeak(e.payload)),
+    listen<number>("island://update-progress", (e) => handlers.onUpdateProgress(e.payload)),
   ]);
 
   return () => {

@@ -1,4 +1,4 @@
-import { useId } from "react";
+import { memo, useId } from "react";
 
 interface NetworkSparklineProps {
   downHistory: readonly number[];
@@ -50,7 +50,7 @@ function buildSeriesPaths(
  * Pure SVG dual-channel hardware oscilloscope trace for real-time Download (sky) and Upload (emerald).
  * Zero canvas loop — re-renders strictly on 1 Hz telemetry ticks.
  */
-export function NetworkSparkline({
+export const NetworkSparkline = memo(function NetworkSparkline({
   downHistory,
   upHistory,
   width,
@@ -125,4 +125,4 @@ export function NetworkSparkline({
       />
     </svg>
   );
-}
+});

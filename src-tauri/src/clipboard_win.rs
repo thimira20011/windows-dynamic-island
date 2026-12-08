@@ -42,6 +42,22 @@ pub fn paste_text_without_stealing_focus(
     }
 }
 
+/// Copies a saved PNG clipboard image back onto Windows clipboard and injects `Ctrl+V` into `target_hwnd`.
+pub fn paste_image_file_without_stealing_focus(
+    png_path: &str,
+    last_external_hwnd: &AtomicIsize,
+) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        win32::paste_image_file(png_path, last_external_hwnd.load(Ordering::Acquire))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (png_path, last_external_hwnd);
+        Ok(())
+    }
+}
+
 /// Replaces rich clipboard content (HTML/RTF) with pure unformatted plain Unicode text.
 pub fn strip_clipboard_to_plain_text() -> Result<bool, String> {
     #[cfg(windows)]
@@ -88,12 +104,19 @@ pub fn copy_png_to_clipboard(
 #[cfg(windows)]
 mod win32 {
     use std::ffi::c_void;
+    use std::io::Cursor;
     use std::mem::size_of;
+    use std::path::PathBuf;
     use std::sync::atomic::Ordering;
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
+    use base64::Engine as _;
+    use base64::engine::general_purpose::STANDARD as BASE64;
+    use image::codecs::png::{CompressionType, FilterType, PngEncoder};
+    use image::{ColorType, ImageEncoder as _, ImageFormat};
     use island_core::IslandStore;
+    use sha2::{Digest, Sha256};
     use tauri::{AppHandle, Emitter};
     use tokio_util::sync::CancellationToken;
     use windows::Win32::Foundation::{HANDLE, HGLOBAL, HWND, LPARAM, LRESULT, WPARAM};
@@ -223,24 +246,20 @@ mod win32 {
             history_fmt,
         };
 
-        // Wake the blocking `GetMessageW` loop cleanly on shutdown via CancellationToken.
+        // Wake the blocking `GetMessageW` loop cleanly on shutdown via async cancellation (0 idle wakeups).
         let hwnd_raw = hwnd.0 as isize;
-        let _ = std::thread::Builder::new()
-            .name("island-clipboard-shutdown".into())
-            .spawn(move || {
-                while !cancel.is_cancelled() {
-                    std::thread::sleep(Duration::from_millis(250));
-                }
-                // SAFETY: Posting `WM_QUIT` wakes the clipboard message thread cleanly.
-                unsafe {
-                    let _ = PostMessageW(
-                        Some(HWND(hwnd_raw as *mut c_void)),
-                        WM_QUIT,
-                        WPARAM(0),
-                        LPARAM(0),
-                    );
-                }
-            });
+        tauri::async_runtime::spawn(async move {
+            cancel.cancelled().await;
+            // SAFETY: Posting `WM_QUIT` wakes the clipboard message thread cleanly.
+            unsafe {
+                let _ = PostMessageW(
+                    Some(HWND(hwnd_raw as *mut c_void)),
+                    WM_QUIT,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
+            }
+        });
 
         let mut msg = MSG::default();
         // SAFETY: Standard blocking Win32 message loop; consumes 0% CPU between clipboard updates.
@@ -283,15 +302,166 @@ mod win32 {
             return;
         }
 
-        let Some(text) = read_clipboard_unicode_text() else {
+        if let Some(text) = read_clipboard_unicode_text() {
+            if let Ok(store) = ctx.store.lock()
+                && let Ok(Some(item)) = store.record_clipboard_text(&text)
+            {
+                let _ = ctx.app.emit("island://clipboard-update", item);
+            }
             return;
-        };
-
-        if let Ok(store) = ctx.store.lock()
-            && let Ok(Some(item)) = store.record_clipboard_text(&text)
-        {
-            let _ = ctx.app.emit("island://clipboard-update", item);
         }
+
+        // Capture clipboard screenshots/images (`CF_DIB`) as compact local thumbnails + PNG cache.
+        if let Some((width, height, rgba)) = read_clipboard_dib_rgba()
+            && let Some((hash, asset_path, thumb_url)) =
+                save_clipboard_image_assets(width, height, &rgba)
+        {
+            let label = format!("Image {width}×{height}");
+            if let Ok(store) = ctx.store.lock()
+                && let Ok(item) =
+                    store.record_clipboard_image(&label, &hash, &asset_path, &thumb_url)
+            {
+                let _ = ctx.app.emit("island://clipboard-update", item);
+            }
+        }
+    }
+
+    const MAX_CLIP_DIB_BYTES: usize = 32 * 1024 * 1024;
+
+    fn read_clipboard_dib_rgba() -> Option<(u32, u32, Vec<u8>)> {
+        // SAFETY: Short-lived clipboard read guarded by RAII `ClipboardGuard` and `GlobalLockGuard`,
+        // strictly bounded by `GlobalSize(hglobal)`.
+        unsafe {
+            if IsClipboardFormatAvailable(CF_DIB).is_err() {
+                return None;
+            }
+            if OpenClipboard(None).is_err() {
+                return None;
+            }
+            let _guard = ClipboardGuard;
+
+            let handle = GetClipboardData(CF_DIB).ok()?;
+            let hglobal = HGLOBAL(handle.0);
+            let total_bytes = GlobalSize(hglobal);
+            if total_bytes < size_of::<BITMAPINFOHEADER>() || total_bytes > MAX_CLIP_DIB_BYTES {
+                return None;
+            }
+            let ptr = GlobalLock(hglobal).cast::<u8>();
+            if ptr.is_null() {
+                return None;
+            }
+            let _lock = GlobalLockGuard(hglobal);
+            let data = std::slice::from_raw_parts(ptr, total_bytes);
+
+            let mut hdr = BITMAPINFOHEADER::default();
+            std::ptr::copy_nonoverlapping(
+                data.as_ptr(),
+                (&raw mut hdr).cast::<u8>(),
+                size_of::<BITMAPINFOHEADER>(),
+            );
+            if hdr.biCompression != BI_RGB.0 || (hdr.biBitCount != 24 && hdr.biBitCount != 32) {
+                return None;
+            }
+            let width = u32::try_from(hdr.biWidth).ok()?;
+            let top_down = hdr.biHeight < 0;
+            let height = hdr.biHeight.unsigned_abs();
+            if width == 0 || height == 0 || width > 7680 || height > 4320 {
+                return None;
+            }
+
+            let bpp = usize::from(hdr.biBitCount / 8);
+            let row_stride = ((width as usize) * bpp).div_ceil(4) * 4;
+            let pixel_offset = (hdr.biSize as usize).max(size_of::<BITMAPINFOHEADER>());
+            let required = pixel_offset.checked_add(row_stride.checked_mul(height as usize)?)?;
+            if required > data.len() {
+                return None;
+            }
+
+            let pixels = &data[pixel_offset..required];
+            let mut rgba = vec![0u8; (width as usize) * (height as usize) * 4];
+            for y in 0..(height as usize) {
+                let src_y = if top_down {
+                    y
+                } else {
+                    (height as usize - 1) - y
+                };
+                let src_row = &pixels[src_y * row_stride..(src_y + 1) * row_stride];
+                let dst_row = &mut rgba[y * (width as usize) * 4..(y + 1) * (width as usize) * 4];
+                for x in 0..(width as usize) {
+                    let si = x * bpp;
+                    let di = x * 4;
+                    dst_row[di] = src_row[si + 2];
+                    dst_row[di + 1] = src_row[si + 1];
+                    dst_row[di + 2] = src_row[si];
+                    dst_row[di + 3] = 255;
+                }
+            }
+            Some((width, height, rgba))
+        }
+    }
+
+    fn save_clipboard_image_assets(
+        width: u32,
+        height: u32,
+        rgba: &[u8],
+    ) -> Option<(String, String, String)> {
+        let digest = Sha256::digest(rgba);
+        let mut hash = String::with_capacity(64);
+        for b in digest {
+            use std::fmt::Write as _;
+            let _ = write!(&mut hash, "{b:02x}");
+        }
+
+        let dir = clipboard_images_dir()?;
+        std::fs::create_dir_all(&dir).ok()?;
+        let file_path = dir.join(format!("{}.png", &hash[..16]));
+        if !file_path.exists() {
+            let mut png_bytes = Cursor::new(Vec::with_capacity(rgba.len() / 6));
+            let enc = PngEncoder::new_with_quality(
+                &mut png_bytes,
+                CompressionType::Fast,
+                FilterType::Sub,
+            );
+            enc.write_image(rgba, width, height, ColorType::Rgba8.into())
+                .ok()?;
+            std::fs::write(&file_path, png_bytes.into_inner()).ok()?;
+        }
+
+        // Build lightweight preview thumbnail (max 168x88) for instant zero-lag Clipboard rendering.
+        let img = image::RgbaImage::from_raw(width, height, rgba.to_vec())?;
+        let thumb = image::DynamicImage::ImageRgba8(img)
+            .thumbnail(168, 88)
+            .to_rgba8();
+        let (tw, th) = thumb.dimensions();
+        let mut thumb_png = Cursor::new(Vec::with_capacity(4096));
+        let enc =
+            PngEncoder::new_with_quality(&mut thumb_png, CompressionType::Fast, FilterType::Sub);
+        enc.write_image(thumb.as_raw(), tw, th, ColorType::Rgba8.into())
+            .ok()?;
+        let thumb_url = format!(
+            "data:image/png;base64,{}",
+            BASE64.encode(thumb_png.into_inner())
+        );
+        Some((hash, file_path.to_string_lossy().into_owned(), thumb_url))
+    }
+
+    fn clipboard_images_dir() -> Option<PathBuf> {
+        std::env::var_os("LOCALAPPDATA").map(|base| {
+            PathBuf::from(base)
+                .join("dev.thimira.windows-dynamic-island")
+                .join("clip-images")
+        })
+    }
+
+    pub fn paste_image_file(png_path: &str, target_hwnd_raw: isize) -> Result<(), String> {
+        let bytes =
+            std::fs::read(png_path).map_err(|e| format!("cached image unavailable: {e}"))?;
+        let img = image::load_from_memory_with_format(&bytes, ImageFormat::Png)
+            .map_err(|e| format!("failed to decode cached PNG: {e}"))?;
+        let rgba = img.to_rgba8();
+        let (w, h) = rgba.dimensions();
+        copy_image_dib_and_png(&bytes, w, h, rgba.as_raw())?;
+        inject_ctrl_v(target_hwnd_raw)
     }
 
     fn is_clipboard_excluded(exclude_fmt: u32, history_fmt: u32) -> bool {
@@ -491,7 +661,10 @@ mod win32 {
 
     pub fn paste_text(text: &str, target_hwnd_raw: isize) -> Result<(), String> {
         write_clipboard_unicode_text(text)?;
+        inject_ctrl_v(target_hwnd_raw)
+    }
 
+    fn inject_ctrl_v(target_hwnd_raw: isize) -> Result<(), String> {
         // Restore the user's previous foreground window if needed before injecting Ctrl+V.
         if target_hwnd_raw != 0 {
             let target = HWND(target_hwnd_raw as *mut c_void);

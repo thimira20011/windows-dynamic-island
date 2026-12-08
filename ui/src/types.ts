@@ -41,6 +41,7 @@ export interface IslandSettings {
   liquidWaveEnabled: boolean;
   syncedLyricsEnabled: boolean;
   showNetworkSpeed: boolean;
+  commandShortcut: string;
 }
 
 export interface MediaSnapshot {
@@ -114,6 +115,7 @@ export interface ClipboardItem {
   id: number;
   kind: string;
   contentText: string;
+  imageDataUrl?: string | null;
   pinned: boolean;
   createdAt: number;
 }
@@ -353,6 +355,18 @@ export interface AiStreamEvent {
   error: string | null;
 }
 
+export interface UpdateInfo {
+  currentVersion: string;
+  latestVersion: string;
+  updateAvailable: boolean;
+  releaseUrl: string;
+  assetName: string | null;
+  downloadUrl: string | null;
+  isInstaller: boolean;
+  notesSummary: string;
+  publishedAt: string;
+}
+
 export interface BootstrapPayload {
   settings: IslandSettings;
   media: MediaSnapshot;
@@ -388,4 +402,5 @@ export const DEFAULT_SETTINGS: IslandSettings = {
   liquidWaveEnabled: true,
   syncedLyricsEnabled: true,
   showNetworkSpeed: true,
+  commandShortcut: "alt+space",
 };

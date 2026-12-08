@@ -1,5 +1,6 @@
 //! 1 Hz local clock, CPU, RAM, battery, and network speed telemetry worker.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -11,7 +12,12 @@ use tokio_util::sync::CancellationToken;
 pub type SharedTelemetry = Arc<Mutex<SystemTelemetry>>;
 
 /// Spawns a low-overhead 1 Hz background worker emitting `island://telemetry-update`.
-pub fn spawn_telemetry_worker(app: AppHandle, cancel: CancellationToken) -> SharedTelemetry {
+/// Automatically pauses IPC emissions while the island is hidden for fullscreen apps.
+pub fn spawn_telemetry_worker(
+    app: AppHandle,
+    island_hidden: Arc<AtomicBool>,
+    cancel: CancellationToken,
+) -> SharedTelemetry {
     let shared = Arc::new(Mutex::new(SystemTelemetry::default()));
     let worker_state = Arc::clone(&shared);
 
@@ -21,6 +27,14 @@ pub fn spawn_telemetry_worker(app: AppHandle, cancel: CancellationToken) -> Shar
             let mut sampler = PlatformSampler::new();
             let mut last_emitted: Option<EmittedSignature> = None;
             while !cancel.is_cancelled() {
+                if island_hidden.load(Ordering::Acquire) {
+                    // Refresh kernel baselines silently at 0.5 Hz so waking from fullscreen never spikes,
+                    // while emitting zero WebView2 IPC payloads during games/movies.
+                    let _ = sampler.sample();
+                    last_emitted = None;
+                    std::thread::sleep(Duration::from_secs(2));
+                    continue;
+                }
                 let sample = sampler.sample();
                 let now = Local::now();
 

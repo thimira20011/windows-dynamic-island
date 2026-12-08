@@ -70,15 +70,16 @@ const QUICK_ACTIONS: ReadonlyArray<{
   id: QuickActionId;
   label: string;
   Icon: typeof Crop;
+  tint: string;
 }> = [
-  { id: "area", label: "Area", Icon: Crop },
-  { id: "fullscreen", label: "Full screen", Icon: Monitor },
-  { id: "ocr", label: "Screen text", Icon: ScanText },
-  { id: "qr", label: "QR code", Icon: QrCode },
-  { id: "color", label: "Color picker", Icon: Pipette },
-  { id: "plain", label: "Plain text", Icon: Eraser },
-  { id: "record", label: "Record screen", Icon: Video },
-  { id: "command", label: "Command", Icon: Search },
+  { id: "area", label: "Area", Icon: Crop, tint: "#38bdf8" },
+  { id: "fullscreen", label: "Full screen", Icon: Monitor, tint: "#60a5fa" },
+  { id: "ocr", label: "Screen text", Icon: ScanText, tint: "#a78bfa" },
+  { id: "qr", label: "QR code", Icon: QrCode, tint: "#34d399" },
+  { id: "color", label: "Color picker", Icon: Pipette, tint: "#f472b6" },
+  { id: "plain", label: "Plain text", Icon: Eraser, tint: "#fbbf24" },
+  { id: "record", label: "Record screen", Icon: Video, tint: "#f87171" },
+  { id: "command", label: "Command", Icon: Search, tint: "#22d3ee" },
 ];
 
 function formatClock(secs: number): string {
@@ -155,8 +156,9 @@ export function HomeTab({
               className="relative flex min-w-0 flex-1 flex-col justify-between overflow-hidden rounded-[18px] p-3.5"
               style={{
                 backgroundColor: "var(--island-surface)",
-                backgroundImage: `radial-gradient(circle at 16% 24%, ${accentHex}30, transparent 62%)`,
+                backgroundImage: `radial-gradient(circle at 16% 24%, ${accentHex}34, transparent 62%)`,
                 border: "1px solid var(--island-hairline)",
+                boxShadow: "inset 0 1px 0 rgba(255, 255, 255, 0.06)",
               }}
             >
               <div className="flex min-w-0 items-center gap-3.5">
@@ -271,6 +273,7 @@ export function HomeTab({
               style={{
                 backgroundColor: "var(--island-surface)",
                 border: "1px solid var(--island-hairline)",
+                boxShadow: "inset 0 1px 0 rgba(255, 255, 255, 0.06)",
               }}
             >
               <div className="flex items-baseline justify-between gap-2">
@@ -458,14 +461,14 @@ export function HomeTab({
 
         {/* Right column: Symmetrical 2x4 Tactile Quick Action Grid */}
         <div className="grid min-w-0 grid-cols-2 gap-2">
-          {QUICK_ACTIONS.map(({ id, label, Icon }) => {
+          {QUICK_ACTIONS.map(({ id, label, Icon, tint }) => {
             const activeRecord = id === "record" && isRecording;
             return (
               <button
                 key={id}
                 type="button"
                 onClick={() => onQuickAction(id)}
-                className="group flex h-[48px] cursor-pointer items-center gap-2 rounded-[13px] px-2 text-left transition-all duration-150 hover:bg-[var(--island-surface-hover)] active:scale-[0.97]"
+                className="group flex h-[48px] cursor-pointer items-center gap-2 rounded-[13px] px-2 text-left transition-all duration-150 hover:-translate-y-[0.5px] hover:bg-[var(--island-surface-hover)] active:scale-[0.97]"
                 style={{
                   backgroundColor: activeRecord
                     ? "rgba(248, 113, 113, 0.14)"
@@ -473,30 +476,30 @@ export function HomeTab({
                   border: activeRecord
                     ? "1px solid rgba(248, 113, 113, 0.45)"
                     : "1px solid var(--island-hairline)",
+                  boxShadow: "inset 0 1px 0 rgba(255, 255, 255, 0.045)",
                 }}
               >
                 <span
-                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[8px] transition-colors duration-150 group-hover:bg-[var(--island-surface-active)]"
+                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[8px] transition-transform duration-150 group-hover:scale-105"
                   style={{
                     backgroundColor: activeRecord
-                      ? "rgba(248, 113, 113, 0.2)"
-                      : "rgba(255, 255, 255, 0.04)",
-                    color: activeRecord ? "#f87171" : "var(--island-text-primary)",
+                      ? "rgba(248, 113, 113, 0.22)"
+                      : `${tint}1a`,
+                    color: activeRecord ? "#f87171" : tint,
                   }}
                 >
                   {activeRecord ? (
                     <Square className="h-[13px] w-[13px] fill-current" strokeWidth={2} />
                   ) : (
-                    <Icon className="h-[14px] w-[14px]" strokeWidth={1.8} />
+                    <Icon className="h-[14px] w-[14px]" strokeWidth={1.85} />
                   )}
                 </span>
                 <span className="min-w-0 flex-1 truncate text-[11.5px] font-medium text-[var(--island-text-primary)]">
                   {activeRecord ? "Stop rec" : label}
                 </span>
-                <span
-                  className={`h-1.5 w-1.5 shrink-0 rounded-full ${activeRecord ? "animate-pulse" : ""}`}
-                  style={{ backgroundColor: activeRecord ? "#f87171" : "var(--island-ok)" }}
-                />
+                {activeRecord && (
+                  <span className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-rose-400" />
+                )}
               </button>
             );
           })}
