@@ -1,26 +1,29 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 interface FluidSliderProps {
   value: number;
   min: number;
   max: number;
   step?: number;
+  /** Optional increment per mouse-wheel notch (defaults to `2` for 0..100 bars, else `step`). */
+  wheelStep?: number;
   ariaLabel: string;
   accentColor?: string;
   onChange: (next: number) => void;
-  /** Optional callback fired once when pointer drag/click or keyboard adjustment completes. */
+  /** Optional callback fired once when pointer drag/click, wheel scroll, or keyboard adjustment completes. */
   onCommit?: (finalValue: number) => void;
 }
 
 /**
  * Custom pointer-captured hardware pill slider (no native `<input type="range">` focus theft
- * on mouse click, while supporting full WAI-ARIA keyboard navigation via Tab + Arrow/Home/End).
+ * on mouse click, supports mouse-wheel fine adjustment and WAI-ARIA keyboard navigation).
  */
 export function FluidSlider({
   value,
   min,
   max,
   step = 1,
+  wheelStep,
   ariaLabel,
   accentColor = "var(--island-text-primary)",
   onChange,
@@ -28,7 +31,15 @@ export function FluidSlider({
 }: FluidSliderProps) {
   const trackRef = useRef<HTMLDivElement | null>(null);
   const lastValueRef = useRef<number>(value);
+  const valueRef = useRef<number>(value);
+  const onChangeRef = useRef(onChange);
+  const onCommitRef = useRef(onCommit);
+  const wheelCommitTimerRef = useRef<number | null>(null);
   const [dragging, setDragging] = useState(false);
+
+  valueRef.current = value;
+  onChangeRef.current = onChange;
+  onCommitRef.current = onCommit;
 
   const ratio = max > min ? Math.max(0, Math.min(1, (value - min) / (max - min))) : 0;
 
@@ -51,6 +62,46 @@ export function FluidSlider({
     },
     [min, max, snapValue]
   );
+
+  // Non-passive wheel listener so scrolling over any bar adjusts its value smoothly without
+  // scrolling parent panels, debouncing `onCommit` to avoid hammering SQLite or DDC/CI.
+  useEffect(() => {
+    const el = trackRef.current;
+    if (!el) return;
+    const effectiveWheelStep = wheelStep ?? (max - min >= 50 ? Math.max(step, 2) : step);
+
+    const handleWheel = (e: WheelEvent) => {
+      const rawDelta = Math.abs(e.deltaY) >= Math.abs(e.deltaX) ? -e.deltaY : e.deltaX;
+      if (rawDelta === 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+
+      const direction = rawDelta > 0 ? 1 : -1;
+      const next = snapValue(valueRef.current + direction * effectiveWheelStep);
+      if (next === valueRef.current) return;
+
+      valueRef.current = next;
+      lastValueRef.current = next;
+      onChangeRef.current(next);
+
+      if (wheelCommitTimerRef.current !== null) {
+        window.clearTimeout(wheelCommitTimerRef.current);
+      }
+      wheelCommitTimerRef.current = window.setTimeout(() => {
+        wheelCommitTimerRef.current = null;
+        onCommitRef.current?.(valueRef.current);
+      }, 180);
+    };
+
+    el.addEventListener("wheel", handleWheel, { passive: false });
+    return () => {
+      el.removeEventListener("wheel", handleWheel);
+      if (wheelCommitTimerRef.current !== null) {
+        window.clearTimeout(wheelCommitTimerRef.current);
+        wheelCommitTimerRef.current = null;
+      }
+    };
+  }, [max, min, snapValue, step, wheelStep]);
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
     const pageStep = Math.max(step, (max - min) / 10);

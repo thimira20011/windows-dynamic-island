@@ -1210,6 +1210,8 @@ mod tests {
             liquid_wave_enabled: true,
             command_shortcut: "ctrl+shift+space".into(),
             tab_bar_protection: TabBarProtection::ReserveTopSpace,
+            use_24_hour_clock: false,
+            use_fahrenheit: true,
             ..Default::default()
         };
         let saved = store.save_settings(&updated)?;

@@ -35,7 +35,7 @@ pub fn spawn_telemetry_worker(
             let mut sampler = PlatformSampler::new();
             let mut last_emitted: Option<EmittedSignature> = None;
             while !cancel.is_cancelled() {
-                if flags.is_hidden() || flags.is_stealth() {
+                if flags.is_sleeping() {
                     // Keep kernel baselines fresh silently so waking never spikes, emitting 0 IPC.
                     let _ = sampler.sample();
                     last_emitted = None;
@@ -45,13 +45,23 @@ pub fn spawn_telemetry_worker(
 
                 let expanded = flags.is_expanded();
                 let show_net = flags.show_network_speed.load(Ordering::Acquire);
+                let use_24h = flags.use_24_hour_clock();
                 let sample = sampler.sample();
                 let now = Local::now();
 
                 let cpu_clamped = sample.cpu_percent.clamp(0.0, 100.0);
                 let ram_clamped = sample.ram_percent.clamp(0.0, 100.0);
-                let time_short = now.format("%H:%M").to_string();
-                let time_full = now.format("%H:%M:%S").to_string();
+                let (time_short, time_full) = if use_24h {
+                    (
+                        now.format("%H:%M").to_string(),
+                        now.format("%H:%M:%S").to_string(),
+                    )
+                } else {
+                    (
+                        now.format("%-I:%M %p").to_string(),
+                        now.format("%-I:%M:%S %p").to_string(),
+                    )
+                };
 
                 let next = SystemTelemetry {
                     cpu_percent: cpu_clamped,

@@ -14,13 +14,16 @@ use crate::state::RuntimeFlags;
 
 pub type SharedAudioState = Arc<Mutex<AudioState>>;
 
-/// Commands sent from Tauri IPC to the WASAPI worker thread.
+/// Commands sent from Tauri IPC or native WASAPI callbacks to the audio worker thread.
 #[derive(Debug, Clone)]
 pub enum AudioCommand {
     Refresh,
     SetVolume(u8),
+    AdjustVolume(i8),
     ToggleMute,
+    ToggleMicMute,
     SetDefaultDevice(String),
+    ExternalVolumeChanged { volume_percent: u8, muted: bool },
 }
 
 /// Handle owned by Tauri state to inspect and control system audio.
@@ -50,7 +53,7 @@ pub fn spawn_audio_worker(
     let (tx, rx) = mpsc::channel::<AudioCommand>();
 
     #[cfg(windows)]
-    win32::spawn(app, Arc::clone(&state), flags, rx, cancel);
+    win32::spawn(app, Arc::clone(&state), flags, tx.clone(), rx, cancel);
 
     #[cfg(not(windows))]
     {
@@ -64,27 +67,78 @@ pub fn spawn_audio_worker(
 mod win32 {
     use std::ffi::c_void;
     use std::sync::Arc;
-    use std::sync::mpsc::{Receiver, RecvTimeoutError};
+    use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
     use std::time::{Duration, Instant};
 
-    use island_core::{AudioDevice, AudioState};
+    use island_core::{AudioDevice, AudioState, VolumeHudEvent};
     use tauri::{AppHandle, Emitter};
     use tokio_util::sync::CancellationToken;
     use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
-    use windows::Win32::Media::Audio::Endpoints::{IAudioEndpointVolume, IAudioMeterInformation};
+    use windows::Win32::Media::Audio::Endpoints::{
+        IAudioEndpointVolume, IAudioEndpointVolumeCallback, IAudioEndpointVolumeCallback_Impl,
+        IAudioMeterInformation,
+    };
     use windows::Win32::Media::Audio::{
-        DEVICE_STATE_ACTIVE, EDataFlow, ERole, IMMDeviceEnumerator, MMDeviceEnumerator,
-        eCommunications, eConsole, eMultimedia, eRender,
+        AUDIO_VOLUME_NOTIFICATION_DATA, DEVICE_STATE_ACTIVE, EDataFlow, ERole, IMMDeviceEnumerator,
+        MMDeviceEnumerator, eCapture, eCommunications, eConsole, eMultimedia, eRender,
     };
     use windows::Win32::System::Com::StructuredStorage::PropVariantToStringAlloc;
     use windows::Win32::System::Com::{
         CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
         CoUninitialize, STGM_READ,
     };
-    use windows::core::{GUID, HRESULT, Interface, PCWSTR, PWSTR};
+    use windows::core::{GUID, HRESULT, Interface, PCWSTR, PWSTR, implement};
 
     use super::{AudioCommand, SharedAudioState};
     use crate::state::RuntimeFlags;
+
+    /// Custom event-context GUID passed when *our own* Home slider updates volume, so the WASAPI
+    /// `OnNotify` callback ignores self-originated slider drags and only flashes the compact HUD
+    /// for hardware volume keys, headsets, and external apps.
+    const ISLAND_AUDIO_CTX_GUID: GUID = GUID::from_u128(0x9a4b_8c21_51f0_4d7a_8e61_2026_1209_2130);
+
+    #[implement(IAudioEndpointVolumeCallback)]
+    struct VolumeChangeCallback {
+        tx: Sender<AudioCommand>,
+    }
+
+    impl IAudioEndpointVolumeCallback_Impl for VolumeChangeCallback_Impl {
+        fn OnNotify(
+            &self,
+            pnotify: *mut AUDIO_VOLUME_NOTIFICATION_DATA,
+        ) -> windows::core::Result<()> {
+            if pnotify.is_null() {
+                return Ok(());
+            }
+            // SAFETY: Windows Audio Engine passes a valid `AUDIO_VOLUME_NOTIFICATION_DATA` pointer
+            // for the synchronous duration of `OnNotify`.
+            let data = unsafe { &*pnotify };
+            if data.guidEventContext == ISLAND_AUDIO_CTX_GUID {
+                return Ok(());
+            }
+            let volume_percent = (data.fMasterVolume.clamp(0.0, 1.0) * 100.0).round() as u8;
+            let muted = data.bMuted.as_bool();
+            let _ = self.tx.send(AudioCommand::ExternalVolumeChanged {
+                volume_percent,
+                muted,
+            });
+            Ok(())
+        }
+    }
+
+    struct VolumeNotifyGuard {
+        endpoint: IAudioEndpointVolume,
+        callback: IAudioEndpointVolumeCallback,
+    }
+
+    impl Drop for VolumeNotifyGuard {
+        fn drop(&mut self) {
+            // SAFETY: Paired with a successful `RegisterControlChangeNotify` on `self.endpoint`.
+            unsafe {
+                let _ = self.endpoint.UnregisterControlChangeNotify(&self.callback);
+            }
+        }
+    }
 
     // shortcut: uses Windows undocumented `CPolicyConfigClient` COM interface for default audio
     // output switching (standard approach used by EarTrumpet/SoundSwitch); upgrade if Microsoft
@@ -135,13 +189,14 @@ mod win32 {
         app: AppHandle,
         shared: SharedAudioState,
         flags: Arc<RuntimeFlags>,
+        tx: Sender<AudioCommand>,
         rx: Receiver<AudioCommand>,
         cancel: CancellationToken,
     ) {
         let res = std::thread::Builder::new()
             .name("island-wasapi-audio".into())
             .spawn(move || {
-                run_worker(&app, &shared, &flags, &rx, &cancel);
+                run_worker(&app, &shared, &flags, &tx, &rx, &cancel);
             });
 
         if let Err(err) = res {
@@ -149,10 +204,28 @@ mod win32 {
         }
     }
 
+    fn attach_volume_callback(
+        enumerator: &IMMDeviceEnumerator,
+        tx: &Sender<AudioCommand>,
+    ) -> Option<VolumeNotifyGuard> {
+        // SAFETY: Activating default render endpoint and registering COM callback on this MTA thread.
+        unsafe {
+            let dev = enumerator.GetDefaultAudioEndpoint(eRender, eConsole).ok()?;
+            let endpoint = dev
+                .Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None)
+                .ok()?;
+            let callback: IAudioEndpointVolumeCallback =
+                VolumeChangeCallback { tx: tx.clone() }.into();
+            endpoint.RegisterControlChangeNotify(&callback).ok()?;
+            Some(VolumeNotifyGuard { endpoint, callback })
+        }
+    }
+
     fn run_worker(
         app: &AppHandle,
         shared: &SharedAudioState,
         flags: &RuntimeFlags,
+        tx: &Sender<AudioCommand>,
         rx: &Receiver<AudioCommand>,
         cancel: &CancellationToken,
     ) {
@@ -173,6 +246,8 @@ mod win32 {
         let mut last_state_poll = Instant::now();
         let mut last_device_enum = Instant::now();
         let mut cached_meter: Option<IAudioMeterInformation> = activate_peak_meter(&enumerator);
+        let mut _vol_notify_guard: Option<VolumeNotifyGuard> =
+            attach_volume_callback(&enumerator, tx);
         let mut last_peak_emitted: f32 = 0.0;
 
         while !cancel.is_cancelled() {
@@ -187,6 +262,8 @@ mod win32 {
                 Ok(cmd) => {
                     let mut device_changed = false;
                     let mut enum_devices = false;
+                    let mut emit_hud: Option<VolumeHudEvent> = None;
+
                     match cmd {
                         AudioCommand::Refresh => {
                             enum_devices = true;
@@ -194,8 +271,20 @@ mod win32 {
                         AudioCommand::SetVolume(pct) => {
                             let _ = set_master_volume(&enumerator, pct);
                         }
+                        AudioCommand::AdjustVolume(delta) => {
+                            let cur = shared.lock().map(|g| g.volume_percent).unwrap_or(50);
+                            let next = (i16::from(cur) + i16::from(delta)).clamp(0, 100) as u8;
+                            let _ = set_master_volume(&enumerator, next);
+                            emit_hud = Some(VolumeHudEvent {
+                                volume_percent: next,
+                                muted: next == 0,
+                            });
+                        }
                         AudioCommand::ToggleMute => {
                             let _ = toggle_mute(&enumerator);
+                        }
+                        AudioCommand::ToggleMicMute => {
+                            let _ = toggle_mic_mute(&enumerator);
                         }
                         AudioCommand::SetDefaultDevice(id) => {
                             let is_known_device = shared
@@ -213,24 +302,42 @@ mod win32 {
                                 enum_devices = true;
                             }
                         }
+                        AudioCommand::ExternalVolumeChanged {
+                            volume_percent,
+                            muted,
+                        } => {
+                            if !flags.is_expanded()
+                                && !flags.is_hidden()
+                                && !flags.is_screen_locked()
+                            {
+                                emit_hud = Some(VolumeHudEvent {
+                                    volume_percent,
+                                    muted,
+                                });
+                            }
+                        }
                     }
+
                     let cached_devs = shared.lock().map(|g| g.devices.clone()).unwrap_or_default();
-                    publish_if_changed(
-                        app,
-                        shared,
-                        read_audio_state(&enumerator, enum_devices, &cached_devs),
-                    );
+                    let updated = read_audio_state(&enumerator, enum_devices, &cached_devs);
+                    publish_if_changed(app, shared, updated);
+
+                    if let Some(hud) = emit_hud {
+                        let _ = app.emit("island://volume-hud", hud);
+                    }
+
                     last_state_poll = Instant::now();
                     if enum_devices {
                         last_device_enum = Instant::now();
                     }
                     if device_changed {
                         cached_meter = activate_peak_meter(&enumerator);
+                        _vol_notify_guard = attach_volume_callback(&enumerator, tx);
                     }
                 }
                 Err(RecvTimeoutError::Timeout) => {
                     if last_state_poll.elapsed() >= Duration::from_millis(3000) {
-                        if !flags.is_hidden() {
+                        if !flags.is_hidden() && !flags.is_screen_locked() {
                             let (prev_id, cached_devs) = shared
                                 .lock()
                                 .map(|g| (g.default_device_id.clone(), g.devices.clone()))
@@ -250,6 +357,7 @@ mod win32 {
                             publish_if_changed(app, shared, final_state);
                             if changed_dev || cached_meter.is_none() {
                                 cached_meter = activate_peak_meter(&enumerator);
+                                _vol_notify_guard = attach_volume_callback(&enumerator, tx);
                             }
                         }
                         last_state_poll = Instant::now();
@@ -345,6 +453,12 @@ mod win32 {
             }
         }
 
+        // Query default microphone (capture) mute state cleanly without enumerating capture devices.
+        if let Some(mic_muted) = read_default_mic_mute(enumerator) {
+            state.has_mic = true;
+            state.mic_muted = mic_muted;
+        }
+
         if !enum_devices && !cached_devices.is_empty() {
             state.devices = cached_devices
                 .iter()
@@ -417,15 +531,43 @@ mod win32 {
         trimmed.to_owned()
     }
 
+    fn default_capture_volume(enumerator: &IMMDeviceEnumerator) -> Option<IAudioEndpointVolume> {
+        // SAFETY: Read-only default capture endpoint lookup on this MTA thread.
+        unsafe {
+            let dev = enumerator
+                .GetDefaultAudioEndpoint(eCapture, eCommunications)
+                .or_else(|_| enumerator.GetDefaultAudioEndpoint(eCapture, eConsole))
+                .ok()?;
+            dev.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None).ok()
+        }
+    }
+
+    fn read_default_mic_mute(enumerator: &IMMDeviceEnumerator) -> Option<bool> {
+        let ep = default_capture_volume(enumerator)?;
+        // SAFETY: `ep` is a live `IAudioEndpointVolume` for the default capture device.
+        unsafe { ep.GetMute().ok().map(windows::core::BOOL::as_bool) }
+    }
+
+    fn toggle_mic_mute(enumerator: &IMMDeviceEnumerator) -> windows::core::Result<()> {
+        if let Some(ep) = default_capture_volume(enumerator) {
+            // SAFETY: `ep` is a live capture `IAudioEndpointVolume` on this MTA thread.
+            unsafe {
+                let cur = ep.GetMute()?.as_bool();
+                ep.SetMute(!cur, &ISLAND_AUDIO_CTX_GUID)?;
+            }
+        }
+        Ok(())
+    }
+
     fn set_master_volume(enumerator: &IMMDeviceEnumerator, pct: u8) -> windows::core::Result<()> {
         // SAFETY: `enumerator` and activated `IAudioEndpointVolume` live on this MTA thread.
         unsafe {
             let dev = enumerator.GetDefaultAudioEndpoint(eRender, eConsole)?;
             let ep_vol = dev.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None)?;
             let scalar = f32::from(pct.min(100)) / 100.0;
-            ep_vol.SetMasterVolumeLevelScalar(scalar, std::ptr::null())?;
+            ep_vol.SetMasterVolumeLevelScalar(scalar, &ISLAND_AUDIO_CTX_GUID)?;
             if pct > 0 {
-                let _ = ep_vol.SetMute(false, std::ptr::null());
+                let _ = ep_vol.SetMute(false, &ISLAND_AUDIO_CTX_GUID);
             }
         }
         Ok(())
@@ -437,7 +579,7 @@ mod win32 {
             let dev = enumerator.GetDefaultAudioEndpoint(eRender, eConsole)?;
             let ep_vol = dev.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None)?;
             let cur = ep_vol.GetMute()?.as_bool();
-            ep_vol.SetMute(!cur, std::ptr::null())?;
+            ep_vol.SetMute(!cur, &ISLAND_AUDIO_CTX_GUID)?;
         }
         Ok(())
     }

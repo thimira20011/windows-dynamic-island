@@ -47,7 +47,7 @@ pub use types::{
     HitRect, IslandSettings, MediaCommand, MediaSnapshot, MonitorDescriptor, NoteFolder, NoteId,
     NoteItem, OledCareSettings, OledIdleBehavior, PinnedApp, PlaybackStatus, ReminderId,
     ReminderItem, ShelfItem, SurfaceMaterial, SystemTelemetry, TabBarProtection, TabId, ThemeMode,
-    TimerSnapshot,
+    TimerSnapshot, VolumeHudEvent,
 };
 pub use updater::{
     InstallKind, UpdateInfo, check_latest_release, detect_install_kind_from_path, is_newer_semver,

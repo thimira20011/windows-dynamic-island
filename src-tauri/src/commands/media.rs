@@ -29,8 +29,28 @@ pub fn set_audio_volume(percent: u8, state: State<'_, AppState>) {
     reason = "tauri::command macro requires owned command parameters"
 )]
 #[tauri::command]
+pub fn adjust_audio_volume(delta: i8, state: State<'_, AppState>) {
+    state
+        .audio
+        .send(AudioCommand::AdjustVolume(delta.clamp(-25, 25)));
+}
+
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "tauri::command macro requires owned command parameters"
+)]
+#[tauri::command]
 pub fn toggle_audio_mute(state: State<'_, AppState>) {
     state.audio.send(AudioCommand::ToggleMute);
+}
+
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "tauri::command macro requires owned command parameters"
+)]
+#[tauri::command]
+pub fn toggle_mic_mute(state: State<'_, AppState>) {
+    state.audio.send(AudioCommand::ToggleMicMute);
 }
 
 #[expect(

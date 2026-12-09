@@ -38,7 +38,9 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [target.'cfg(windows)'.dependencies]
+webview2-com = "0.39"
 windows-core = "0.101"
+windows-core-wv2 = { package = "windows-core", version = "0.62" }
 windows = { version = "0.101", features = [
     "Devices_Radios",
     "Foundation",

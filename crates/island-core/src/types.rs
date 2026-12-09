@@ -169,6 +169,12 @@ pub struct IslandSettings {
     /// Strategy for preventing the top-center pill from covering or intercepting browser tabs.
     #[serde(default)]
     pub tab_bar_protection: TabBarProtection,
+    /// Display 24-hour (`21:05`) vs 12-hour (`9:05 PM`) clock formatting.
+    #[serde(default = "default_true")]
+    pub use_24_hour_clock: bool,
+    /// Display Weather temperatures in Fahrenheit (`°F`) instead of Celsius (`°C`).
+    #[serde(default)]
+    pub use_fahrenheit: bool,
 }
 
 const fn default_scale() -> f32 {
@@ -210,6 +216,8 @@ impl Default for IslandSettings {
             follow_system_theme: false,
             auto_check_updates: true,
             tab_bar_protection: TabBarProtection::SmartDodge,
+            use_24_hour_clock: true,
+            use_fahrenheit: false,
         }
     }
 }
@@ -316,16 +324,30 @@ pub struct AudioDevice {
     pub is_default: bool,
 }
 
-/// Live Windows WASAPI master volume and output device snapshot.
+/// Live Windows WASAPI master volume, microphone mute, and output device snapshot.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AudioState {
     /// Volume percentage `0..=100`.
     pub volume_percent: u8,
     pub muted: bool,
+    /// True when the default capture (microphone) endpoint is muted.
+    #[serde(default)]
+    pub mic_muted: bool,
+    /// True when Windows reports an active default capture (microphone) endpoint.
+    #[serde(default)]
+    pub has_mic: bool,
     pub default_device_id: Option<String>,
     pub default_device_name: String,
     pub devices: Vec<AudioDevice>,
+}
+
+/// Transient compact-pill Volume HUD event triggered by hardware keys or pill scroll wheel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VolumeHudEvent {
+    pub volume_percent: u8,
+    pub muted: bool,
 }
 
 /// Local clipboard history entry persisted in SQLite.
@@ -538,6 +560,8 @@ mod tests {
         assert!(parsed.oled_care.pixel_shift);
         assert_eq!(parsed.character, CharacterStyle::Cat);
         assert_eq!(parsed.tab_bar_protection, TabBarProtection::SmartDodge);
+        assert!(parsed.use_24_hour_clock);
+        assert!(!parsed.use_fahrenheit);
         Ok(())
     }
 }

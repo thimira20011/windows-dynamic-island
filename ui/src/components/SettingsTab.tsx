@@ -1,6 +1,7 @@
 import {
   ArrowUpDown,
   Cat,
+  Clock,
   Download,
   ExternalLink,
   Keyboard,
@@ -13,6 +14,7 @@ import {
   RefreshCw,
   ShieldCheck,
   Sparkles,
+  Thermometer,
   Waves,
 } from "lucide-react";
 import { useEffect, useState } from "react";
@@ -211,6 +213,7 @@ export function SettingsTab({
             min={0.25}
             max={0.96}
             step={0.01}
+            wheelStep={0.04}
             ariaLabel="Liquid Glass Opacity"
             accentColor="var(--island-accent-dynamic)"
             onChange={(nextOpacity) => {
@@ -330,6 +333,7 @@ export function SettingsTab({
             min={0.85}
             max={1.15}
             step={0.05}
+            wheelStep={0.05}
             ariaLabel="Island Scale"
             accentColor="var(--island-accent-dynamic)"
             onChange={(nextScale) => setScaleDraft(nextScale)}
@@ -466,6 +470,67 @@ export function SettingsTab({
             </div>
           </div>
 
+          {/* Compact Clock (24h/12h) & Temperature (°C/°F) format selectors */}
+          <div className="flex items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1.5 text-[12px] font-medium">
+              <Clock className="h-3.5 w-3.5 text-[var(--island-text-secondary)]" strokeWidth={1.75} />
+              Clock & Temp
+            </span>
+            <div className="flex items-center gap-1.5">
+              <div
+                className="flex rounded-full p-0.5"
+                style={{ backgroundColor: "var(--island-trough)" }}
+              >
+                {([true, false] as const).map((is24h) => (
+                  <button
+                    key={is24h ? "24h" : "12h"}
+                    type="button"
+                    onClick={() => patch({ use24HourClock: is24h })}
+                    className="island-focus-ring cursor-pointer rounded-full px-2 py-0.5 text-[10.5px] font-semibold"
+                    style={{
+                      backgroundColor:
+                        settings.use24HourClock === is24h
+                          ? "var(--island-surface-active)"
+                          : "transparent",
+                      color:
+                        settings.use24HourClock === is24h
+                          ? "var(--island-text-primary)"
+                          : "var(--island-text-secondary)",
+                    }}
+                  >
+                    {is24h ? "24h" : "12h"}
+                  </button>
+                ))}
+              </div>
+              <div
+                className="flex rounded-full p-0.5"
+                style={{ backgroundColor: "var(--island-trough)" }}
+              >
+                {([false, true] as const).map((useF) => (
+                  <button
+                    key={useF ? "F" : "C"}
+                    type="button"
+                    onClick={() => patch({ useFahrenheit: useF })}
+                    className="island-focus-ring inline-flex cursor-pointer items-center gap-0.5 rounded-full px-2 py-0.5 text-[10.5px] font-semibold"
+                    style={{
+                      backgroundColor:
+                        settings.useFahrenheit === useF
+                          ? "var(--island-surface-active)"
+                          : "transparent",
+                      color:
+                        settings.useFahrenheit === useF
+                          ? "var(--island-text-primary)"
+                          : "var(--island-text-secondary)",
+                    }}
+                  >
+                    <Thermometer className="h-2.5 w-2.5 opacity-75" />
+                    {useF ? "°F" : "°C"}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+
           <ToggleRow
             icon={<ArrowUpDown className="h-3.5 w-3.5" strokeWidth={1.75} />}
             label="Network Speed (↓/↑)"
@@ -555,7 +620,7 @@ export function SettingsTab({
                 <div className="font-mono-tabular text-[11px] font-semibold text-[var(--island-text-primary)]">
                   {updateInfo?.updateAvailable
                     ? `Update v${updateInfo.latestVersion} ready`
-                    : `v${updateInfo?.currentVersion ?? "1.2.0"} · Up to date`}
+                    : `v${updateInfo?.currentVersion ?? "1.2.1"} · Up to date`}
                 </div>
                 {updateInfo?.updateAvailable && updateInfo.notesSummary && (
                   <div className="truncate text-[10.5px] text-[var(--island-text-muted)]">

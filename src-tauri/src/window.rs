@@ -96,6 +96,17 @@ pub fn trim_process_working_set() {
     win32::trim_working_set();
 }
 
+/// Hints Chromium/WebView2 (`ICoreWebView2_19::SetMemoryUsageTargetLevel`) to switch between
+/// `Low` (aggressive V8/Skia cache release while tucked/stealth/hidden/locked) and `Normal`.
+pub fn set_webview_memory_low(app: &AppHandle, low: bool) {
+    #[cfg(windows)]
+    win32::set_webview_memory_target_low(app, low);
+    #[cfg(not(windows))]
+    {
+        let _ = (app, low);
+    }
+}
+
 /// Synchronously unregisters any active Windows `SHAppBarMessage` top-edge work-area reservation.
 /// Safe and idempotent to invoke from shutdown handlers, tray exit, updater handover, and `Drop`.
 pub fn cleanup_appbar() {
@@ -145,11 +156,11 @@ mod win32 {
     use std::ffi::c_void;
     use std::mem::{size_of, size_of_val};
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicIsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
     use std::time::{Duration, Instant};
 
     use island_core::{HitRect, MonitorDescriptor, TabBarProtection};
-    use tauri::{AppHandle, Emitter};
+    use tauri::{AppHandle, Emitter, Manager};
     use tokio_util::sync::CancellationToken;
     use windows::Win32::Foundation::{
         CloseHandle, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
@@ -171,7 +182,7 @@ mod win32 {
     use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_MENU};
     use windows::Win32::UI::Shell::{
         ABE_TOP, ABM_NEW, ABM_QUERYPOS, ABM_REMOVE, ABM_SETPOS, APPBARDATA, QUNS_BUSY,
-        QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN, SHAppBarMessage,
+        QUNS_NOT_PRESENT, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN, SHAppBarMessage,
         SHQueryUserNotificationState,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
@@ -205,6 +216,38 @@ mod win32 {
     const APPBAR_CALLBACK_MSG: u32 = 0x8000 + 42;
 
     static ACTIVE_APPBAR_HWND: AtomicIsize = AtomicIsize::new(0);
+    static WEBVIEW_LOW_MEMORY: AtomicBool = AtomicBool::new(false);
+
+    /// Switches Chromium/WebView2 memory target between `LOW` (when hidden/tucked/locked) and `NORMAL`.
+    pub fn set_webview_memory_target_low(app: &AppHandle, low: bool) {
+        if WEBVIEW_LOW_MEMORY.swap(low, Ordering::AcqRel) == low {
+            return;
+        }
+        let Some(win) = app.get_webview_window("island") else {
+            return;
+        };
+        let _ = win.with_webview(move |wv| {
+            use webview2_com::Microsoft::Web::WebView2::Win32::{
+                COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
+                COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL, ICoreWebView2_19,
+            };
+            use windows_core_wv2::Interface as _;
+            // SAFETY: Executing on the owning WebView2 UI thread; `cast::<ICoreWebView2_19>()`
+            // gracefully returns `Err` on older runtimes without `ICoreWebView2_19`.
+            unsafe {
+                if let Ok(core_wv) = wv.controller().CoreWebView2()
+                    && let Ok(wv19) = core_wv.cast::<ICoreWebView2_19>()
+                {
+                    let target = if low {
+                        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
+                    } else {
+                        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
+                    };
+                    let _ = wv19.SetMemoryUsageTargetLevel(target);
+                }
+            }
+        });
+    }
 
     struct ProcessHandleGuard(HANDLE);
 
@@ -671,8 +714,24 @@ mod win32 {
                 }
             }
 
-            // 4. Verified, debounced same-monitor fullscreen auto-hide check.
+            // 4. Verified, debounced same-monitor fullscreen auto-hide & lock-screen sleep check.
             if last_fullscreen_check.elapsed() >= FULLSCREEN_POLL_INTERVAL {
+                let locked = query_shell_notify_state() == ShellNotifyState::ScreenLocked;
+                let was_locked = flags.screen_locked.swap(locked, Ordering::AcqRel);
+                if locked != was_locked {
+                    if locked {
+                        set_webview_memory_target_low(app, true);
+                        trim_working_set();
+                    } else if !hidden_for_fullscreen && !flags.is_stealth() {
+                        set_webview_memory_target_low(app, false);
+                    }
+                }
+                if locked {
+                    last_fullscreen_check = Instant::now();
+                    std::thread::sleep(Duration::from_millis(500));
+                    continue;
+                }
+
                 let detected_fullscreen = auto_hide
                     && !last_hover
                     && !want_typing
@@ -695,6 +754,10 @@ mod win32 {
                     flags.island_hidden.store(should_hide, Ordering::Release);
                     set_overlay_visibility_on_ui_thread(app, hwnd, !should_hide);
                     let _ = app.emit("island://fullscreen-hidden", should_hide);
+                    set_webview_memory_target_low(
+                        app,
+                        should_hide || (!flags.is_expanded() && flags.is_stealth()),
+                    );
                     if should_hide {
                         if last_dodged {
                             last_dodged = false;
@@ -706,8 +769,12 @@ mod win32 {
                 last_fullscreen_check = Instant::now();
             }
 
-            if hidden_for_fullscreen {
-                std::thread::sleep(Duration::from_millis(200));
+            if hidden_for_fullscreen || flags.is_screen_locked() {
+                std::thread::sleep(Duration::from_millis(if flags.is_screen_locked() {
+                    500
+                } else {
+                    200
+                }));
                 continue;
             }
 
@@ -1313,6 +1380,7 @@ mod win32 {
     fn query_shell_notify_state() -> ShellNotifyState {
         // SAFETY: `SHQueryUserNotificationState` is a stateless Windows shell query.
         match unsafe { SHQueryUserNotificationState() } {
+            Ok(state) if state == QUNS_NOT_PRESENT => ShellNotifyState::ScreenLocked,
             Ok(state)
                 if state == QUNS_RUNNING_D3D_FULL_SCREEN || state == QUNS_PRESENTATION_MODE =>
             {
@@ -1343,6 +1411,7 @@ struct Bounds {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ShellNotifyState {
+    ScreenLocked,
     ExclusiveD3dOrPresentation,
     Busy,
     Normal,

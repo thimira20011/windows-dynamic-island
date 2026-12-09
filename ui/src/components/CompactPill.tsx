@@ -10,17 +10,21 @@ import {
   Disc3,
   Inbox,
   Mic,
+  MicOff,
   Pause,
   Play,
   ShieldCheck,
   Square,
+  Volume2,
+  VolumeX,
 } from "lucide-react";
-import { memo } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import type {
   Activity,
   CharacterStyle,
   MediaSnapshot,
   SystemTelemetry,
+  VolumeHudEvent,
   WeatherSnapshot,
 } from "../types";
 import { PillCharacter } from "./PillCharacter";
@@ -30,6 +34,10 @@ interface CompactPillProps {
   media: MediaSnapshot;
   telemetry: SystemTelemetry;
   weather: WeatherSnapshot | null;
+  volumeHud: VolumeHudEvent | null;
+  audioPeakRef: React.RefObject<number>;
+  micMuted: boolean;
+  useFahrenheit: boolean;
   character: CharacterStyle;
   accentHex: string;
   hovered: boolean;
@@ -41,6 +49,131 @@ interface CompactPillProps {
   pixelShift: { x: number; y: number };
   onStopRecording: () => void;
   onTogglePlayPause?: () => void;
+}
+
+function formatPillTemp(tempC: number, useFahrenheit: boolean): string {
+  const val = useFahrenheit ? (tempC * 9) / 5 + 32 : tempC;
+  return `${Math.round(val)}°`;
+}
+
+/** Gently scrolls overflowing song titles or synced lyrics inside the compact pill. */
+function PillMarquee({ text, active }: { text: string; active: boolean }) {
+  const boxRef = useRef<HTMLDivElement | null>(null);
+  const textRef = useRef<HTMLSpanElement | null>(null);
+  const [overflowPx, setOverflowPx] = useState(0);
+
+  useEffect(() => {
+    const box = boxRef.current;
+    const span = textRef.current;
+    if (!box || !span) return;
+    const extra = Math.ceil(span.scrollWidth - box.clientWidth);
+    setOverflowPx(extra > 4 ? extra + 8 : 0);
+  }, [text]);
+
+  const animate = active && overflowPx > 0;
+  const durSecs = Math.max(6, Math.min(18, 4.5 + overflowPx / 18));
+
+  return (
+    <div
+      ref={boxRef}
+      className={`min-w-0 flex-1 overflow-hidden text-[12px] font-semibold tracking-[-0.01em] text-[var(--island-text-primary)] ${
+        overflowPx > 0 ? "pill-fade-mask" : ""
+      }`}
+    >
+      <span
+        ref={textRef}
+        className={animate ? "pill-marquee-anim" : "block truncate"}
+        style={
+          animate
+            ? ({
+                "--marquee-dist": `-${overflowPx}px`,
+                "--marquee-dur": `${durSecs.toFixed(1)}s`,
+              } as React.CSSProperties)
+            : undefined
+        }
+      >
+        {text}
+      </span>
+    </div>
+  );
+}
+
+/** 4-bar compact pill equalizer driven directly by real WASAPI audio peaks (zero React re-renders). */
+function LiveEqBars({
+  audioPeakRef,
+  accentHex,
+  active,
+}: {
+  audioPeakRef: React.RefObject<number>;
+  accentHex: string;
+  active: boolean;
+}) {
+  const barRefs = useRef<Array<HTMLSpanElement | null>>([null, null, null, null]);
+
+  useEffect(() => {
+    const setStatic = (scale: number) => {
+      for (const el of barRefs.current) {
+        if (el) el.style.transform = `scaleY(${scale.toFixed(2)})`;
+      }
+    };
+
+    const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (!active || reducedMotion) {
+      setStatic(active ? 0.6 : 0.25);
+      return;
+    }
+
+    let rafId = 0;
+    let lastDraw = 0;
+    let smoothPeak = 0.2;
+    const weights = [0.78, 1.0, 0.88, 0.68];
+    const speeds = [0.0085, 0.0112, 0.0094, 0.0076];
+    const offsets = [0.4, 1.7, 3.1, 4.6];
+
+    const frame = (now: number) => {
+      if (now - lastDraw >= 42) {
+        lastDraw = now;
+        const rawPeak = Math.max(0, Math.min(1, audioPeakRef.current ?? 0));
+        // Blend fast attack & gentle release so real beats pop without jittering.
+        const alpha = rawPeak > smoothPeak ? 0.55 : 0.22;
+        smoothPeak += (rawPeak - smoothPeak) * alpha;
+        const energy = smoothPeak > 0.012 ? Math.min(1, smoothPeak * 1.45) : 0;
+
+        for (let i = 0; i < 4; i++) {
+          const el = barRefs.current[i];
+          if (!el) continue;
+          const wave = 0.5 + 0.5 * Math.sin(now * speeds[i] + offsets[i]);
+          const h = energy > 0 ? 0.22 + energy * weights[i] * (0.45 + 0.55 * wave) : 0.22;
+          el.style.transform = `scaleY(${Math.min(1, h).toFixed(3)})`;
+        }
+      }
+      rafId = requestAnimationFrame(frame);
+    };
+
+    rafId = requestAnimationFrame(frame);
+    return () => {
+      if (rafId) cancelAnimationFrame(rafId);
+    };
+  }, [active, audioPeakRef]);
+
+  return (
+    <div className="flex h-3.5 items-end gap-[2px]" aria-hidden="true">
+      {[0, 1, 2, 3].map((idx) => (
+        <span
+          key={idx}
+          ref={(el) => {
+            barRefs.current[idx] = el;
+          }}
+          className="h-3 w-[2.5px] rounded-full"
+          style={{
+            backgroundColor: accentHex,
+            transformOrigin: "bottom center",
+            transform: "scaleY(0.25)",
+          }}
+        />
+      ))}
+    </div>
+  );
 }
 
 function formatPillClock(secs: number): string {
@@ -63,6 +196,10 @@ export const CompactPill = memo(function CompactPill({
   media,
   telemetry,
   weather,
+  volumeHud,
+  audioPeakRef,
+  micMuted,
+  useFahrenheit,
   character,
   accentHex,
   hovered,
@@ -80,6 +217,48 @@ export const CompactPill = memo(function CompactPill({
     opacity: oledDimmed ? 0.36 : 1,
     transition: "transform 900ms ease-in-out, opacity 500ms ease-out",
   };
+
+  // -2. Transient Hardware / Scroll-Wheel Volume HUD
+  if (volumeHud) {
+    const pct = volumeHud.muted ? 0 : Math.max(0, Math.min(100, volumeHud.volumePercent));
+    const isMuted = volumeHud.muted || pct === 0;
+    return (
+      <div
+        key="pill-volume-hud"
+        className="pill-swap-enter flex h-full w-full items-center gap-2.5 px-4"
+        style={shiftStyle}
+      >
+        {isMuted ? (
+          <VolumeX
+            className="h-3.5 w-3.5 shrink-0"
+            style={{ color: "var(--island-danger)" }}
+            strokeWidth={2.1}
+          />
+        ) : (
+          <Volume2
+            className="h-3.5 w-3.5 shrink-0"
+            style={{ color: accentHex }}
+            strokeWidth={2.1}
+          />
+        )}
+        <div
+          className="relative h-[5px] flex-1 overflow-hidden rounded-full"
+          style={{ backgroundColor: "var(--island-track)" }}
+        >
+          <div
+            className="h-full rounded-full transition-[width] duration-90 ease-out"
+            style={{
+              width: `${pct}%`,
+              backgroundColor: isMuted ? "var(--island-danger)" : accentHex,
+            }}
+          />
+        </div>
+        <span className="font-mono-tabular w-9 text-right text-[11.5px] font-semibold text-[var(--island-text-primary)]">
+          {isMuted ? "Mute" : `${pct}%`}
+        </span>
+      </div>
+    );
+  }
 
   // -1. Live Screen Recording HUD (highest priority)
   if (activity.kind === "screenRecording") {
@@ -354,16 +533,22 @@ export const CompactPill = memo(function CompactPill({
               <Disc3 className="h-3.5 w-3.5" strokeWidth={2} />
             </div>
           )}
-          <span
-            className={`min-w-0 flex-1 truncate text-[12px] font-semibold tracking-[-0.01em] text-[var(--island-text-primary)] ${
-              labelText.length > 22 ? "pill-fade-mask" : ""
-            }`}
-          >
-            {labelText}
-          </span>
+          <PillMarquee text={labelText} active={isPlaying && !paused && !oledDimmed} />
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
+          {micMuted && (
+            <span
+              className="flex h-4.5 w-4.5 items-center justify-center rounded-full"
+              style={{
+                backgroundColor: "var(--island-badge-danger-bg)",
+                color: "var(--island-danger)",
+              }}
+              title="Microphone muted"
+            >
+              <MicOff className="h-2.5 w-2.5" strokeWidth={2.3} />
+            </span>
+          )}
           {media.canPlayPause && onTogglePlayPause && (
             <button
               type="button"
@@ -386,27 +571,11 @@ export const CompactPill = memo(function CompactPill({
           <span className="font-mono-tabular text-[11px] text-[var(--island-text-secondary)]">
             {telemetry.timeShort}
           </span>
-          <div className="flex h-3.5 items-end gap-[2px]" aria-hidden="true">
-            {[
-              { dur: "620ms", delay: "0ms" },
-              { dur: "780ms", delay: "140ms" },
-              { dur: "540ms", delay: "260ms" },
-              { dur: "710ms", delay: "90ms" },
-            ].map((bar, idx) => (
-              <span
-                key={idx}
-                className={paused ? "w-[2.5px] rounded-full" : "eq-bar-anim w-[2.5px] rounded-full"}
-                style={
-                  {
-                    height: paused ? "7px" : "12px",
-                    backgroundColor: accentHex,
-                    "--eq-dur": bar.dur,
-                    "--eq-delay": bar.delay,
-                  } as React.CSSProperties
-                }
-              />
-            ))}
-          </div>
+          <LiveEqBars
+            audioPeakRef={audioPeakRef}
+            accentHex={accentHex}
+            active={isPlaying && !paused}
+          />
         </div>
       </div>
     );
@@ -435,12 +604,24 @@ export const CompactPill = memo(function CompactPill({
         </span>
         {weather && !showNetworkSpeed && (
           <span className="font-mono-tabular text-[11px] text-[var(--island-text-secondary)]">
-            {Math.round(weather.tempC)}°
+            {formatPillTemp(weather.tempC, useFahrenheit)}
           </span>
         )}
       </div>
 
       <div className="flex shrink-0 items-center gap-2 whitespace-nowrap text-[11px] text-[var(--island-text-secondary)]">
+        {micMuted && (
+          <span
+            className="inline-flex items-center gap-0.5 rounded-full px-1.5 py-[1px] text-[10px] font-bold"
+            style={{
+              backgroundColor: "var(--island-badge-danger-bg)",
+              color: "var(--island-badge-danger-fg)",
+            }}
+            title="Microphone muted"
+          >
+            <MicOff className="h-2.5 w-2.5" strokeWidth={2.3} />
+          </span>
+        )}
         {showNetworkSpeed && (
           <span className="font-mono-tabular inline-flex items-center gap-1.5 text-[10.5px]">
             <span

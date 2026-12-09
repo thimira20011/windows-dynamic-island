@@ -340,9 +340,30 @@ body,
   animation: pill-swap-enter 190ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
+@keyframes pill-marquee {
+  0%,
+  18% {
+    transform: translate3d(0, 0, 0);
+  }
+  58%,
+  72% {
+    transform: translate3d(var(--marquee-dist, 0px), 0, 0);
+  }
+  100% {
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.pill-marquee-anim {
+  display: inline-block;
+  white-space: nowrap;
+  animation: pill-marquee var(--marquee-dur, 9s) ease-in-out infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .tab-enter,
-  .pill-swap-enter {
+  .pill-swap-enter,
+  .pill-marquee-anim {
     animation: none;
   }
   .eq-bar-anim {

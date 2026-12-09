@@ -1714,7 +1714,7 @@ checksum = "007d6e6b91097094791302ccc6cd0588e0700ddac5c6829035bcd71eff4dc433"
 
 [[package]]
 name = "island-core"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -4654,7 +4654,7 @@ dependencies = [
 
 [[package]]
 name = "windows-dynamic-island"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -4672,8 +4672,10 @@ dependencies = [
  "tokio-util",
  "tracing",
  "tracing-subscriber",
+ "webview2-com",
  "windows 0.101.0",
  "windows-core 0.101.0",
+ "windows-core 0.62.2",
 ]
 
 [[package]]

@@ -6,6 +6,8 @@ import {
   Crop,
   Disc3,
   Eraser,
+  Mic,
+  MicOff,
   Monitor,
   Music2,
   Pause,
@@ -22,7 +24,7 @@ import {
   Volume2,
   VolumeX,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import type {
   AudioState,
   MediaCommand,
@@ -32,6 +34,7 @@ import type {
 } from "../types";
 import { FluidSlider } from "./FluidSlider";
 import { NetworkSparkline } from "./NetworkSparkline";
+import { WavyMediaProgress } from "./WavyMediaProgress";
 
 interface HomeTabProps {
   media: MediaSnapshot;
@@ -46,9 +49,9 @@ interface HomeTabProps {
   showNetworkSpeed: boolean;
   isRecording: boolean;
   onMediaCommand: (cmd: MediaCommand) => void;
-  onSeekMedia: (positionSecs: number) => void;
   onSetVolume: (pct: number) => void;
   onToggleMute: () => void;
+  onToggleMicMute: () => void;
   onSelectAudioDevice: (id: string) => void;
   onQuickAction: (actionId: QuickActionId) => void;
   onPinApp: () => void;
@@ -117,9 +120,9 @@ export function HomeTab({
   showNetworkSpeed,
   isRecording,
   onMediaCommand,
-  onSeekMedia,
   onSetVolume,
   onToggleMute,
+  onToggleMicMute,
   onSelectAudioDevice,
   onQuickAction,
   onPinApp,
@@ -127,12 +130,7 @@ export function HomeTab({
   onRemoveApp,
 }: HomeTabProps) {
   const [deviceMenuOpen, setDeviceMenuOpen] = useState(false);
-  const [scrubSecs, setScrubSecs] = useState<number | null>(null);
   const [peekTelemetry, setPeekTelemetry] = useState(false);
-
-  useEffect(() => {
-    setScrubSecs(null);
-  }, [media.title, media.artist]);
 
   const isPlaying = media.status === "playing";
   const hasSession =
@@ -144,7 +142,6 @@ export function HomeTab({
 
   const duration = media.durationSecs > 0 ? media.durationSecs : 0;
   const clampedPos = duration > 0 ? Math.min(duration, Math.max(0, livePositionSecs)) : 0;
-  const displayPos = scrubSecs !== null ? Math.min(duration, Math.max(0, scrubSecs)) : clampedPos;
 
   return (
     <div className="tab-enter flex flex-col gap-2.5">
@@ -209,26 +206,18 @@ export function HomeTab({
                 </div>
               </div>
 
-              {/* Fluid Scrubbable Timeline */}
+              {/* YouTube-Music-Style Animated Wavy Visual Progress Bar */}
               {duration > 0 && (
                 <div className="mt-2 flex flex-col gap-0.5">
-                  <FluidSlider
-                    value={displayPos}
-                    min={0}
-                    max={duration}
-                    step={1}
-                    ariaLabel="Track progress"
+                  <WavyMediaProgress
+                    positionSecs={clampedPos}
+                    durationSecs={duration}
+                    isPlaying={isPlaying}
                     accentColor={accentHex}
-                    onChange={(nextSecs) => setScrubSecs(nextSecs)}
-                    onCommit={(finalSecs) => {
-                      const target = Math.round(finalSecs);
-                      setScrubSecs(null);
-                      onSeekMedia(target);
-                    }}
                   />
                   <div className="font-mono-tabular -mt-0.5 flex justify-between text-[10.5px] text-[var(--island-text-muted)]">
-                    <span>{formatClock(displayPos)}</span>
-                    <span>-{formatClock(Math.max(0, duration - displayPos))}</span>
+                    <span>{formatClock(clampedPos)}</span>
+                    <span>-{formatClock(Math.max(0, duration - clampedPos))}</span>
                   </div>
                 </div>
               )}
@@ -416,6 +405,33 @@ export function HomeTab({
             <span className="font-mono-tabular w-6 text-right text-[11px] font-medium text-[var(--island-text-secondary)]">
               {audio.muted ? 0 : audio.volumePercent}
             </span>
+
+            {audio.hasMic && (
+              <button
+                type="button"
+                onClick={onToggleMicMute}
+                className="island-focus-ring flex h-[26px] w-[26px] shrink-0 cursor-pointer items-center justify-center rounded-[8px] transition-colors hover:bg-[var(--island-surface-hover)] active:scale-90"
+                style={{
+                  backgroundColor: audio.micMuted
+                    ? "var(--island-badge-danger-bg)"
+                    : "var(--island-surface-active)",
+                  border: audio.micMuted
+                    ? "1px solid var(--island-badge-danger-border)"
+                    : "1px solid var(--island-hairline)",
+                  color: audio.micMuted
+                    ? "var(--island-danger)"
+                    : "var(--island-text-secondary)",
+                }}
+                title={audio.micMuted ? "Unmute microphone" : "Mute microphone"}
+                aria-label={audio.micMuted ? "Unmute microphone" : "Mute microphone"}
+              >
+                {audio.micMuted ? (
+                  <MicOff className="h-3.5 w-3.5" strokeWidth={2} />
+                ) : (
+                  <Mic className="h-3.5 w-3.5" strokeWidth={1.85} />
+                )}
+              </button>
+            )}
 
             <div className="relative">
               <button
