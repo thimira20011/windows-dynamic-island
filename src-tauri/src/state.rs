@@ -22,9 +22,11 @@ pub struct RuntimeFlags {
     pub island_hidden: Arc<AtomicBool>,
     pub island_expanded: AtomicBool,
     pub stealth_collapsed: AtomicBool,
+    pub screen_locked: AtomicBool,
     pub media_playing: Arc<AtomicBool>,
     pub liquid_wave_enabled: AtomicBool,
     pub show_network_speed: AtomicBool,
+    pub use_24_hour_clock: AtomicBool,
 }
 
 impl RuntimeFlags {
@@ -34,9 +36,11 @@ impl RuntimeFlags {
             island_hidden: Arc::new(AtomicBool::new(false)),
             island_expanded: AtomicBool::new(false),
             stealth_collapsed: AtomicBool::new(false),
+            screen_locked: AtomicBool::new(false),
             media_playing: Arc::new(AtomicBool::new(false)),
             liquid_wave_enabled: AtomicBool::new(settings.liquid_wave_enabled),
             show_network_speed: AtomicBool::new(settings.show_network_speed),
+            use_24_hour_clock: AtomicBool::new(settings.use_24_hour_clock),
         })
     }
 
@@ -45,6 +49,8 @@ impl RuntimeFlags {
             .store(settings.liquid_wave_enabled, Ordering::Release);
         self.show_network_speed
             .store(settings.show_network_speed, Ordering::Release);
+        self.use_24_hour_clock
+            .store(settings.use_24_hour_clock, Ordering::Release);
     }
 
     #[must_use]
@@ -63,10 +69,25 @@ impl RuntimeFlags {
     }
 
     #[must_use]
+    pub fn is_screen_locked(&self) -> bool {
+        self.screen_locked.load(Ordering::Acquire)
+    }
+
+    /// True when the island cannot be seen (fullscreen hidden, tucked/stealth, or Windows lock screen).
+    #[must_use]
+    pub fn is_sleeping(&self) -> bool {
+        self.is_hidden() || self.is_stealth() || self.is_screen_locked()
+    }
+
+    #[must_use]
+    pub fn use_24_hour_clock(&self) -> bool {
+        self.use_24_hour_clock.load(Ordering::Acquire)
+    }
+
+    #[must_use]
     pub fn is_wave_meter_needed(&self) -> bool {
         self.media_playing.load(Ordering::Acquire)
-            && !self.island_hidden.load(Ordering::Acquire)
-            && !self.stealth_collapsed.load(Ordering::Acquire)
+            && !self.is_sleeping()
             && self.liquid_wave_enabled.load(Ordering::Acquire)
     }
 }

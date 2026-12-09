@@ -8,7 +8,6 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -16,6 +15,8 @@ use island_core::{Activity, ActivityKey, ActivityQueue, AgentEvent, parse_agent_
 use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher};
 use tauri::{AppHandle, Emitter};
 use tokio_util::sync::CancellationToken;
+
+use crate::state::RuntimeFlags;
 
 /// Shared activity state coordinating all live pill signals.
 #[derive(Debug)]
@@ -98,7 +99,7 @@ pub fn active_vpn_name() -> Option<String> {
 /// Spawns all low-overhead desktop activity watchers.
 pub fn spawn_all_monitors(
     hub: Arc<ActivityHub>,
-    island_hidden: Arc<AtomicBool>,
+    flags: Arc<RuntimeFlags>,
     cancel: CancellationToken,
 ) {
     spawn_downloads_watcher(Arc::clone(&hub), cancel.clone());
@@ -106,11 +107,11 @@ pub fn spawn_all_monitors(
     spawn_agent_loopback_webhook(Arc::clone(&hub), cancel.clone());
 
     #[cfg(windows)]
-    win32::spawn_privacy_and_vpn_monitor(hub, island_hidden, cancel);
+    win32::spawn_privacy_and_vpn_monitor(hub, flags, cancel);
 
     #[cfg(not(windows))]
     {
-        let _ = island_hidden;
+        let _ = flags;
     }
 }
 
@@ -496,13 +497,16 @@ fn user_profile_dir() -> Option<PathBuf> {
 
 #[cfg(windows)]
 mod win32 {
+    use std::ffi::c_void;
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::{Duration, Instant};
 
     use island_core::{Activity, ActivityKey, PrivacySource};
     use tokio_util::sync::CancellationToken;
-    use windows::Win32::Foundation::{ERROR_BUFFER_OVERFLOW, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS};
+    use windows::Win32::Foundation::{
+        CloseHandle, ERROR_BUFFER_OVERFLOW, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS, HANDLE,
+        WAIT_OBJECT_0,
+    };
     use windows::Win32::NetworkManagement::IpHelper::{
         GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER, GAA_FLAG_SKIP_MULTICAST,
         GetAdaptersAddresses, IF_TYPE_PPP, IF_TYPE_TUNNEL, IP_ADAPTER_ADDRESSES_LH,
@@ -510,12 +514,23 @@ mod win32 {
     use windows::Win32::NetworkManagement::Ndis::IfOperStatusUp;
     use windows::Win32::Networking::WinSock::AF_UNSPEC;
     use windows::Win32::System::Registry::{
-        HKEY, HKEY_CURRENT_USER, KEY_READ, REG_VALUE_TYPE, RegCloseKey, RegEnumKeyExW,
-        RegOpenKeyExW, RegQueryValueExW,
+        HKEY, HKEY_CURRENT_USER, KEY_NOTIFY, KEY_READ, REG_NOTIFY_CHANGE_LAST_SET,
+        REG_NOTIFY_CHANGE_NAME, REG_VALUE_TYPE, RegCloseKey, RegEnumKeyExW,
+        RegNotifyChangeKeyValue, RegOpenKeyExW, RegQueryValueExW,
+    };
+    use windows::Win32::System::Threading::{
+        CreateEventW, ResetEvent, SetEvent, WaitForMultipleObjects,
     };
     use windows::core::PCWSTR;
 
+    use crate::state::RuntimeFlags;
+
     use super::ActivityHub;
+
+    const MIC_CONSENT_KEY: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone";
+    const CAM_CONSENT_KEY: &str =
+        r"SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\webcam";
+    const VPN_POLL_MS: u32 = 12_000;
 
     struct RegGuard(HKEY);
 
@@ -528,76 +543,205 @@ mod win32 {
         }
     }
 
+    struct EventGuard(HANDLE);
+
+    impl Drop for EventGuard {
+        fn drop(&mut self) {
+            if !self.0.is_invalid() && !self.0.0.is_null() {
+                // SAFETY: `self.0` is an owned Win32 event handle returned by `CreateEventW`.
+                unsafe {
+                    let _ = CloseHandle(self.0);
+                }
+            }
+        }
+    }
+
+    fn open_notify_key(subkey: &str) -> Option<RegGuard> {
+        let wide = to_wide(subkey);
+        let mut hkey = HKEY::default();
+        // SAFETY: Opening read/notify HKCU ConsentStore key.
+        let status = unsafe {
+            RegOpenKeyExW(
+                HKEY_CURRENT_USER,
+                PCWSTR(wide.as_ptr()),
+                Some(0),
+                KEY_READ | KEY_NOTIFY,
+                &mut hkey,
+            )
+        };
+        if status == ERROR_SUCCESS {
+            Some(RegGuard(hkey))
+        } else {
+            None
+        }
+    }
+
+    fn arm_registry_watch(hkey: HKEY, event: HANDLE) -> bool {
+        // SAFETY: `hkey` is a valid HKCU key opened with `KEY_NOTIFY` and `event` is a live auto/manual-reset event.
+        unsafe {
+            let _ = ResetEvent(event);
+            RegNotifyChangeKeyValue(
+                hkey,
+                true,
+                REG_NOTIFY_CHANGE_NAME | REG_NOTIFY_CHANGE_LAST_SET,
+                Some(event),
+                true,
+            ) == ERROR_SUCCESS
+        }
+    }
+
+    fn refresh_privacy_activity(hub: &ActivityHub) {
+        let mic_app = active_capability_app(MIC_CONSENT_KEY);
+        let cam_app = active_capability_app(CAM_CONSENT_KEY);
+        match (mic_app, cam_app) {
+            (Some(app), Some(_)) => hub.upsert(
+                ActivityKey::Privacy,
+                Activity::Privacy {
+                    source: PrivacySource::Both,
+                    app_name: app,
+                },
+            ),
+            (Some(app), None) => hub.upsert(
+                ActivityKey::Privacy,
+                Activity::Privacy {
+                    source: PrivacySource::Microphone,
+                    app_name: app,
+                },
+            ),
+            (None, Some(app)) => hub.upsert(
+                ActivityKey::Privacy,
+                Activity::Privacy {
+                    source: PrivacySource::Camera,
+                    app_name: app,
+                },
+            ),
+            (None, None) => hub.remove(ActivityKey::Privacy),
+        }
+    }
+
+    fn refresh_vpn_activity(hub: &ActivityHub, adapter_buf: &mut Vec<u8>) {
+        if let Some(vpn_name) = detect_active_vpn_with_buf(adapter_buf) {
+            hub.upsert(
+                ActivityKey::Vpn,
+                Activity::Vpn {
+                    name: vpn_name,
+                    connected: true,
+                },
+            );
+        } else {
+            hub.remove(ActivityKey::Vpn);
+        }
+    }
+
     pub fn spawn_privacy_and_vpn_monitor(
         hub: Arc<ActivityHub>,
-        island_hidden: Arc<AtomicBool>,
+        flags: Arc<RuntimeFlags>,
         cancel: CancellationToken,
     ) {
         let _ = std::thread::Builder::new()
             .name("island-privacy-vpn".into())
             .spawn(move || {
-                let mut last_vpn_check = Instant::now()
-                    .checked_sub(Duration::from_secs(15))
-                    .unwrap_or_else(Instant::now);
-                // Reuse a single adapter buffer across ticks (zero per-poll 16 KB allocations).
+                // Create Win32 kernel events for zero-CPU event-driven mic/cam detection + clean shutdown.
+                // SAFETY: Creating unnamed Win32 event objects owned by this worker via `EventGuard`.
+                let Ok(stop_ev) = (unsafe { CreateEventW(None, true, false, PCWSTR::null()) })
+                else {
+                    return;
+                };
+                let stop_guard = EventGuard(stop_ev);
+                let stop_raw = stop_ev.0 as isize;
+                let cancel_watcher = cancel.clone();
+                tauri::async_runtime::spawn(async move {
+                    cancel_watcher.cancelled().await;
+                    // SAFETY: Signaling `stop_ev` wakes `WaitForMultipleObjects` cleanly on shutdown.
+                    unsafe {
+                        let _ = SetEvent(HANDLE(stop_raw as *mut c_void));
+                    }
+                });
+
+                let mic_key = open_notify_key(MIC_CONSENT_KEY);
+                let cam_key = open_notify_key(CAM_CONSENT_KEY);
+                let mic_ev = mic_key.as_ref().and_then(|_| {
+                    // SAFETY: Creating unnamed manual-reset event owned via `EventGuard`.
+                    unsafe { CreateEventW(None, true, false, PCWSTR::null()) }
+                        .ok()
+                        .map(EventGuard)
+                });
+                let cam_ev = cam_key.as_ref().and_then(|_| {
+                    // SAFETY: Creating unnamed manual-reset event owned via `EventGuard`.
+                    unsafe { CreateEventW(None, true, false, PCWSTR::null()) }
+                        .ok()
+                        .map(EventGuard)
+                });
+
+                if let (Some(k), Some(ev)) = (&mic_key, &mic_ev) {
+                    let _ = arm_registry_watch(k.0, ev.0);
+                }
+                if let (Some(k), Some(ev)) = (&cam_key, &cam_ev) {
+                    let _ = arm_registry_watch(k.0, ev.0);
+                }
+
+                // Reuse a single adapter buffer across VPN checks (zero per-poll 16 KB allocations).
                 let mut adapter_buf = vec![0u8; 16 * 1024];
+                let mut last_vpn_check = Instant::now();
+
+                refresh_privacy_activity(&hub);
+                refresh_vpn_activity(&hub, &mut adapter_buf);
+
+                let mut wait_handles: Vec<HANDLE> = Vec::with_capacity(3);
+                wait_handles.push(stop_guard.0);
+                let mic_wait_idx = mic_ev.as_ref().map(|ev| {
+                    let idx = wait_handles.len() as u32;
+                    wait_handles.push(ev.0);
+                    idx
+                });
+                let cam_wait_idx = cam_ev.as_ref().map(|ev| {
+                    let idx = wait_handles.len() as u32;
+                    wait_handles.push(ev.0);
+                    idx
+                });
 
                 while !cancel.is_cancelled() {
-                    if island_hidden.load(Ordering::Acquire) {
-                        std::thread::sleep(Duration::from_secs(4));
-                        continue;
+                    // Block in kernel with 0% CPU until mic/cam registry changes, shutdown fires,
+                    // or the 12-second VPN refresh window elapses.
+                    // SAFETY: All handles in `wait_handles` are owned by guards alive across this wait.
+                    let wait_res =
+                        unsafe { WaitForMultipleObjects(&wait_handles, false, VPN_POLL_MS) };
+                    if cancel.is_cancelled() || wait_res == WAIT_OBJECT_0 {
+                        break;
                     }
 
-                    // 1. Check active Microphone / Camera via Windows ConsentStore registry (~microseconds).
-                    let mic_app = active_capability_app(
-                        r"SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone",
-                    );
-                    let cam_app = active_capability_app(
-                        r"SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\webcam",
-                    );
-
-                    match (mic_app, cam_app) {
-                        (Some(app), Some(_)) => hub.upsert(
-                            ActivityKey::Privacy,
-                            Activity::Privacy {
-                                source: PrivacySource::Both,
-                                app_name: app,
-                            },
-                        ),
-                        (Some(app), None) => hub.upsert(
-                            ActivityKey::Privacy,
-                            Activity::Privacy {
-                                source: PrivacySource::Microphone,
-                                app_name: app,
-                            },
-                        ),
-                        (None, Some(app)) => hub.upsert(
-                            ActivityKey::Privacy,
-                            Activity::Privacy {
-                                source: PrivacySource::Camera,
-                                app_name: app,
-                            },
-                        ),
-                        (None, None) => hub.remove(ActivityKey::Privacy),
+                    let mut privacy_changed = false;
+                    if let Some(idx) = mic_wait_idx
+                        && wait_res.0 == WAIT_OBJECT_0.0 + idx
+                    {
+                        if let (Some(k), Some(ev)) = (&mic_key, &mic_ev) {
+                            let _ = arm_registry_watch(k.0, ev.0);
+                        }
+                        privacy_changed = true;
+                    }
+                    if let Some(idx) = cam_wait_idx
+                        && wait_res.0 == WAIT_OBJECT_0.0 + idx
+                    {
+                        if let (Some(k), Some(ev)) = (&cam_key, &cam_ev) {
+                            let _ = arm_registry_watch(k.0, ev.0);
+                        }
+                        privacy_changed = true;
                     }
 
-                    // 2. Check VPN adapters every 10 seconds reusing `adapter_buf`.
-                    if last_vpn_check.elapsed() >= Duration::from_secs(10) {
-                        if let Some(vpn_name) = detect_active_vpn_with_buf(&mut adapter_buf) {
-                            hub.upsert(
-                                ActivityKey::Vpn,
-                                Activity::Vpn {
-                                    name: vpn_name,
-                                    connected: true,
-                                },
-                            );
-                        } else {
-                            hub.remove(ActivityKey::Vpn);
+                    if privacy_changed && !flags.is_screen_locked() {
+                        refresh_privacy_activity(&hub);
+                    }
+
+                    if last_vpn_check.elapsed() >= Duration::from_millis(u64::from(VPN_POLL_MS)) {
+                        if !flags.is_sleeping() {
+                            refresh_vpn_activity(&hub, &mut adapter_buf);
+                            // Fallback scan only if registry watch handles could not be opened.
+                            if mic_wait_idx.is_none() || cam_wait_idx.is_none() {
+                                refresh_privacy_activity(&hub);
+                            }
                         }
                         last_vpn_check = Instant::now();
                     }
-
-                    std::thread::sleep(Duration::from_secs(3));
                 }
             });
     }

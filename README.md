@@ -1,90 +1,118 @@
+<div align="center">
+
 # Windows Dynamic Island
 
-[![CI](https://github.com/thimira20011/windows-dynamic-island/actions/workflows/ci.yml/badge.svg)](https://github.com/thimira20011/windows-dynamic-island/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/thimira20011/windows-dynamic-island?label=release)](https://github.com/thimira20011/windows-dynamic-island/releases/latest)
-[![Platform](https://img.shields.io/badge/platform-Windows%2010%20%2F%2011-0078D4)](#installation)
-[![Rust](https://img.shields.io/badge/rust-2024%20edition-DEA584)](#architecture)
-[![License: MIT](https://img.shields.io/badge/license-MIT-34d399)](LICENSE)
+### A native, zero-Electron **Dynamic Island desktop hub** for Windows 10 & 11
 
-A lightweight, local-first, hardware-friendly **Dynamic Island desktop hub** for Windows 10 and 11 — powered by a zero-unsafe Rust core, native Win32/WinRT system integration (`windows-rs`), and a fluid top-attached liquid UI running on Windows' built-in WebView2 runtime (**~8 MB** standalone executable, zero Electron bloat).
+*Fluid 60–240 Hz liquid spring physics · Zero focus theft · Smart browser tab protection · True OLED care · Built in Rust + Tauri v2 (~8 MB)*
+
+[![CI](https://img.shields.io/github/actions/workflow/status/thimira20011/windows-dynamic-island/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/thimira20011/windows-dynamic-island/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/thimira20011/windows-dynamic-island?style=flat-square&label=release&color=10b981)](https://github.com/thimira20011/windows-dynamic-island/releases/latest)
+[![Platform](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4?style=flat-square&logo=windows)](https://github.com/thimira20011/windows-dynamic-island/releases/latest)
+[![Binary Size](https://img.shields.io/badge/binary-~8.1%20MB-6366f1?style=flat-square)](#installation)
+[![Rust](https://img.shields.io/badge/Rust-2024%20Edition-ea580c?style=flat-square&logo=rust)](#architecture)
+[![License: MIT](https://img.shields.io/badge/license-MIT-34d399?style=flat-square)](LICENSE)
+
+[**Download Latest Release**](https://github.com/thimira20011/windows-dynamic-island/releases/latest) · [**Features**](#features) · [**Gestures & Shortcuts**](#gestures--shortcuts) · [**Architecture**](#architecture) · [**Build From Source**](#build-from-source)
+
+</div>
+
+---
+
+## Why Windows Dynamic Island?
+
+Most desktop overlays either burn 300 MB of RAM on Electron, steal focus from your editor when clicked, or block your browser tabs. **Windows Dynamic Island** is engineered from the ground up with native Win32/WinRT APIs (`windows-rs`), a `#![deny(unsafe_code)]` Rust domain core, and Windows' built-in WebView2 runtime:
+
+| | Pillar | How It Works |
+| :---: | :--- | :--- |
+| **8 MB** | **Ultra-Lean Native Footprint** | Standalone Rust binary, WebView2 `Low` memory target when idle/tucked/locked, kernel-event registry & filesystem watchers (0% idle CPU), and automatic sleep on lock screen (`Win+L`). |
+| **0 ms** | **Zero Focus Theft** | Custom 3-state Win32 `WS_EX_NOACTIVATE` / `WS_EX_TRANSPARENT` focus machine lets you adjust volume, paste clipboard items, or drag files without ever unfocusing your game, browser, or IDE. |
+| **4 Modes** | **Browser Tab Bar Protection** | **Smart Dodge** retracts the pill into a `4px` click-through bezel sliver as your mouse approaches tabs, **Reserve** docks maximized windows cleanly below the pill (`SHAppBarMessage`), **Tuck** auto-slims on browsers, and **Hold `Alt`** gives instant click-through anytime. |
+| **100%** | **Local-First & Private** | No accounts, no telemetry, no cloud lock-in. Settings, clipboard history, notes, reminders, lyrics cache, and DPAPI-encrypted BYOK AI keys stay strictly on your machine in SQLite. |
 
 ---
 
 ## Features
 
-### Liquid Shell & OLED Burn-In Care
-- **Flush Top-Center Concave Notch (`y = 0`):** Seamless concave shoulder fillets anchored to the top display bezel using DirectComposition (`WS_EX_NOREDIRECTIONBITMAP`) + `WS_POPUP` + `DWMNCRP_DISABLED` for zero titlebar or 1px border artifacts.
-- **60–240 Hz Zero-Rerender Spring Physics:** Sub-stepped damped harmonic oscillator drives SVG notch geometry directly via DOM refs during transitions and halts completely (0% CPU) at rest.
-- **3 Surface Materials + Follow Windows Theme + Manual Glass Opacity (`25%–96%`):**
-  - **OLED Black (`#000000`):** True pixel-off background with collapsed hairline & shadow hidden for zero subpixel wear.
-  - **Liquid Glass:** Smoked translucent obsidian surface with adjustable transparency slider, subtle frosted micro-grain, and specular refraction rim.
-  - **Frosted Daylight:** WCAG AA high-contrast translucent light glass tuned for bright workspaces, with optional automatic **Follow Windows Theme** switching.
-- **Built-In OLED Care Mode:** `±2px` micro pixel shift orbiting compact pill contents every 60 seconds, configurable **Idle Dim** or **Stealth Whisper Collapse** (`15s / 30s / 60s`), and flicker-free **Fullscreen Auto-Hide** that also suspends background telemetry & audio-meter IPC when hidden.
-- **Browser Tab Bar Protection (`Dodge | Reserve | Tuck | Off`):** Prevents the top-center pill from hiding or blocking browser tabs — **Smart Dodge** *(default)* retracts the pill into a `4px` click-through top-bezel sliver whenever your cursor approaches the tab strip (bump the top `4px` edge to open), **Reserve Top Space** uses native Windows `SHAppBarMessage` (`ABE_TOP`) so maximized windows snap cleanly below the pill, **Auto-Tuck** keeps a `4px` sliver while maximized browsers are focused, and holding `Alt` grants instant click-through in any mode.
-- **Animated Companion & Real WASAPI Audio Wave:** Optional procedural blinking SVG cat mascot inside the compact pill, plus a real-time **WASAPI `IAudioMeterInformation` audio-reactive bottom wave** tinted from active album art (0% CPU when paused or hidden).
+### Liquid Shell, Surfaces & OLED Burn-In Care
+- **Flush Top-Center Concave Notch (`y = 0`):** DirectComposition (`WS_EX_NOREDIRECTIONBITMAP`) + `WS_POPUP` + `DWMNCRP_DISABLED` eliminates every Windows 11 titlebar and 1px border artifact.
+- **60–240 Hz Zero-Rerender Spring Physics:** Damped harmonic oscillator mutates SVG notch geometry directly on DOM refs during transitions and halts completely (0% CPU) at rest.
+- **3 Surface Materials + Follow Windows Theme:**
+  - **OLED Black (`#000000`):** True pixel-off shell with collapsed shadow & rim suppressed for zero subpixel wear.
+  - **Liquid Glass:** Smoked obsidian translucency with manual glass opacity (`25%–96%`), frosted micro-grain, and specular rim.
+  - **Frosted Daylight:** WCAG AA high-contrast light glass with optional automatic **Follow Windows Theme** switching.
+- **Hardware OLED Care:** `±2px` micro pixel-shift orbit every 60s, configurable **Idle Dim** or **Stealth Whisper Collapse** (`15s / 30s / 60s`), and flicker-free **Fullscreen Auto-Hide** that ignores desktop/shell false positives.
+- **Customizable Formats & Companion:** Toggle **24h / 12h** clock, **°C / °F** weather units, scale (`85%–115%`), target monitor, and optional procedural blinking **Cat** companion.
 
-### Live Compact Pill Activities
-- **Music + Album Art + Synced Lyrics:** Windows SMTC integration displaying album artwork, dominant accent color wash, source app badge, scrubbable timeline, transport controls, and cached LRCLIB synced lyrics.
-- **Active Downloads:** Kernel-event watcher (`ReadDirectoryChangesW`) on `%USERPROFILE%\Downloads` showing live filename, downloaded size, and `MB/s` speed.
-- **AI Coding Agent Monitor:** Watches **Claude Code** (`~/.claude/projects`) and **Codex** (`~/.codex/sessions`) transcripts and exposes a local loopback hook (`POST http://127.0.0.1:47821/agent`) for live agent steps and approval alerts.
-- **Mic & Camera Privacy:** Reads Windows `ConsentStore` registry to surface active microphone/webcam indicators and app names.
-- **Real-Time Network Traffic (`↓ / ↑` + Dual-Trace Oscilloscope):** Zero-allocation 64-bit kernel `GetIfTable2` per-`NET_LUID` throughput sampler showing live Download & Upload speeds in the compact pill, a live 24-second dual-trace SVG oscilloscope on the Home telemetry card, and a clickable mini sparkline dock capsule to peek CPU/RAM/Network even while media is playing.
-- **VPN & Battery Status:** Detects active WireGuard / Wintun / OpenVPN / Tailscale / PPP tunnel interfaces via `GetAdaptersAddresses`, alongside live battery percentage & charge state.
+### Live Media, Audio HUD & Real-Time Activities
+- **YouTube-Music-Style Wavy Media Player + Synced Lyrics:** Native Windows SMTC integration with album art, dominant-color ambient wash, animated wavy visual progress bar (flattens calmly when paused), real WASAPI peak-driven equalizer bars + album-tinted bottom liquid wave, smooth title/lyric marquee, and SQLite-cached LRCLIB synced lyrics.
+- **Hardware Volume HUD & Scroll-Wheel Everywhere:** Pressing hardware Volume/Mute keys (via zero-polling WASAPI `IAudioEndpointVolumeCallback`) or **scrolling your mouse wheel directly over the compact pill** morphs the notch into a sleek live volume HUD. Every slider in the app (Volume, Brightness, Glass Opacity, Scale) also supports smooth mouse-wheel control.
+- **Global Mic Mute & Instant Privacy Alerts:** Toggle system microphone mute in one click from Home or Quick Toggles (with a live red muted badge in the compact pill), paired with kernel-event `RegNotifyChangeKeyValue` mic & webcam privacy alerts (<5 ms latency, 0% idle CPU).
+- **Real-Time Network Traffic (`↓ / ↑` + Dual-Trace Oscilloscope):** Zero-allocation 64-bit kernel `GetIfTable2` per-`NET_LUID` throughput sampler in the compact pill, live 24-second dual-trace SVG oscilloscope on Home, and a quick-peek sparkline capsule while music is playing.
+- **Active Downloads, VPN & AI Coding Agent Monitor:** Kernel-event `ReadDirectoryChangesW` Downloads progress tracker (`MB/s`), VPN tunnel detection (WireGuard / Tailscale / OpenVPN / Wintun / PPP), and live **Claude Code** / **Codex** transcript + loopback webhook (`127.0.0.1:47821/agent`) monitoring.
 
-### Non-Focus-Stealing Productivity Hub
-- **Home Control Center:** Rich media card, live **WASAPI Master Volume** slider + mute + **Audio Output Device Switcher** (`Speakers ▾`), **Quick App Launcher Dock** with cached native Windows icons (`SHGetFileInfoW`), and one-click **Plain Text** clipboard formatting strip.
-- **Clipboard History (Text + Image Screenshots, Zero-Focus-Steal Paste):** Event-driven `WM_CLIPBOARDUPDATE` listener storing SHA-256 deduplicated text and `CF_DIB` screenshot thumbnails locally in SQLite (automatically honoring password-manager exclusion markers). Clicking any text or image entry pastes directly into your active window via `SendInput(Ctrl+V)` without stealing focus.
-- **Drag-and-Drop File Shelf:** Drag files onto the top bezel to auto-expand and stage them (with compact pill count badge), then drag any staged card straight back out into browsers, chat apps, or Explorer via native Windows OLE (`SHCreateDataObject` + `DoDragDrop`), or reveal in Explorer in one click.
-- **Notes, Pomodoro Timer & Natural-Language Reminders:** Multi-folder notes with interactive checklists & lightweight inline formatting (`**bold**`, `*italic*`, `~~strike~~`, `==highlight==`), a circular Pomodoro countdown ring (`5m / 15m / 25m / 45m`, `+1 min`, compact pill progress ring + Web Audio chime), and an offline natural-language reminder parser (`"Call mum tomorrow at 9"`, `"Review PR in 25 min"`) with `+5m` snooze alerts.
-- **Offline Text Tools:** Instant `UPPER`, `lower`, `Title`, `camelCase`, `snake_case`, `kebab-case`, whitespace clean, line sort/dedup, JSON pretty/minify, URL & Base64 codec, SHA-256 hash, and live `chars / words / lines / bytes` stats.
-- **Screen Capture Suite:** Area & Full-Screen screenshots with built-in Canvas Markup Editor (Arrow, Box, Pen, Blur/Pixelate redaction, Text, Undo/Redo → Copy `CF_DIB`+`PNG`, Save, or Send to Shelf), offline **Windows OCR** (`Windows::Media::Ocr`), pure-Rust **QR Code Scanner**, **11×11 Magnified Color Picker Loupe** (HEX/RGB/HSL + SQLite swatches), and native **Screen Recorder** to hardware H.264 `.mp4` (Windows Media Foundation) or `.gif` with live `● 0:14 | MP4 | ■ Stop` pill HUD.
-- **Quick Toggles, Weather, Custom Command Bar & Local BYOK AI Chat:** Native Windows Wi-Fi & Bluetooth radio toggles (`Windows::Devices::Radios`), Windows Dark/Light Mode switch, DDC/CI + WMI display brightness slider, keyless Open-Meteo Weather forecast (30-min SQLite cache), live-rebindable **Command Bar** (`Alt+Space` / `Ctrl+Space` / `Ctrl+Shift+Space` / `Alt+K` / `Off` — Start Menu app search, math/unit calculator, `/slash` commands), and streaming OpenAI-compatible **BYOK AI Chat** (**Gemini**, **OpenAI**, **OpenRouter**, **Groq**, **DeepSeek**, **Ollama**, **LM Studio**) with Windows DPAPI-encrypted API keys, **Test Connection**, Markdown/code copy blocks, and Stop streaming.
-- **Built-In SHA-256 Verified GitHub Release Updater:** Checks GitHub Releases (configurable auto-check in Settings), verifies binary integrity against official `SHA256SUMS.txt` in a user-private staging directory, and applies either the NSIS/MSI installer or a pure-Rust atomic NTFS portable `.exe` self-swap (zero PowerShell scripts).
-- **100% Local Data:** Settings, clipboard history, file shelf, notes, reminders, color swatches, AI threads, DPAPI-encrypted API key, pinned dock apps, weather cache, and lyrics cache live locally in SQLite (`%LOCALAPPDATA%\dev.thimira.windows-dynamic-island\island.db`).
+### Complete Non-Focus-Stealing Productivity Hub
+- **Home Control Center:** Live WASAPI Master Volume, Mic Mute, **Audio Output Device Switcher**, native-icon **Quick App Dock** (`SHGetFileInfoW`), and one-click **Plain Text** clipboard formatting strip.
+- **Text & Image Clipboard History:** Event-driven `WM_CLIPBOARDUPDATE` listener storing SHA-256 deduplicated text and `CF_DIB` screenshot thumbnails locally (honoring password-manager exclusion markers). Click any text or image entry to paste directly into your active window via `SendInput(Ctrl+V)` without stealing focus.
+- **Drag-and-Drop File Shelf:** Drag files from Explorer onto the top bezel to stage them, then drag staged cards straight out into browsers, chat apps, or Explorer via native Windows OLE (`SHCreateDataObject` + `DoDragDrop`), or reveal in Explorer in one click.
+- **Screen Capture Suite:** Area & Full-Screen capture with built-in Canvas Markup Editor (Arrow, Box, Pen, Blur/Pixelate redaction, Text, Undo/Redo → Copy / Save / Send to Shelf), offline **Windows OCR** (`Windows::Media::Ocr`), pure-Rust **QR Code Scanner**, **11×11 Magnified Color Picker Loupe** (HEX/RGB/HSL + swatches), and native **Screen Recorder** to hardware H.264 `.mp4` (Media Foundation) or `.gif` with live `● 0:14 | MP4 | ■ Stop` pill HUD.
+- **Notes, Pomodoro Timer & Natural-Language Reminders:** Multi-folder Markdown-lite notes with interactive checklists, circular Pomodoro countdown ring (`5m / 15m / 25m / 45m`, `+1m`, gentle Web Audio chime), and offline natural-language reminders (`"Call mum tomorrow at 9"`, `"Review PR in 25 min"`) with `+5m` snooze.
+- **Offline Text Tools:** `UPPER`, `lower`, `Title`, `camelCase`, `snake_case`, `kebab-case`, whitespace clean, sort/dedup, JSON pretty/minify, URL & Base64 codec, SHA-256 hash, and live `chars / words / lines / bytes` stats.
+- **Quick Toggles, Weather, Command Bar & Local BYOK AI Chat:** Native Windows Wi-Fi & Bluetooth toggles, Windows Dark/Light Mode switch, DDC/CI + WMI display brightness bar, keyless Open-Meteo 7-day Weather forecast, live-rebindable **Command Bar** (`Alt+Space` — Start Menu app launcher, math/unit calculator, `/slash` commands), and streaming OpenAI-compatible **BYOK AI Chat** (**Gemini**, **OpenAI**, **OpenRouter**, **Groq**, **DeepSeek**, **Ollama**, **LM Studio**) with Windows DPAPI-encrypted keys, **Test Connection**, Markdown code copy blocks, and Stop streaming.
+- **Built-In SHA-256 Verified Auto-Updater:** Automatically matches your exact installation type (`.msi` for `Program Files`, `*-setup.exe` for `AppData\Local\Programs`, or portable `.exe`), verifies digests against official `SHA256SUMS.txt`, and upgrades cleanly in 1 click via native UAC `ShellExecuteW` or atomic NTFS swap.
 
 ---
 
 ## Installation
 
-### Download Standalone Executable or Installer (Recommended)
-1. Grab **`windows-dynamic-island-v1.2.0-windows-x64.exe`** (portable) or the **NSIS / MSI installer** from the [Releases page](https://github.com/thimira20011/windows-dynamic-island/releases).
-2. Double-click to run — Windows 10/11 includes WebView2 out of the box.
-3. Hover over the top-center pill to expand, click the pill to pin/unpin, or right-click the Windows system tray icon for quick actions.
-4. Future updates show a live indicator on the **Settings** gear icon and install in one click.
+### Download Installer or Portable Binary (Recommended)
+Grab the latest release from the [**GitHub Releases page**](https://github.com/thimira20011/windows-dynamic-island/releases/latest):
 
-### Publishing New Updates (Maintainers)
-Every tag matching `v*` triggers [`.github/workflows/release.yml`](.github/workflows/release.yml), which runs the full TypeScript/Vitest/Clippy/Rust test suite, builds the portable `.exe`, NSIS `*-setup.exe`, and MSI `*.msi` installers, generates `SHA256SUMS.txt`, and publishes a GitHub Release that existing installations automatically detect:
+| Package | Best For | Filename |
+| :--- | :--- | :--- |
+| **MSI Installer** | System-wide install (`C:\Program Files\`) | `windows-dynamic-island-v1.2.1-x64.msi` |
+| **NSIS Setup** | Per-user install (no admin needed) | `windows-dynamic-island-v1.2.1-x64-setup.exe` |
+| **Portable `.exe`** | Run anywhere with zero installation | `windows-dynamic-island-v1.2.1-windows-x64.exe` |
 
-```powershell
-# 1. Bump version in Cargo.toml, src-tauri/tauri.conf.json, and ui/package.json
-# 2. Commit and push a version tag:
-git tag v1.0.1
-git push origin v1.0.1
-```
+> **Note:** Windows 10 & 11 include Microsoft Edge WebView2 out of the box. Future updates appear right inside **Settings** with 1-click SHA-256 verified installation.
 
 ### Build From Source
 **Prerequisites:** Windows 10/11, Rust `1.85+` (`x86_64-pc-windows-msvc`), Node.js `22+`.
 
 ```powershell
-# 1. Install and build the frontend bundle (embedded into the Rust binary)
+# 1. Install and build the embedded React frontend
 npm --prefix ui ci
 npm --prefix ui run build
 
 # 2. Build the optimized standalone release executable
 cargo build --release -p windows-dynamic-island
 
-# Output binary:
+# Output:
 .\target\release\windows-dynamic-island.exe
 ```
 
 ---
 
+## Gestures & Shortcuts
+
+| Action | Gesture / Shortcut |
+| :--- | :--- |
+| **Open / Expand Island** | Hover the compact pill (or bump the top `4px` edge when Browser Dodge/Tuck is active) |
+| **Pin / Unpin Hub** | Click the compact pill, click the pin icon, or right-click the System Tray icon |
+| **Instant Volume Control** | **Scroll mouse wheel** directly over the compact pill (or any slider bar) |
+| **Instant Click-Through** | **Hold `Alt`** anytime to retract the pill and click tabs underneath |
+| **Open Command Bar** | `Alt + Space` *(customizable in Settings: `Ctrl+Space`, `Ctrl+Shift+Space`, `Alt+K`, `Off`)* |
+| **Stage Files on Shelf** | Drag files from File Explorer onto the top bezel |
+| **Dismiss Hub / Modal** | `Esc` |
+
+---
+
 ## AI Coding Agent Hook Integration
 
-Any local script, Claude Code hook, or Codex hook can push live status updates to the compact pill over localhost (no authentication needed; bound strictly to `127.0.0.1`):
+Push live task progress or approval alerts from **Claude Code**, **Codex**, or any local build script over loopback (`127.0.0.1` only):
 
 ```powershell
-# Show active agent step
+# Show active agent step in the compact pill
 Invoke-RestMethod -Method Post -Uri http://127.0.0.1:47821/agent `
   -ContentType "application/json" `
   -Body '{"agentName":"Claude Code","summary":"Running cargo test","waitingApproval":false,"finished":false}'
@@ -99,53 +127,40 @@ Invoke-RestMethod -Method Post -Uri http://127.0.0.1:47821/agent `
 
 ## Architecture
 
-See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the complete technical deep-dive (3-state Win32 focus machine, resource optimization budget, and SQLite schema).
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the complete technical deep-dive (3-state focus machine, resource budgets, and SQLite schema).
 
 ```mermaid
 flowchart LR
-    UI["ui/ (React + TS + Tailwind v4)<br/>120 Hz Zero-Rerender Spring SVG"] <--> IPC["Tauri v2 Typed IPC & Events"]
-    IPC <--> Host["src-tauri/ (Win32/WinRT FFI)<br/>DWM Overlay · SMTC · WASAPI · Clipboard · Dock · Watchers"]
-    Host --> Core["crates/island-core (#![deny(unsafe_code)])<br/>ActivityQueue · SQLite · Lyrics · Agent Parser · Text Tools"]
+    UI["ui/ (React 19 · TS · Tailwind v4)<br/>Zero-Rerender Spring SVG · Wavy Media · Lazy Tabs"] <--> IPC["Tauri v2 Typed IPC & Events"]
+    IPC <--> Host["src-tauri/ (Win32 / WinRT FFI)<br/>DWM · AppBar · SMTC · WASAPI · OCR · OLE · Updater"]
+    Host --> Core["crates/island-core (#![deny(unsafe_code)])<br/>SQLite WAL · ActivityQueue · Lyrics · Calc · AI · Semver"]
 ```
 
-| Directory | Responsibility |
+| Crate / Folder | Responsibility |
 | :--- | :--- |
-| `crates/island-core` | Zero-`unsafe` pure domain logic, damped spring physics, `ActivityQueue`, LRC & agent parsers, offline text transforms, and WAL SQLite migrations. |
-| `src-tauri` | Thin Windows native host: borderless DWM overlay, 3-state focus machine, SMTC media + artwork, WASAPI audio mixer, `WM_CLIPBOARDUPDATE` listener, native icon dock, and kernel-notified watchers. |
-| `ui` | Self-hosted `Plus Jakarta Sans` + `JetBrains Mono` frontend bundle with OLED/Liquid Glass themes and zero-rerender spring morphing. |
+| `crates/island-core` | `#![deny(unsafe_code)]` pure domain logic: WAL SQLite migrations, `ActivityQueue`, LRC & agent parsers, math/unit evaluator, Open-Meteo & BYOK AI SSE clients, QR/GIF codecs, and SHA-256 release verification. |
+| `src-tauri` | Thin Windows host: borderless DWM overlay, Browser Tab Bar Protection (`SmartDodge` / `SHAppBarMessage` / `AutoTuck`), WebView2 `Low` memory management, SMTC media, WASAPI callbacks/metering/mic-mute, `RegNotifyChangeKeyValue` privacy watcher, OLE File Shelf, and `ShellExecuteW` self-updater. |
+| `ui` | Self-hosted WOFF2-only `Plus Jakarta Sans` + `JetBrains Mono` bundle, lazy-loaded tabs, OLED/Glass/Daylight tokens, and zero-rerender spring & wave animations. |
 
 ---
 
-## Roadmap
-
-| Phase | Scope | Status |
-| :---: | :--- | :--- |
-| **0** | Fix Windows 11 DWM border & classic titlebar artifacts | Shipped |
-| **1 & 1.5** | Tauri v2 Liquid Notch shell, OLED Care, Liquid Glass, Settings, System Tray | Shipped |
-| **2** | Live Downloads, Mic/Cam Privacy, VPN, AI Coding Agents, SMTC Timeline & Synced Lyrics | Shipped |
-| **3** | Home Hub: WASAPI Volume & Output Switcher, Native-Icon Quick App Dock | Shipped |
-| **4** | Zero-Focus Clipboard History, Drag-and-Drop OLE File Shelf & Offline Text Tools | Shipped |
-| **5** | Notes with Folders & Checklists, Pomodoro Timer, Natural-Language Reminders | Shipped |
-| **6** | Area/Full Screenshots + Markup, Offline Windows OCR, QR Scanner, Color Picker, MP4/GIF Recorder | Shipped |
-| **7** | Quick Toggles (Wi-Fi/BT/VPN/Dark Mode/Brightness), Weather, Command Bar (`Alt+Space`), Local BYOK AI Chat | Shipped |
-| **8** | Live WASAPI audio wave, image clipboard history, custom Command Bar shortcut, resource optimizations, UI polish, in-app GitHub auto-updater & automated NSIS/MSI release pipeline | Shipped |
-| **9** | **v1.1.0 Hardening & Efficiency Release:** SHA-256 pure-Rust atomic updater, DPAPI entropy & same-origin AI key protection, loopback webhook & clipboard privacy hardening, capped Tokio pool + zero-idle-SQL scheduler + mode-adaptive telemetry/WASAPI/SMTC, lazy code-split UI + WOFF2-only fonts, WCAG AA Daylight overhaul & keyboard accessibility | Shipped |
-| **10** | **v1.2.0 Browser Tab Bar Protection:** Smart Dodge (`4px` click-through bezel retraction + top-edge wake), native `SHAppBarMessage` Reserve Top Space with clean exit guards, Auto-Tuck on maximized browsers, always-on `Alt` ghost click-through, and browser tab-drag File Shelf isolation | Shipped |
-
----
-
-## Development & Verification
+## Development, Testing & Publishing
 
 ```powershell
-# Frontend unit tests, TypeScript check, and Vite build
-npm --prefix ui run test
+# Frontend typecheck, Vitest unit tests, and production bundle
+npm --prefix ui run typecheck
+npm --prefix ui test
 npm --prefix ui run build
 
-# Rust formatting, strict Clippy, and workspace unit tests
+# Rust formatting, strict Clippy (warnings denied), and workspace unit tests
 cargo fmt --all -- --check
 $env:CARGO_BUILD_WARNINGS = "deny"; cargo clippy --workspace --all-targets
 cargo test --workspace
 ```
+
+**Publishing a new release (maintainers):** Bump the version in `Cargo.toml`, `src-tauri/tauri.conf.json`, and `ui/package.json`, commit, and push a `v*` tag (`git tag v1.2.2 && git push origin v1.2.2`). [`.github/workflows/release.yml`](.github/workflows/release.yml) runs the full verification gate and atomically publishes the portable `.exe`, NSIS installer, MSI installer, and `SHA256SUMS.txt` so all installed copies receive the update in one click.
+
+---
 
 ## License
 

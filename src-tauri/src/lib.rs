@@ -174,11 +174,7 @@ pub fn run() {
                 Arc::clone(&store),
                 cancel.clone(),
             );
-            spawn_all_monitors(
-                Arc::clone(&activity),
-                Arc::clone(&flags.island_hidden),
-                cancel.clone(),
-            );
+            spawn_all_monitors(Arc::clone(&activity), Arc::clone(&flags), cancel.clone());
             let hotkeys = spawn_command_hotkey_listener(
                 app_handle.clone(),
                 initial_settings.command_shortcut,
@@ -263,7 +259,9 @@ pub fn run() {
             commands::set_island_visibility,
             commands::media::send_media_command,
             commands::media::set_audio_volume,
+            commands::media::adjust_audio_volume,
             commands::media::toggle_audio_mute,
+            commands::media::toggle_mic_mute,
             commands::media::set_audio_device,
             commands::media::refresh_audio,
             commands::media::get_synced_lyrics,

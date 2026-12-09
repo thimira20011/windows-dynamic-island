@@ -2,6 +2,8 @@ import {
   Bluetooth,
   BluetoothOff,
   ExternalLink,
+  Mic,
+  MicOff,
   Moon,
   RefreshCw,
   Shield,
@@ -19,14 +21,16 @@ import {
   setQuickRadio,
   setWindowsDarkMode,
 } from "../lib/bridge";
-import type { QuickTogglesState } from "../types";
+import type { AudioState, QuickTogglesState } from "../types";
 import { FluidSlider } from "./FluidSlider";
 
 interface TogglesTabProps {
+  audio: AudioState;
+  onToggleMicMute: () => void;
   onNotice: (msg: string) => void;
 }
 
-export function TogglesTab({ onNotice }: TogglesTabProps) {
+export function TogglesTab({ audio, onToggleMicMute, onNotice }: TogglesTabProps) {
   const [state, setState] = useState<QuickTogglesState | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [brightnessDraft, setBrightnessDraft] = useState<number>(80);
@@ -75,15 +79,39 @@ export function TogglesTab({ onNotice }: TogglesTabProps) {
         <span className="text-[11px] font-semibold tracking-[0.06em] text-[var(--island-text-muted)] uppercase">
           System Quick Toggles
         </span>
-        <button
-          type="button"
-          onClick={load}
-          disabled={busy !== null}
-          className="inline-flex cursor-pointer items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium text-[var(--island-text-secondary)] transition-colors hover:bg-[var(--island-surface-hover)] hover:text-[var(--island-text-primary)] disabled:opacity-40"
-        >
-          <RefreshCw className={`h-3 w-3 ${busy === "refresh" ? "animate-spin" : ""}`} />
-          Refresh
-        </button>
+        <div className="flex items-center gap-1.5">
+          {audio.hasMic && (
+            <button
+              type="button"
+              onClick={onToggleMicMute}
+              className="island-focus-ring inline-flex cursor-pointer items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-semibold transition-colors hover:opacity-90 active:scale-[0.97]"
+              style={{
+                backgroundColor: audio.micMuted
+                  ? "var(--island-badge-danger-bg)"
+                  : "var(--island-surface)",
+                border: audio.micMuted
+                  ? "1px solid var(--island-badge-danger-border)"
+                  : "1px solid var(--island-hairline)",
+                color: audio.micMuted
+                  ? "var(--island-badge-danger-fg)"
+                  : "var(--island-text-secondary)",
+              }}
+              title={audio.micMuted ? "Unmute system microphone" : "Mute system microphone"}
+            >
+              {audio.micMuted ? <MicOff className="h-3 w-3" /> : <Mic className="h-3 w-3" />}
+              {audio.micMuted ? "Mic Muted" : "Mic Live"}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={load}
+            disabled={busy !== null}
+            className="inline-flex cursor-pointer items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium text-[var(--island-text-secondary)] transition-colors hover:bg-[var(--island-surface-hover)] hover:text-[var(--island-text-primary)] disabled:opacity-40"
+          >
+            <RefreshCw className={`h-3 w-3 ${busy === "refresh" ? "animate-spin" : ""}`} />
+            Refresh
+          </button>
+        </div>
       </div>
 
       {/* 2x2 Primary Hardware Toggles Grid */}
@@ -311,6 +339,7 @@ export function TogglesTab({ onNotice }: TogglesTabProps) {
             min={5}
             max={100}
             step={1}
+            wheelStep={5}
             ariaLabel="Display Brightness"
             accentColor="var(--island-accent-amber)"
             onChange={(val) => setBrightnessDraft(val)}

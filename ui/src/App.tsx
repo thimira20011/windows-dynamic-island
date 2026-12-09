@@ -6,6 +6,7 @@ import { LiquidWave } from "./components/LiquidWave";
 import { useNotchSpring } from "./hooks/useNotchSpring";
 import { useOledCare } from "./hooks/useOledCare";
 import {
+  adjustAudioVolume,
   checkForUpdates,
   clearShelfItems,
   clearUnpinnedClipboard,
@@ -54,6 +55,7 @@ import {
   timerStart,
   toggleAudioMute,
   toggleClipboardPin,
+  toggleMicMute,
   toggleReminderDone,
   updateSettings,
 } from "./lib/bridge";
@@ -79,6 +81,7 @@ import {
   type TabId,
   type TimerSnapshot,
   type UpdateInfo,
+  type VolumeHudEvent,
   type WeatherSnapshot,
 } from "./types";
 
@@ -154,6 +157,8 @@ const EMPTY_MEDIA: MediaSnapshot = {
 const EMPTY_AUDIO: AudioState = {
   volumePercent: 50,
   muted: false,
+  micMuted: false,
+  hasMic: false,
   defaultDeviceId: null,
   defaultDeviceName: "Speakers",
   devices: [],
@@ -273,6 +278,7 @@ export function App() {
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateProgress, setUpdateProgress] = useState<number | null>(null);
   const [updateError, setUpdateError] = useState<string | null>(null);
+  const [volumeHud, setVolumeHud] = useState<VolumeHudEvent | null>(null);
   const [monitors, setMonitors] = useState<MonitorDescriptor[]>([]);
   const [lyrics, setLyrics] = useState<LyricLine[]>([]);
   const [livePosSecs, setLivePosSecs] = useState(0);
@@ -298,6 +304,21 @@ export function App() {
 
   const leaveTimerRef = useRef<number | null>(null);
   const noticeTimerRef = useRef<number | null>(null);
+  const volumeHudTimerRef = useRef<number | null>(null);
+  const compactWheelRef = useRef<HTMLDivElement | null>(null);
+  const audioRef = useRef<AudioState>(audio);
+  audioRef.current = audio;
+
+  const showVolumeHud = useCallback((hud: VolumeHudEvent) => {
+    setVolumeHud(hud);
+    if (volumeHudTimerRef.current !== null) {
+      window.clearTimeout(volumeHudTimerRef.current);
+    }
+    volumeHudTimerRef.current = window.setTimeout(() => {
+      volumeHudTimerRef.current = null;
+      setVolumeHud(null);
+    }, 1400);
+  }, []);
 
   const showNotice = useCallback((msg: string) => {
     setNotice(msg);
@@ -390,6 +411,7 @@ export function App() {
     void subscribeIslandEvents({
       onHoverChange: (isOver) => setHovered(isOver),
       onTabDodgeChange: (dodged) => setTabDodged(dodged),
+      onVolumeHud: (hud) => showVolumeHud(hud),
       onMediaUpdate: (nextMedia) => {
         setMedia(nextMedia);
         setLivePosSecs(nextMedia.positionSecs);
@@ -498,9 +520,10 @@ export function App() {
     return () => {
       active = false;
       if (updateTimer !== null) window.clearTimeout(updateTimer);
+      if (volumeHudTimerRef.current !== null) window.clearTimeout(volumeHudTimerRef.current);
       cleanup?.();
     };
-  }, [showNotice]);
+  }, [showNotice, showVolumeHud]);
 
   // Flush buffered network sparkline history immediately whenever Home tab becomes visible.
   useEffect(() => {
@@ -584,6 +607,7 @@ export function App() {
   }, [hovered, pinned, shelfDragHover]);
 
   const hasHighPriorityActivity =
+    volumeHud !== null ||
     activity.kind === "download" ||
     activity.kind === "agentAttention" ||
     activity.kind === "privacy" ||
@@ -708,16 +732,33 @@ export function App() {
     void stopScreenRecording().then(setRecording);
   }, []);
 
-  const handleSeekMedia = useCallback((positionSecs: number) => {
-    const clamped = Math.max(0, Math.round(positionSecs));
-    setLivePosSecs(clamped);
-    setMedia((prev) => ({
-      ...prev,
-      positionSecs: clamped,
-      sampledAtMs: Date.now(),
-    }));
-    sendMediaCommand({ action: "seek", positionSecs: clamped });
+  const handleToggleMicMute = useCallback(() => {
+    setAudio((prev) => ({ ...prev, micMuted: !prev.micMuted }));
+    toggleMicMute();
   }, []);
+
+  // Mouse-wheel volume control directly on the collapsed compact pill (no expansion needed).
+  useEffect(() => {
+    const el = compactWheelRef.current;
+    if (!el) return;
+    const handleWheel = (e: WheelEvent) => {
+      if (expandedRef.current || e.deltaY === 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const delta = e.deltaY < 0 ? 4 : -4;
+      const cur = audioRef.current.muted ? 0 : audioRef.current.volumePercent;
+      const next = Math.max(0, Math.min(100, cur + delta));
+      setAudio((prev) => ({
+        ...prev,
+        volumePercent: next,
+        muted: next === 0,
+      }));
+      showVolumeHud({ volumePercent: next, muted: next === 0 });
+      adjustAudioVolume(delta);
+    };
+    el.addEventListener("wheel", handleWheel, { passive: false });
+    return () => el.removeEventListener("wheel", handleWheel);
+  }, [showVolumeHud, isTucked]);
 
   const handleQuickAction = useCallback(
     (actionId: QuickActionId) => {
@@ -983,6 +1024,7 @@ export function App() {
               </div>
             ) : (
               <div
+                ref={compactWheelRef}
                 onClick={() => setPinned(true)}
                 className="h-full w-full cursor-pointer"
                 style={{
@@ -997,6 +1039,10 @@ export function App() {
                   media={media}
                   telemetry={telemetry}
                   weather={weather}
+                  volumeHud={volumeHud}
+                  audioPeakRef={audioPeakRef}
+                  micMuted={audio.micMuted}
+                  useFahrenheit={settings.useFahrenheit}
                   character={settings.character}
                   accentHex={accentHex}
                   hovered={hovered}
@@ -1131,7 +1177,6 @@ export function App() {
                         showNetworkSpeed={settings.showNetworkSpeed}
                         isRecording={recording.active}
                         onMediaCommand={handleMediaCommand}
-                        onSeekMedia={handleSeekMedia}
                         onSetVolume={(pct) => {
                           setAudio((prev) => ({
                             ...prev,
@@ -1144,6 +1189,7 @@ export function App() {
                           setAudio((prev) => ({ ...prev, muted: !prev.muted }));
                           toggleAudioMute();
                         }}
+                        onToggleMicMute={handleToggleMicMute}
                         onSelectAudioDevice={(id) => setAudioDevice(id)}
                         onQuickAction={handleQuickAction}
                         onPinApp={() => {
@@ -1310,11 +1356,18 @@ export function App() {
                     {activeTab === "weather" && (
                       <WeatherTab
                         weather={weather}
+                        useFahrenheit={settings.useFahrenheit}
                         onWeatherChange={setWeather}
                         onNotice={showNotice}
                       />
                     )}
-                    {activeTab === "toggles" && <TogglesTab onNotice={showNotice} />}
+                    {activeTab === "toggles" && (
+                      <TogglesTab
+                        audio={audio}
+                        onToggleMicMute={handleToggleMicMute}
+                        onNotice={showNotice}
+                      />
+                    )}
                     {activeTab === "settings" && (
                       <SettingsTab
                         settings={settings}

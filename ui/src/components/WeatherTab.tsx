@@ -23,8 +23,21 @@ import type { WeatherLocation, WeatherSnapshot } from "../types";
 
 interface WeatherTabProps {
   weather: WeatherSnapshot | null;
+  useFahrenheit: boolean;
   onWeatherChange: (snap: WeatherSnapshot) => void;
   onNotice: (msg: string) => void;
+}
+
+function fmtTemp(tempC: number, useFahrenheit: boolean): string {
+  const val = useFahrenheit ? (tempC * 9) / 5 + 32 : tempC;
+  return `${Math.round(val)}°`;
+}
+
+function fmtWind(windKmh: number, useFahrenheit: boolean): string {
+  if (useFahrenheit) {
+    return `${Math.round(windKmh * 0.621371)} mph`;
+  }
+  return `${Math.round(windKmh)} km/h`;
 }
 
 export function WeatherGlyph({ icon, className = "h-4 w-4" }: { icon: string; className?: string }) {
@@ -46,7 +59,12 @@ export function WeatherGlyph({ icon, className = "h-4 w-4" }: { icon: string; cl
   }
 }
 
-export function WeatherTab({ weather, onWeatherChange, onNotice }: WeatherTabProps) {
+export function WeatherTab({
+  weather,
+  useFahrenheit,
+  onWeatherChange,
+  onNotice,
+}: WeatherTabProps) {
   const [loading, setLoading] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -189,20 +207,20 @@ export function WeatherTab({ weather, onWeatherChange, onNotice }: WeatherTabPro
             >
               <div>
                 <div className="font-mono-tabular text-[34px] leading-none font-bold tracking-[-0.04em] text-[var(--island-text-primary)]">
-                  {Math.round(weather.tempC)}°
+                  {fmtTemp(weather.tempC, useFahrenheit)}
                 </div>
                 <div className="mt-1 text-[12px] font-medium text-[var(--island-text-secondary)]">
                   {weather.conditionLabel}
                 </div>
                 <div className="mt-1.5 flex items-center gap-3 text-[10.5px] text-[var(--island-text-muted)]">
-                  <span>Feels {Math.round(weather.feelsLikeC)}°</span>
+                  <span>Feels {fmtTemp(weather.feelsLikeC, useFahrenheit)}</span>
                   <span className="inline-flex items-center gap-0.5">
                     <Droplets className="h-3 w-3" style={{ color: "var(--island-accent-sky)" }} />
                     {weather.humidity}%
                   </span>
                   <span className="inline-flex items-center gap-0.5">
                     <Wind className="h-3 w-3 text-[var(--island-text-secondary)]" />
-                    {Math.round(weather.windKmh)} km/h
+                    {fmtWind(weather.windKmh, useFahrenheit)}
                   </span>
                 </div>
               </div>
@@ -227,7 +245,7 @@ export function WeatherTab({ weather, onWeatherChange, onNotice }: WeatherTabPro
                   </span>
                   <WeatherGlyph icon={h.icon} className="h-3.5 w-3.5" />
                   <span className="font-mono-tabular text-[11.5px] font-semibold text-[var(--island-text-primary)]">
-                    {Math.round(h.tempC)}°
+                    {fmtTemp(h.tempC, useFahrenheit)}
                   </span>
                 </div>
               ))}
@@ -260,7 +278,9 @@ export function WeatherTab({ weather, onWeatherChange, onNotice }: WeatherTabPro
                   </span>
                 </div>
                 <div className="font-mono-tabular flex items-center gap-1.5">
-                  <span className="text-[var(--island-text-muted)]">{Math.round(d.minC)}°</span>
+                  <span className="text-[var(--island-text-muted)]">
+                    {fmtTemp(d.minC, useFahrenheit)}
+                  </span>
                   <span
                     className="h-1 w-8 overflow-hidden rounded-full"
                     style={{ backgroundColor: "var(--island-track)" }}
@@ -274,7 +294,7 @@ export function WeatherTab({ weather, onWeatherChange, onNotice }: WeatherTabPro
                     />
                   </span>
                   <span className="font-semibold text-[var(--island-text-primary)]">
-                    {Math.round(d.maxC)}°
+                    {fmtTemp(d.maxC, useFahrenheit)}
                   </span>
                 </div>
               </div>

@@ -21,7 +21,8 @@ use tauri::{AppHandle, Emitter, State};
 use crate::monitors::ActivityHub;
 use crate::state::AppState;
 use crate::window::{
-    CANVAS_HEIGHT, CANVAS_WIDTH, cleanup_appbar, list_monitors, trim_process_working_set,
+    CANVAS_HEIGHT, CANVAS_WIDTH, cleanup_appbar, list_monitors, set_webview_memory_low,
+    trim_process_working_set,
 };
 use crate::{shelf_ole, startup, toggles};
 
@@ -235,7 +236,12 @@ pub fn set_typing_focus(active: bool, state: State<'_, AppState>) {
     reason = "tauri::command macro requires owned command parameters"
 )]
 #[tauri::command]
-pub fn set_island_visibility(expanded: bool, stealth: bool, state: State<'_, AppState>) {
+pub fn set_island_visibility(
+    expanded: bool,
+    stealth: bool,
+    state: State<'_, AppState>,
+    app: AppHandle,
+) {
     state
         .flags
         .island_expanded
@@ -244,6 +250,9 @@ pub fn set_island_visibility(expanded: bool, stealth: bool, state: State<'_, App
         .flags
         .stealth_collapsed
         .swap(stealth, Ordering::AcqRel);
+    let low_mem =
+        !expanded && (stealth || state.flags.is_hidden() || state.flags.is_screen_locked());
+    set_webview_memory_low(&app, low_mem);
     if stealth && !was_stealth {
         trim_process_working_set();
     }

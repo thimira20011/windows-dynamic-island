@@ -46,6 +46,8 @@ export interface IslandSettings {
   followSystemTheme: boolean;
   autoCheckUpdates: boolean;
   tabBarProtection: TabBarProtection;
+  use24HourClock: boolean;
+  useFahrenheit: boolean;
 }
 
 export interface MediaSnapshot {
@@ -79,9 +81,16 @@ export interface AudioDevice {
 export interface AudioState {
   volumePercent: number;
   muted: boolean;
+  micMuted: boolean;
+  hasMic: boolean;
   defaultDeviceId: string | null;
   defaultDeviceName: string;
   devices: AudioDevice[];
+}
+
+export interface VolumeHudEvent {
+  volumePercent: number;
+  muted: boolean;
 }
 
 export type PrivacySource = "microphone" | "camera" | "both";
@@ -415,4 +424,6 @@ export const DEFAULT_SETTINGS: IslandSettings = {
   followSystemTheme: false,
   autoCheckUpdates: true,
   tabBarProtection: "smartDodge",
+  use24HourClock: true,
+  useFahrenheit: false,
 };
