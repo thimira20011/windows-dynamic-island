@@ -119,6 +119,8 @@ const COMPACT_ACTIVE_W = 304;
 const COMPACT_H = 38;
 const STEALTH_W = 112;
 const STEALTH_H = 6;
+const DODGE_W = 92;
+const DODGE_H = 4;
 const EXPANDED_W = 688;
 const EXPANDED_H = 358;
 
@@ -270,6 +272,7 @@ export function App() {
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateProgress, setUpdateProgress] = useState<number | null>(null);
+  const [updateError, setUpdateError] = useState<string | null>(null);
   const [monitors, setMonitors] = useState<MonitorDescriptor[]>([]);
   const [lyrics, setLyrics] = useState<LyricLine[]>([]);
   const [livePosSecs, setLivePosSecs] = useState(0);
@@ -280,6 +283,7 @@ export function App() {
   const preferredDarkSurfaceRef = useRef<Exclude<SurfaceMaterial, "frostedLight">>("oledBlack");
 
   const [hovered, setHovered] = useState(false);
+  const [tabDodged, setTabDodged] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [renderExpandedLayer, setRenderExpandedLayer] = useState(false);
   const [fullscreenHidden, setFullscreenHidden] = useState(false);
@@ -385,6 +389,7 @@ export function App() {
     let cleanup: (() => void) | null = null;
     void subscribeIslandEvents({
       onHoverChange: (isOver) => setHovered(isOver),
+      onTabDodgeChange: (dodged) => setTabDodged(dodged),
       onMediaUpdate: (nextMedia) => {
         setMedia(nextMedia);
         setLivePosSecs(nextMedia.positionSecs);
@@ -478,6 +483,7 @@ export function App() {
         setFullscreenHidden(hidden);
         if (hidden) {
           setHovered(false);
+          setTabDodged(false);
           setPinned(false);
         }
       },
@@ -595,10 +601,13 @@ export function App() {
     fullscreenHidden
   );
 
-  // Sync live visibility mode to Rust backend so telemetry/WASAPI throttle cleanly while collapsed/stealth.
+  const isTabDodged = !expanded && tabDodged;
+  const isTucked = isStealthCollapsed || isTabDodged;
+
+  // Sync live visibility mode to Rust backend so telemetry/WASAPI throttle cleanly while collapsed/tucked.
   useEffect(() => {
-    setIslandVisibility(expanded, isStealthCollapsed);
-  }, [expanded, isStealthCollapsed]);
+    setIslandVisibility(expanded, isTucked);
+  }, [expanded, isTucked]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -618,8 +627,8 @@ export function App() {
   );
 
   const scale = settings.scale;
-  const targetShoulder = isStealthCollapsed ? 6 : expanded ? 18 : 13;
-  const targetBottom = isStealthCollapsed ? 4 : expanded ? 24 : 18;
+  const targetShoulder = isTabDodged ? 5 : isStealthCollapsed ? 6 : expanded ? 18 : 13;
+  const targetBottom = isTabDodged ? 3 : isStealthCollapsed ? 4 : expanded ? 24 : 18;
   const compactBaseW = hasHighPriorityActivity
     ? COMPACT_ACTIVE_W
     : settings.showNetworkSpeed
@@ -628,15 +637,21 @@ export function App() {
         : COMPACT_IDLE_NET_W
       : COMPACT_IDLE_W;
   const targetBodyW =
-    (expanded ? EXPANDED_W : isStealthCollapsed ? STEALTH_W : compactBaseW) * scale;
-  const targetBodyH =
-    (expanded ? EXPANDED_H : isStealthCollapsed ? STEALTH_H : COMPACT_H) * scale;
+    (expanded ? EXPANDED_W : isTabDodged ? DODGE_W : isStealthCollapsed ? STEALTH_W : compactBaseW) *
+    scale;
+  const targetBodyH = expanded
+    ? EXPANDED_H * scale
+    : isTabDodged
+      ? DODGE_H
+      : isStealthCollapsed
+        ? STEALTH_H * scale
+        : COMPACT_H * scale;
 
   const waveActive =
     !fullscreenHidden &&
     settings.liquidWaveEnabled &&
     media.status === "playing" &&
-    !isStealthCollapsed;
+    !isTucked;
   const waveH = waveActive ? (expanded ? 14 : 10) : 0;
 
   // Report live target hit-test region to Win32 overlay worker.
@@ -647,12 +662,14 @@ export function App() {
       x,
       y: 0,
       width: totalW,
-      height: Math.max(
-        isStealthCollapsed ? 22 : Math.round(targetBodyH),
-        Math.round(targetBodyH) + waveH
-      ),
+      height: isTabDodged
+        ? DODGE_H
+        : Math.max(
+            isStealthCollapsed ? 22 : Math.round(targetBodyH),
+            Math.round(targetBodyH) + waveH
+          ),
     });
-  }, [targetBodyW, targetBodyH, targetShoulder, waveH, isStealthCollapsed]);
+  }, [targetBodyW, targetBodyH, targetShoulder, waveH, isStealthCollapsed, isTabDodged]);
 
   const handleCollapsedSettled = useCallback(() => {
     setRenderExpandedLayer(false);
@@ -672,7 +689,7 @@ export function App() {
 
   const isGlassSurface = effectiveSurface !== "oledBlack";
   const showCollapsedRim = !settings.oledCare.enabled || expanded || isGlassSurface;
-  const showShellShadow = !isStealthCollapsed && (expanded || isGlassSurface);
+  const showShellShadow = !isTucked && (expanded || isGlassSurface);
 
   const handleSettingsChange = useCallback((next: IslandSettings) => {
     setSettings(next);
@@ -808,6 +825,7 @@ export function App() {
 
   const handleCheckUpdate = useCallback(() => {
     setCheckingUpdate(true);
+    setUpdateError(null);
     void checkForUpdates()
       .then((info) => {
         setUpdateInfo(info);
@@ -817,12 +835,17 @@ export function App() {
             : `Up to date (v${info.currentVersion})`
         );
       })
-      .catch((err) => showNotice(String(err)))
+      .catch((err) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        setUpdateError(msg);
+        showNotice(msg);
+      })
       .finally(() => setCheckingUpdate(false));
   }, [showNotice]);
 
   const handleInstallUpdate = useCallback(() => {
     if (!updateInfo?.downloadUrl || !updateInfo.assetName) return;
+    setUpdateError(null);
     setUpdateProgress(1);
     void installAppUpdate({
       downloadUrl: updateInfo.downloadUrl,
@@ -830,9 +853,18 @@ export function App() {
       sha256Url: updateInfo.sha256Url,
       isInstaller: updateInfo.isInstaller,
     }).catch((err) => {
+      const msg = err instanceof Error ? err.message : String(err);
       setUpdateProgress(null);
-      showNotice(String(err));
+      setUpdateError(msg);
+      showNotice(msg);
     });
+  }, [updateInfo, showNotice]);
+
+  const handleOpenRelease = useCallback(() => {
+    const url =
+      updateInfo?.releaseUrl ||
+      "https://github.com/thimira20011/windows-dynamic-island/releases/latest";
+    void openExternalUrl(url).catch((err) => showNotice(String(err)));
   }, [updateInfo, showNotice]);
 
   const browserDevProps = isTauriRuntime()
@@ -899,13 +931,13 @@ export function App() {
             ref={refs.grainPathRef}
             d={initialPath}
             fill="url(#glassGrain)"
-            opacity={isGlassSurface && !isStealthCollapsed ? 0.55 : 0}
+            opacity={isGlassSurface && !isTucked ? 0.55 : 0}
           />
           <path
             ref={refs.specPathRef}
             d={initialPath}
             fill="url(#glassSpecular)"
-            opacity={isGlassSurface && !isStealthCollapsed ? 0.44 : 0}
+            opacity={isGlassSurface && !isTucked ? 0.44 : 0}
           />
           <path
             ref={refs.rimPathRef}
@@ -913,7 +945,7 @@ export function App() {
             fill="none"
             stroke="var(--island-shell-rim)"
             strokeWidth="1"
-            opacity={showCollapsedRim && !isStealthCollapsed ? 1 : 0}
+            opacity={showCollapsedRim && !isTucked ? 1 : 0}
           />
         </svg>
 
@@ -926,17 +958,27 @@ export function App() {
             height: renderH,
           }}
         >
-          {/* Compact / Stealth Layer */}
+          {/* Compact / Stealth / Tab-Dodged Layer */}
           <div
             ref={refs.compactLayerRef}
             className="absolute inset-0"
             style={{ opacity: expanded ? 0 : 1 }}
           >
-            {isStealthCollapsed ? (
+            {isTucked ? (
               <div className="flex h-full w-full items-center justify-center">
                 <span
-                  className="h-[2px] w-12 rounded-full opacity-25"
-                  style={{ backgroundColor: "var(--island-text-secondary)" }}
+                  className="h-[2px] w-11 rounded-full transition-colors duration-200"
+                  style={{
+                    backgroundColor:
+                      activity.kind === "screenRecording"
+                        ? "#f43f5e"
+                        : activity.kind === "download"
+                          ? "#34d399"
+                          : hasHighPriorityActivity
+                            ? accentHex
+                            : "var(--island-text-secondary)",
+                    opacity: hasHighPriorityActivity ? 0.85 : 0.3,
+                  }}
                 />
               </div>
             ) : (
@@ -1280,9 +1322,11 @@ export function App() {
                         updateInfo={updateInfo}
                         checkingUpdate={checkingUpdate}
                         updateProgress={updateProgress}
+                        updateError={updateError}
                         onChange={handleSettingsChange}
                         onCheckUpdate={handleCheckUpdate}
                         onInstallUpdate={handleInstallUpdate}
+                        onOpenRelease={handleOpenRelease}
                         onQuit={quitApp}
                       />
                     )}

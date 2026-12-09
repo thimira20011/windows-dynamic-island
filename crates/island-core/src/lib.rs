@@ -46,11 +46,12 @@ pub use types::{
     AiMessage, AiThread, AudioDevice, AudioState, CharacterStyle, ClipId, ClipboardItem, FolderId,
     HitRect, IslandSettings, MediaCommand, MediaSnapshot, MonitorDescriptor, NoteFolder, NoteId,
     NoteItem, OledCareSettings, OledIdleBehavior, PinnedApp, PlaybackStatus, ReminderId,
-    ReminderItem, ShelfItem, SurfaceMaterial, SystemTelemetry, TabId, ThemeMode, TimerSnapshot,
+    ReminderItem, ShelfItem, SurfaceMaterial, SystemTelemetry, TabBarProtection, TabId, ThemeMode,
+    TimerSnapshot,
 };
 pub use updater::{
-    UpdateInfo, check_latest_release, is_newer_semver, is_official_release_download_url,
-    parse_github_release, parse_semver, parse_sha256_sums,
+    InstallKind, UpdateInfo, check_latest_release, detect_install_kind_from_path, is_newer_semver,
+    is_official_release_download_url, parse_github_release, parse_semver, parse_sha256_sums,
 };
 pub use weather::{
     WeatherDaily, WeatherHourly, WeatherLocation, WeatherSnapshot, fetch_open_meteo_weather,

@@ -8,33 +8,62 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use island_core::{is_official_release_download_url, parse_sha256_sums, shared_http_client};
+use island_core::{
+    InstallKind, detect_install_kind_from_path, is_official_release_download_url,
+    parse_sha256_sums, shared_http_client,
+};
 use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Emitter};
 use tokio_util::sync::CancellationToken;
 
 const MAX_UPDATE_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_SUMS_BYTES: usize = 64 * 1024;
+const STALE_STAGE_MAX_AGE: Duration = Duration::from_secs(600);
 
-/// Detects whether the current executable lives inside an installed Programs directory
-/// (`Program Files` or `AppData\Local\Programs`) to pick NSIS installer vs portable `.exe`.
+/// Infers whether this executable was installed per-machine via `.msi` (`Program Files`),
+/// per-user via NSIS (`AppData\Local\Programs`), or as a standalone portable `.exe`.
 #[must_use]
-pub fn prefers_installer_asset() -> bool {
-    let Ok(exe) = std::env::current_exe() else {
-        return false;
-    };
-    let lower = exe.to_string_lossy().to_ascii_lowercase();
-    lower.contains(r"\program files\") || lower.contains(r"\appdata\local\programs\")
+pub fn detect_install_kind() -> InstallKind {
+    std::env::current_exe()
+        .ok()
+        .map(|exe| detect_install_kind_from_path(&exe.to_string_lossy()))
+        .unwrap_or(InstallKind::Portable)
 }
 
-/// Removes any leftover `.exe.old` binary renamed during a previous portable self-update.
+/// Removes any leftover `.exe.old` binary from a previous portable self-update and prunes
+/// abandoned staged update files older than 10 minutes inside the private `updates/` directory.
 pub fn cleanup_stale_update_backup() {
-    let Ok(exe) = std::env::current_exe() else {
-        return;
-    };
-    let backup = backup_exe_path(&exe);
-    if backup.exists() {
-        let _ = std::fs::remove_file(&backup);
+    if let Ok(exe) = std::env::current_exe() {
+        let backup = backup_exe_path(&exe);
+        if backup.exists() {
+            let _ = std::fs::remove_file(&backup);
+        }
+    }
+    if let Ok(dir) = private_updates_dir()
+        && let Ok(entries) = std::fs::read_dir(dir)
+    {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            let is_staged = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("wdi-"));
+            if !is_staged {
+                continue;
+            }
+            let is_old = entry
+                .metadata()
+                .ok()
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.elapsed().ok())
+                .is_some_and(|age| age >= STALE_STAGE_MAX_AGE);
+            if is_old {
+                let _ = std::fs::remove_file(&path);
+            }
+        }
     }
 }
 
@@ -69,6 +98,13 @@ pub async fn download_and_install_update(
 ) -> Result<(), String> {
     if !is_official_release_download_url(download_url) {
         return Err("Refused update from non-official URL".into());
+    }
+
+    if !is_installer && detect_install_kind() == InstallKind::MachineMsi {
+        return Err(
+            "This copy is installed in Program Files and requires the .msi installer. Open the Release page or retry once the .msi finishes uploading."
+                .into(),
+        );
     }
 
     let sums_url = sha256_url
@@ -193,11 +229,54 @@ pub async fn download_and_install_update(
     }
 
     let _ = app.emit("island://update-progress", 100_u8);
-    launch_update_handover(&dest_path, is_installer)?;
+    if let Err(err) = launch_update_handover(&dest_path, is_installer) {
+        let _ = std::fs::remove_file(&dest_path);
+        return Err(err);
+    }
 
     cancel.cancel();
+    crate::window::cleanup_appbar();
     app.exit(0);
     Ok(())
+}
+
+#[cfg(windows)]
+fn shell_execute_open(file: &str, params: Option<&str>) -> Result<(), String> {
+    use windows::Win32::UI::Shell::ShellExecuteW;
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    use windows::core::PCWSTR;
+
+    let verb_w: Vec<u16> = "open\0".encode_utf16().collect();
+    let file_w: Vec<u16> = file.encode_utf16().chain(std::iter::once(0)).collect();
+    let params_w: Option<Vec<u16>> =
+        params.map(|p| p.encode_utf16().chain(std::iter::once(0)).collect());
+    let params_ptr = params_w
+        .as_ref()
+        .map_or(PCWSTR::null(), |buf| PCWSTR(buf.as_ptr()));
+
+    // SAFETY: `verb_w`, `file_w`, and optional `params_w` are null-terminated UTF-16 buffers valid
+    // for the synchronous `ShellExecuteW` call. `ShellExecuteW` triggers Windows UAC cleanly for
+    // elevated installers (unlike `CreateProcessW` / `Command::new`, which fails with error 740).
+    let hinst = unsafe {
+        ShellExecuteW(
+            None,
+            PCWSTR(verb_w.as_ptr()),
+            PCWSTR(file_w.as_ptr()),
+            params_ptr,
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    let code = hinst.0 as usize;
+    if code > 32 {
+        Ok(())
+    } else if code == 5 || code == 1223 {
+        Err("Update cancelled or administrator elevation was declined.".into())
+    } else {
+        Err(format!(
+            "Windows could not launch the update installer (code {code})."
+        ))
+    }
 }
 
 #[cfg(windows)]
@@ -213,17 +292,10 @@ fn launch_update_handover(downloaded_path: &Path, is_installer: bool) -> Result<
             .and_then(|e| e.to_str())
             .is_some_and(|e| e.eq_ignore_ascii_case("msi"))
         {
-            Command::new("msiexec.exe")
-                .arg("/i")
-                .arg(downloaded_path)
-                .creation_flags(DETACHED_PROCESS)
-                .spawn()
-                .map_err(|e| format!("Failed to start MSI installer: {e}"))?;
+            let params = format!("/i \"{}\"", downloaded_path.display());
+            shell_execute_open("msiexec.exe", Some(&params))?;
         } else {
-            Command::new(downloaded_path)
-                .creation_flags(DETACHED_PROCESS)
-                .spawn()
-                .map_err(|e| format!("Failed to start setup installer: {e}"))?;
+            shell_execute_open(&downloaded_path.to_string_lossy(), None)?;
         }
         return Ok(());
     }
@@ -238,8 +310,14 @@ fn launch_update_handover(downloaded_path: &Path, is_installer: bool) -> Result<
         let _ = std::fs::remove_file(&backup);
     }
 
-    std::fs::rename(&current_exe, &backup)
-        .map_err(|e| format!("Unable to stage current executable backup for swap: {e}"))?;
+    std::fs::rename(&current_exe, &backup).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::PermissionDenied {
+            "Current folder is write-protected (Access Denied). Open the Release page to install the update manually."
+                .to_owned()
+        } else {
+            format!("Unable to stage current executable backup for swap: {e}")
+        }
+    })?;
 
     let install_res = std::fs::rename(downloaded_path, &current_exe).or_else(|_| {
         std::fs::copy(downloaded_path, &current_exe)?;

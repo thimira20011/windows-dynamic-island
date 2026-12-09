@@ -1,17 +1,21 @@
 //! Win32/DWM borderless top-center overlay controller, 3-state non-focus-stealing machine,
 //! global cursor hit-testing, multi-monitor positioning, and fullscreen auto-hide.
 
-use std::sync::atomic::{AtomicBool, AtomicIsize};
+use std::sync::atomic::AtomicIsize;
 use std::sync::{Arc, Mutex};
 
-use island_core::{HitRect, MonitorDescriptor};
+use island_core::{HitRect, MonitorDescriptor, TabBarProtection};
 use tauri::{AppHandle, WebviewWindow};
 use tokio_util::sync::CancellationToken;
+
+use crate::state::RuntimeFlags;
 
 /// Logical width of the fixed transparent overlay canvas (logical pixels).
 pub const CANVAS_WIDTH: f32 = 840.0;
 /// Logical height of the fixed transparent overlay canvas (logical pixels).
 pub const CANVAS_HEIGHT: f32 = 460.0;
+/// Logical height of the collapsed compact pill (used to size `ReserveTopSpace` AppBar height).
+pub const COMPACT_PILL_HEIGHT: f32 = 38.0;
 
 /// Win32 interaction & focus states for the Dynamic Island overlay window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,6 +34,8 @@ pub struct OverlayState {
     pub hit_rect: HitRect,
     pub typing_focus: bool,
     pub auto_hide_fullscreen: bool,
+    pub tab_bar_protection: TabBarProtection,
+    pub scale: f32,
     pub preferred_monitor: Option<String>,
     pub position_dirty: bool,
     pub capture_suspended: bool,
@@ -42,10 +48,12 @@ impl Default for OverlayState {
                 x: (CANVAS_WIDTH - 230.0) * 0.5,
                 y: 0.0,
                 width: 230.0,
-                height: 38.0,
+                height: COMPACT_PILL_HEIGHT,
             },
             typing_focus: false,
             auto_hide_fullscreen: true,
+            tab_bar_protection: TabBarProtection::SmartDodge,
+            scale: 1.0,
             preferred_monitor: None,
             position_dirty: true,
             capture_suspended: false,
@@ -88,13 +96,20 @@ pub fn trim_process_working_set() {
     win32::trim_working_set();
 }
 
+/// Synchronously unregisters any active Windows `SHAppBarMessage` top-edge work-area reservation.
+/// Safe and idempotent to invoke from shutdown handlers, tray exit, updater handover, and `Drop`.
+pub fn cleanup_appbar() {
+    #[cfg(windows)]
+    win32::cleanup_appbar_sync();
+}
+
 /// Applies initial Win32/DWM borderless hardening and spawns the background cursor/focus monitor.
 pub fn init_overlay(
     app: AppHandle,
     window: &WebviewWindow,
     shared: SharedOverlayState,
     last_external_hwnd: Arc<AtomicIsize>,
-    island_hidden: Arc<AtomicBool>,
+    flags: Arc<RuntimeFlags>,
     cancel: CancellationToken,
 ) {
     #[cfg(windows)]
@@ -110,7 +125,7 @@ pub fn init_overlay(
                     hwnd_raw,
                     shared,
                     last_external_hwnd,
-                    island_hidden,
+                    flags,
                     cancel,
                 );
             }
@@ -121,14 +136,7 @@ pub fn init_overlay(
     }
     #[cfg(not(windows))]
     {
-        let _ = (
-            app,
-            window,
-            shared,
-            last_external_hwnd,
-            island_hidden,
-            cancel,
-        );
+        let _ = (app, window, shared, last_external_hwnd, flags, cancel);
     }
 }
 
@@ -137,13 +145,15 @@ mod win32 {
     use std::ffi::c_void;
     use std::mem::{size_of, size_of_val};
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+    use std::sync::atomic::{AtomicIsize, Ordering};
     use std::time::{Duration, Instant};
 
-    use island_core::MonitorDescriptor;
+    use island_core::{HitRect, MonitorDescriptor, TabBarProtection};
     use tauri::{AppHandle, Emitter};
     use tokio_util::sync::CancellationToken;
-    use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
+    use windows::Win32::Foundation::{
+        CloseHandle, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
+    };
     use windows::Win32::Graphics::Dwm::{
         DWMNCRP_DISABLED, DWMWA_BORDER_COLOR, DWMWA_CLOAKED, DWMWA_COLOR_NONE,
         DWMWA_EXTENDED_FRAME_BOUNDS, DWMWA_NCRENDERING_POLICY, DWMWA_WINDOW_CORNER_PREFERENCE,
@@ -153,34 +163,266 @@ mod win32 {
         EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTONEAREST,
         MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MONITORINFOEXW, MonitorFromPoint, MonitorFromWindow,
     };
-    use windows::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize};
+    use windows::Win32::System::Threading::{
+        GetCurrentProcess, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+        QueryFullProcessImageNameW, SetProcessWorkingSetSize,
+    };
     use windows::Win32::UI::HiDpi::GetDpiForWindow;
-    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_MENU};
     use windows::Win32::UI::Shell::{
-        QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
+        ABE_TOP, ABM_NEW, ABM_QUERYPOS, ABM_REMOVE, ABM_SETPOS, APPBARDATA, QUNS_BUSY,
+        QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN, SHAppBarMessage,
         SHQueryUserNotificationState,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        GW_HWNDPREV, GWL_EXSTYLE, GWL_STYLE, GetClassNameW, GetCursorPos, GetDesktopWindow,
-        GetForegroundWindow, GetShellWindow, GetWindow, GetWindowLongPtrW, GetWindowRect,
-        HWND_TOPMOST, IsIconic, IsWindow, IsWindowVisible, SW_HIDE, SW_SHOWNOACTIVATE,
-        SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
-        SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow, WS_BORDER, WS_CAPTION,
+        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GW_HWNDPREV, GWL_EXSTYLE,
+        GWL_STYLE, GetClassNameW, GetCursorPos, GetDesktopWindow, GetForegroundWindow,
+        GetShellWindow, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId,
+        HWND_TOPMOST, IsIconic, IsWindow, IsWindowVisible, IsZoomed, MSG, PM_REMOVE, PeekMessageW,
+        RegisterClassW, SW_HIDE, SW_SHOWNOACTIVATE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
+        SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetForegroundWindow, SetWindowLongPtrW,
+        SetWindowPos, ShowWindow, WINDOW_EX_STYLE, WINDOW_STYLE, WNDCLASSW, WS_BORDER, WS_CAPTION,
         WS_DLGFRAME, WS_EX_APPWINDOW, WS_EX_CLIENTEDGE, WS_EX_DLGMODALFRAME, WS_EX_LAYERED,
         WS_EX_NOACTIVATE, WS_EX_STATICEDGE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
         WS_EX_WINDOWEDGE, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
     };
-    use windows::core::BOOL;
+    use windows::core::{BOOL, PCWSTR, PWSTR};
+
+    use crate::state::RuntimeFlags;
 
     use super::{
-        Bounds, CANVAS_HEIGHT, CANVAS_WIDTH, FocusMode, SharedOverlayState, ShellNotifyState,
-        is_desktop_shell_class, is_genuine_fullscreen_window,
+        Bounds, CANVAS_HEIGHT, CANVAS_WIDTH, COMPACT_PILL_HEIGHT, CursorInput, FocusMode,
+        SharedOverlayState, ShellNotifyState, evaluate_cursor_interaction, is_desktop_shell_class,
+        is_explorer_or_desktop_window, is_genuine_fullscreen_window, is_ignored_fullscreen_class,
+        is_known_browser_exe, window_overlaps_top_pill_band,
     };
 
     const MONITORINFOF_PRIMARY_FLAG: u32 = 1;
     /// Consecutive positive fullscreen polls required before hiding (prevents transient flicker).
     const FULLSCREEN_CONFIRM_THRESHOLD: u8 = 2;
     const FULLSCREEN_POLL_INTERVAL: Duration = Duration::from_millis(600);
+    const FG_OVERLAP_POLL_INTERVAL: Duration = Duration::from_millis(250);
+    const APPBAR_CALLBACK_MSG: u32 = 0x8000 + 42;
+
+    static ACTIVE_APPBAR_HWND: AtomicIsize = AtomicIsize::new(0);
+
+    struct ProcessHandleGuard(HANDLE);
+
+    impl Drop for ProcessHandleGuard {
+        fn drop(&mut self) {
+            if !self.0.is_invalid() && !self.0.0.is_null() {
+                // SAFETY: `self.0` is an owned process handle returned by `OpenProcess`.
+                unsafe {
+                    let _ = CloseHandle(self.0);
+                }
+            }
+        }
+    }
+
+    /// Synchronously unregisters any active AppBar work-area reservation on shutdown.
+    pub fn cleanup_appbar_sync() {
+        let raw = ACTIVE_APPBAR_HWND.swap(0, Ordering::AcqRel);
+        if raw == 0 {
+            return;
+        }
+        let hwnd = HWND(raw as *mut c_void);
+        let mut abd = APPBARDATA {
+            cbSize: size_of::<APPBARDATA>() as u32,
+            hWnd: hwnd,
+            ..Default::default()
+        };
+        // SAFETY: `abd` is properly sized and `hwnd` is our owned AppBar window handle.
+        unsafe {
+            let _ = SHAppBarMessage(ABM_REMOVE, &raw mut abd);
+        }
+    }
+
+    unsafe extern "system" fn appbar_wnd_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        // SAFETY: Standard default Win32 window procedure forwarding for our hidden AppBar window.
+        unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+    }
+
+    /// RAII controller for an invisible top-edge Windows AppBar (`SHAppBarMessage`) that reserves
+    /// the collapsed pill's vertical height at the top of the target monitor so maximized browsers
+    /// and apps automatically position their tab strips cleanly below the Dynamic Island.
+    struct TopAppBarGuard {
+        hwnd: HWND,
+        registered: bool,
+        last_rect: Option<RECT>,
+        last_height: i32,
+    }
+
+    impl TopAppBarGuard {
+        const fn new() -> Self {
+            Self {
+                hwnd: HWND(std::ptr::null_mut()),
+                registered: false,
+                last_rect: None,
+                last_height: 0,
+            }
+        }
+
+        fn ensure_created(&mut self, monitor_rect: RECT) -> bool {
+            if !self.hwnd.0.is_null() {
+                return true;
+            }
+            let class_name: Vec<u16> = "WindowsDynamicIslandAppBar\0".encode_utf16().collect();
+            let wc = WNDCLASSW {
+                lpfnWndProc: Some(appbar_wnd_proc),
+                lpszClassName: PCWSTR(class_name.as_ptr()),
+                ..Default::default()
+            };
+            // SAFETY: `class_name` is null-terminated UTF-16 and `appbar_wnd_proc` is a valid WNDPROC.
+            unsafe {
+                let _ = RegisterClassW(&wc);
+            }
+            // SAFETY: Creates a hidden top-level tool window owned by this thread for `SHAppBarMessage`.
+            let created = unsafe {
+                CreateWindowExW(
+                    WINDOW_EX_STYLE(WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0),
+                    PCWSTR(class_name.as_ptr()),
+                    PCWSTR::null(),
+                    WINDOW_STYLE(WS_POPUP.0),
+                    monitor_rect.left,
+                    monitor_rect.top,
+                    0,
+                    0,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+            };
+            let Ok(hwnd) = created else {
+                tracing::warn!("failed to create hidden AppBar window for ReserveTopSpace");
+                return false;
+            };
+            self.hwnd = hwnd;
+            true
+        }
+
+        fn sync(&mut self, enabled: bool, monitor_rect: RECT, reserve_phys_h: i32) {
+            if !enabled {
+                self.release();
+                return;
+            }
+            let height = reserve_phys_h.clamp(24, 72);
+            if !self.ensure_created(monitor_rect) {
+                return;
+            }
+            if !self.registered {
+                let mut abd = APPBARDATA {
+                    cbSize: size_of::<APPBARDATA>() as u32,
+                    hWnd: self.hwnd,
+                    uCallbackMessage: APPBAR_CALLBACK_MSG,
+                    ..Default::default()
+                };
+                // SAFETY: `abd.cbSize` is initialized and `self.hwnd` is a valid top-level window.
+                let ok = unsafe { SHAppBarMessage(ABM_NEW, &raw mut abd) } != 0;
+                if !ok {
+                    tracing::warn!("SHAppBarMessage(ABM_NEW) returned failure");
+                    return;
+                }
+                self.registered = true;
+                ACTIVE_APPBAR_HWND.store(self.hwnd.0 as isize, Ordering::Release);
+            }
+
+            if self.last_rect == Some(monitor_rect) && self.last_height == height {
+                return;
+            }
+
+            let mut abd = APPBARDATA {
+                cbSize: size_of::<APPBARDATA>() as u32,
+                hWnd: self.hwnd,
+                uEdge: ABE_TOP,
+                rc: RECT {
+                    left: monitor_rect.left,
+                    top: monitor_rect.top,
+                    right: monitor_rect.right,
+                    bottom: monitor_rect.top + height,
+                },
+                ..Default::default()
+            };
+            // SAFETY: Standard MSDN `ABM_QUERYPOS` -> clamp bottom -> `ABM_SETPOS` sequence.
+            unsafe {
+                let _ = SHAppBarMessage(ABM_QUERYPOS, &raw mut abd);
+                abd.rc.bottom = abd.rc.top + height;
+                let _ = SHAppBarMessage(ABM_SETPOS, &raw mut abd);
+                let _ = SetWindowPos(
+                    self.hwnd,
+                    None,
+                    abd.rc.left,
+                    abd.rc.top,
+                    (abd.rc.right - abd.rc.left).max(1),
+                    (abd.rc.bottom - abd.rc.top).max(1),
+                    SWP_NOACTIVATE | SWP_NOZORDER,
+                );
+            }
+            self.last_rect = Some(monitor_rect);
+            self.last_height = height;
+        }
+
+        fn pump_messages(&self) {
+            if !self.registered || self.hwnd.0.is_null() {
+                return;
+            }
+            let mut msg = MSG::default();
+            // SAFETY: Non-blocking drain keeps the AppBar HWND responsive to Windows Shell broadcasts.
+            unsafe {
+                while PeekMessageW(&mut msg, Some(self.hwnd), 0, 0, PM_REMOVE).as_bool() {
+                    DispatchMessageW(&msg);
+                }
+            }
+        }
+
+        fn release(&mut self) {
+            if self.registered {
+                let raw = self.hwnd.0 as isize;
+                let still_active = ACTIVE_APPBAR_HWND
+                    .compare_exchange(raw, 0, Ordering::AcqRel, Ordering::Acquire)
+                    .is_ok();
+                if still_active {
+                    let mut abd = APPBARDATA {
+                        cbSize: size_of::<APPBARDATA>() as u32,
+                        hWnd: self.hwnd,
+                        ..Default::default()
+                    };
+                    // SAFETY: Paired with a successful `ABM_NEW` for `self.hwnd`.
+                    unsafe {
+                        let _ = SHAppBarMessage(ABM_REMOVE, &raw mut abd);
+                    }
+                }
+                self.registered = false;
+                self.last_rect = None;
+                self.last_height = 0;
+            }
+            if !self.hwnd.0.is_null() {
+                // SAFETY: `self.hwnd` was created on this thread and is no longer registered.
+                unsafe {
+                    let _ = DestroyWindow(self.hwnd);
+                }
+                self.hwnd = HWND(std::ptr::null_mut());
+            }
+        }
+    }
+
+    impl Drop for TopAppBarGuard {
+        fn drop(&mut self) {
+            self.release();
+        }
+    }
+
+    struct FgWindowCache {
+        hwnd: HWND,
+        class_name: String,
+        is_browser: bool,
+        is_explorer_or_desktop: bool,
+    }
 
     struct MonitorEntry {
         descriptor: MonitorDescriptor,
@@ -298,21 +540,14 @@ mod win32 {
         hwnd_raw: isize,
         shared: SharedOverlayState,
         last_external_hwnd: Arc<AtomicIsize>,
-        island_hidden: Arc<AtomicBool>,
+        flags: Arc<RuntimeFlags>,
         cancel: CancellationToken,
     ) {
         let spawn_result = std::thread::Builder::new()
             .name("island-win32-overlay".into())
             .spawn(move || {
                 let hwnd = HWND(hwnd_raw as *mut c_void);
-                run_overlay_loop(
-                    &app,
-                    hwnd,
-                    &shared,
-                    &last_external_hwnd,
-                    &island_hidden,
-                    &cancel,
-                );
+                run_overlay_loop(&app, hwnd, &shared, &last_external_hwnd, &flags, &cancel);
             });
 
         if let Err(err) = spawn_result {
@@ -325,19 +560,25 @@ mod win32 {
         hwnd: HWND,
         shared: &SharedOverlayState,
         shared_last_ext: &AtomicIsize,
-        island_hidden: &AtomicBool,
+        flags: &RuntimeFlags,
         cancel: &CancellationToken,
     ) {
         let mut focus_mode = FocusMode::Passthrough;
         let mut last_hover = false;
+        let mut last_dodged = false;
+        let mut hover_dwell_start: Option<Instant> = None;
         let mut hidden_for_fullscreen = false;
         let mut fullscreen_confirm_count: u8 = 0;
         let mut last_external_hwnd: Option<HWND> = None;
+        let mut cached_fg: Option<FgWindowCache> = None;
+        let mut fg_overlaps_top = false;
+        let mut last_fg_overlap_check = Instant::now() - FG_OVERLAP_POLL_INTERVAL;
         let mut last_fullscreen_check = Instant::now();
         let mut last_style_check = Instant::now();
         let mut cached_monitor_rect: Option<RECT> = None;
         let mut cached_monitor_pref: Option<String> = None;
         let mut last_monitor_refresh = Instant::now();
+        let mut appbar = TopAppBarGuard::new();
 
         while !cancel.is_cancelled() {
             // 1. Read shared overlay configuration quickly without holding the lock across Win32 waits.
@@ -345,6 +586,8 @@ mod win32 {
                 hit_rect,
                 want_typing,
                 auto_hide,
+                tab_bar_protection,
+                island_scale,
                 preferred_monitor,
                 position_dirty,
                 capture_suspended,
@@ -355,6 +598,8 @@ mod win32 {
                     guard.hit_rect,
                     guard.typing_focus,
                     guard.auto_hide_fullscreen,
+                    guard.tab_bar_protection,
+                    guard.scale,
                     guard.preferred_monitor.clone(),
                     dirty,
                     guard.capture_suspended,
@@ -364,25 +609,35 @@ mod win32 {
                 continue;
             };
 
+            appbar.pump_messages();
+
             if capture_suspended {
                 std::thread::sleep(Duration::from_millis(80));
                 continue;
             }
 
-            // 2. Periodically re-verify borderless styles, cached monitor placement, and desktop Z-order
-            //    (recovers cleanly if `Win+D` / Show Desktop or a shell flyout bumps our overlay).
+            // 2. Periodically re-verify borderless styles, cached monitor placement, AppBar reservation,
+            //    and desktop Z-order (recovers cleanly if `Win+D` or a shell flyout bumps our overlay).
+            let refresh_monitor = position_dirty
+                || cached_monitor_rect.is_none()
+                || cached_monitor_pref != preferred_monitor
+                || last_monitor_refresh.elapsed() >= Duration::from_secs(6);
+            if refresh_monitor {
+                cached_monitor_rect = Some(resolve_monitor_rect(preferred_monitor.as_deref()));
+                cached_monitor_pref.clone_from(&preferred_monitor);
+                last_monitor_refresh = Instant::now();
+            }
+
+            if let Some(target_rect) = cached_monitor_rect {
+                let reserve_enabled = tab_bar_protection == TabBarProtection::ReserveTopSpace;
+                let reserve_phys_h =
+                    (COMPACT_PILL_HEIGHT * island_scale * dpi_scale(hwnd)).round() as i32;
+                appbar.sync(reserve_enabled, target_rect, reserve_phys_h);
+            }
+
             if position_dirty || last_style_check.elapsed() >= Duration::from_millis(2500) {
                 if strip_frame_styles(hwnd) {
                     disable_dwm_decorations(hwnd);
-                }
-                let refresh_monitor = position_dirty
-                    || cached_monitor_rect.is_none()
-                    || cached_monitor_pref != preferred_monitor
-                    || last_monitor_refresh.elapsed() >= Duration::from_secs(6);
-                if refresh_monitor {
-                    cached_monitor_rect = Some(resolve_monitor_rect(preferred_monitor.as_deref()));
-                    cached_monitor_pref.clone_from(&preferred_monitor);
-                    last_monitor_refresh = Instant::now();
                 }
                 if let Some(target_rect) = cached_monitor_rect {
                     position_top_center_rect(hwnd, target_rect);
@@ -393,17 +648,30 @@ mod win32 {
                 last_style_check = Instant::now();
             }
 
-            // 3. Track the last active external foreground window for ExplicitTyping & zero-focus paste.
+            // 3. Track the active external foreground window (cached per HWND to avoid repeated OpenProcess).
             // SAFETY: `GetForegroundWindow` is a thread-safe Win32 query returning the current foreground HWND.
             let fg = unsafe { GetForegroundWindow() };
+            let mut fg_changed = false;
             if !fg.0.is_null() && fg != hwnd {
                 last_external_hwnd = Some(fg);
                 shared_last_ext.store(fg.0 as isize, Ordering::Release);
+                if cached_fg.as_ref().is_none_or(|c| c.hwnd != fg) {
+                    let class_name = window_class_name(fg);
+                    let exe_lower = query_process_exe_lower(fg);
+                    let is_browser = is_known_browser_exe(&exe_lower);
+                    let is_explorer_or_desktop =
+                        is_explorer_or_desktop_window(&class_name, &exe_lower);
+                    cached_fg = Some(FgWindowCache {
+                        hwnd: fg,
+                        class_name,
+                        is_browser,
+                        is_explorer_or_desktop,
+                    });
+                    fg_changed = true;
+                }
             }
 
             // 4. Verified, debounced same-monitor fullscreen auto-hide check.
-            //    Never triggers on Desktop (`Progman`/`WorkerW`), shell overlays, other monitors,
-            //    normal maximized windows, or while the user is actively interacting with the island.
             if last_fullscreen_check.elapsed() >= FULLSCREEN_POLL_INTERVAL {
                 let detected_fullscreen = auto_hide
                     && !last_hover
@@ -424,10 +692,14 @@ mod win32 {
 
                 if should_hide != hidden_for_fullscreen {
                     hidden_for_fullscreen = should_hide;
-                    island_hidden.store(should_hide, Ordering::Release);
+                    flags.island_hidden.store(should_hide, Ordering::Release);
                     set_overlay_visibility_on_ui_thread(app, hwnd, !should_hide);
                     let _ = app.emit("island://fullscreen-hidden", should_hide);
                     if should_hide {
+                        if last_dodged {
+                            last_dodged = false;
+                            let _ = app.emit("island://tab-dodge", false);
+                        }
                         trim_working_set();
                     }
                 }
@@ -439,38 +711,78 @@ mod win32 {
                 continue;
             }
 
-            // 5. Global cursor hit-testing against live logical pill/panel bounds.
-            // Also widen the top-center capture zone while left mouse button is held so dragging
-            // files from Explorer onto the top bezel exits Passthrough and triggers native DragDrop.
+            // 5. Refresh foreground top-edge overlap when the active window changes or periodically.
             let cursor_pos = cursor_in_logical_canvas(hwnd);
-            let lbutton_down = is_left_mouse_down();
-            let drag_over_bezel = lbutton_down
-                && cursor_pos.is_some_and(|(cx, cy)| {
-                    (0.0..=56.0).contains(&cy)
-                        && ((CANVAS_WIDTH - 420.0) * 0.5..=(CANVAS_WIDTH + 420.0) * 0.5)
-                            .contains(&cx)
-                });
-            let cursor_over = drag_over_bezel
-                || cursor_pos.is_some_and(|(cx, cy)| hit_rect.contains_with_margin(cx, cy, 6.0));
             let near_top_bezel = cursor_pos.is_some_and(|(_, cy)| cy <= 180.0);
-
-            if cursor_over != last_hover {
-                last_hover = cursor_over;
-                let _ = app.emit("island://cursor-hover", cursor_over);
+            let needs_overlap_check = matches!(
+                tab_bar_protection,
+                TabBarProtection::SmartDodge | TabBarProtection::AutoTuckBrowsers
+            );
+            if needs_overlap_check
+                && (fg_changed
+                    || last_fg_overlap_check.elapsed() >= FG_OVERLAP_POLL_INTERVAL
+                    || (near_top_bezel
+                        && last_fg_overlap_check.elapsed() >= Duration::from_millis(120)))
+            {
+                fg_overlaps_top = cached_fg.as_ref().is_some_and(|meta| {
+                    inspect_foreground_top_overlap(hwnd, meta, cached_monitor_rect, hit_rect)
+                });
+                last_fg_overlap_check = Instant::now();
+            } else if !needs_overlap_check {
+                fg_overlaps_top = false;
             }
 
-            // 6. Advance 3-state Focus Machine.
-            let desired_mode = if want_typing {
-                FocusMode::ExplicitTyping
-            } else if cursor_over {
-                FocusMode::NonActivatingInteractive
-            } else {
-                FocusMode::Passthrough
-            };
+            // 6. Global cursor hit-testing, Browser Tab Bar Protection (Smart Dodge / Auto-Tuck),
+            //    Alt click-through, and browser-safe File Shelf drag detection.
+            let lbutton_down = is_left_mouse_down();
+            let alt_down = is_alt_down();
+            let island_expanded = flags.is_expanded();
+            let fg_is_browser = cached_fg.as_ref().is_some_and(|m| m.is_browser);
+            let fg_is_explorer_or_desktop =
+                cached_fg.as_ref().is_some_and(|m| m.is_explorer_or_desktop);
 
-            if desired_mode != focus_mode {
+            let current_dwell_ms = hover_dwell_start
+                .map(|started| started.elapsed().as_millis().min(u128::from(u32::MAX)) as u32)
+                .unwrap_or(0);
+
+            let decision = evaluate_cursor_interaction(CursorInput {
+                cursor: cursor_pos,
+                hit_rect,
+                island_expanded,
+                want_typing,
+                lbutton_down,
+                alt_down,
+                protection: tab_bar_protection,
+                fg_overlaps_top,
+                fg_is_browser,
+                fg_is_explorer_or_desktop,
+                was_dodged: last_dodged,
+                was_hovering: last_hover,
+                hover_dwell_ms: current_dwell_ms,
+            });
+
+            if decision.in_trigger_zone {
+                if hover_dwell_start.is_none() {
+                    hover_dwell_start = Some(Instant::now());
+                }
+            } else {
+                hover_dwell_start = None;
+            }
+
+            if decision.dodged != last_dodged {
+                last_dodged = decision.dodged;
+                let _ = app.emit("island://tab-dodge", decision.dodged);
+            }
+
+            if decision.hover != last_hover {
+                last_hover = decision.hover;
+                let _ = app.emit("island://cursor-hover", decision.hover);
+            }
+
+            // 7. Advance 3-state Focus Machine.
+            if decision.focus_mode != focus_mode {
                 let was_typing = focus_mode == FocusMode::ExplicitTyping;
-                focus_mode = desired_mode;
+                focus_mode = decision.focus_mode;
                 apply_focus_mode(hwnd, focus_mode);
 
                 if focus_mode == FocusMode::ExplicitTyping {
@@ -478,28 +790,34 @@ mod win32 {
                     unsafe {
                         let _ = SetForegroundWindow(hwnd);
                     }
-                } else if was_typing {
-                    if let Some(prev) = last_external_hwnd {
-                        // SAFETY: Verify `prev` is still a live window before restoring focus.
-                        unsafe {
-                            if IsWindow(Some(prev)).as_bool() {
-                                let _ = SetForegroundWindow(prev);
-                            }
+                } else if was_typing && let Some(prev) = last_external_hwnd {
+                    // SAFETY: Verify `prev` is still a live window before restoring focus.
+                    unsafe {
+                        if IsWindow(Some(prev)).as_bool() {
+                            let _ = SetForegroundWindow(prev);
                         }
                     }
                 }
             }
 
             // Proximity-adaptive polling:
-            // - 40 Hz (25 ms) while hovering, typing, or near the top bezel
+            // - 40 Hz (25 ms) while hovering, typing, dodging, or near the top bezel
             // - 10 Hz (100 ms) when cursor is elsewhere on screen (cuts idle wakeups ~75%)
-            let sleep_ms = if cursor_over || want_typing || near_top_bezel {
+            let sleep_ms = if decision.hover
+                || decision.in_trigger_zone
+                || decision.dodged
+                || want_typing
+                || near_top_bezel
+            {
                 25
             } else {
                 100
             };
             std::thread::sleep(Duration::from_millis(sleep_ms));
         }
+
+        // Explicitly release any active `SHAppBarMessage` work-area reservation on clean worker exit.
+        appbar.release();
     }
 
     fn strip_frame_styles(hwnd: HWND) -> bool {
@@ -712,6 +1030,134 @@ mod win32 {
     fn is_left_mouse_down() -> bool {
         // SAFETY: `GetAsyncKeyState` is a stateless Win32 input query.
         unsafe { (GetAsyncKeyState(i32::from(VK_LBUTTON.0)) as u16 & 0x8000) != 0 }
+    }
+
+    fn is_alt_down() -> bool {
+        // SAFETY: `GetAsyncKeyState` is a stateless Win32 input query.
+        unsafe { (GetAsyncKeyState(i32::from(VK_MENU.0)) as u16 & 0x8000) != 0 }
+    }
+
+    fn query_process_exe_lower(hwnd: HWND) -> String {
+        let mut pid: u32 = 0;
+        // SAFETY: `GetWindowThreadProcessId` writes the owning PID to stack variable `pid`.
+        unsafe {
+            let _ = GetWindowThreadProcessId(hwnd, Some(&raw mut pid));
+        }
+        if pid == 0 {
+            return String::new();
+        }
+        // SAFETY: Limited query access opens the process handle safely; RAII guard closes it.
+        let Ok(handle) = (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) })
+        else {
+            return String::new();
+        };
+        let _guard = ProcessHandleGuard(handle);
+
+        let mut buf = [0u16; 260];
+        let mut len = buf.len() as u32;
+        // SAFETY: `buf` is a stack UTF-16 buffer of `len` elements; `QueryFullProcessImageNameW` updates `len`.
+        let ok = unsafe {
+            QueryFullProcessImageNameW(
+                handle,
+                PROCESS_NAME_WIN32,
+                PWSTR(buf.as_mut_ptr()),
+                &raw mut len,
+            )
+        }
+        .is_ok();
+        if !ok || len == 0 {
+            return String::new();
+        }
+        let full = String::from_utf16_lossy(&buf[..(len as usize).min(buf.len())]);
+        full.rsplit(['\\', '/'])
+            .next()
+            .unwrap_or_default()
+            .to_ascii_lowercase()
+    }
+
+    fn inspect_foreground_top_overlap(
+        island_hwnd: HWND,
+        fg_meta: &FgWindowCache,
+        cached_monitor_rect: Option<RECT>,
+        hit_rect: HitRect,
+    ) -> bool {
+        let fg = fg_meta.hwnd;
+        if is_ignored_fullscreen_class(&fg_meta.class_name) {
+            return false;
+        }
+        // SAFETY: Read-only Win32 window/monitor/DWM bounds queries on validated handles.
+        unsafe {
+            if fg.0.is_null()
+                || fg == island_hwnd
+                || fg == GetDesktopWindow()
+                || fg == GetShellWindow()
+                || !IsWindow(Some(fg)).as_bool()
+                || !IsWindowVisible(fg).as_bool()
+                || IsIconic(fg).as_bool()
+            {
+                return false;
+            }
+
+            let mut cloaked: u32 = 0;
+            if DwmGetWindowAttribute(
+                fg,
+                DWMWA_CLOAKED,
+                (&raw mut cloaked).cast::<c_void>(),
+                size_of_val(&cloaked) as u32,
+            )
+            .is_ok()
+                && cloaked != 0
+            {
+                return false;
+            }
+
+            let island_mon = MonitorFromWindow(island_hwnd, MONITOR_DEFAULTTONEAREST);
+            let fg_mon = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
+            if island_mon.0.is_null() || fg_mon != island_mon {
+                return false;
+            }
+
+            let mon_rect = if let Some(r) = cached_monitor_rect {
+                r
+            } else {
+                let mut info = MONITORINFO {
+                    cbSize: size_of::<MONITORINFO>() as u32,
+                    ..Default::default()
+                };
+                if !GetMonitorInfoW(island_mon, &mut info).as_bool() {
+                    return false;
+                }
+                info.rcMonitor
+            };
+
+            let mut fg_rect = RECT::default();
+            if DwmGetWindowAttribute(
+                fg,
+                DWMWA_EXTENDED_FRAME_BOUNDS,
+                (&raw mut fg_rect).cast::<c_void>(),
+                size_of_val(&fg_rect) as u32,
+            )
+            .is_err()
+                && GetWindowRect(fg, &mut fg_rect).is_err()
+            {
+                return false;
+            }
+
+            let is_zoomed = IsZoomed(fg).as_bool();
+            let scale = dpi_scale(island_hwnd);
+            let mon_center_x = (mon_rect.left + mon_rect.right) / 2;
+            let half_pill_px = ((hit_rect.width.max(300.0) * 0.5) * scale).round() as i32;
+            let pill_left = mon_center_x - half_pill_px;
+            let pill_right = mon_center_x + half_pill_px;
+
+            window_overlaps_top_pill_band(
+                rect_to_bounds(fg_rect),
+                rect_to_bounds(mon_rect),
+                is_zoomed,
+                pill_left,
+                pill_right,
+            )
+        }
     }
 
     /// Dispatches `ShowWindow` + `HWND_TOPMOST` restoration on the main UI thread so WebView2's
@@ -975,6 +1421,232 @@ fn is_genuine_fullscreen_window(
     notify_state == ShellNotifyState::Busy && taskbar_inset >= 8
 }
 
+/// Top screen-bezel height (logical px) that deliberately wakes the island when dodged/tucked.
+const BEZEL_WAKE_Y: f32 = 4.0;
+/// Half-width of the centered top-bezel wake zone (272 logical px total).
+const BEZEL_WAKE_HALF_W: f32 = 136.0;
+/// Vertical cursor band (`y <= 68`) where Smart Dodge retracts the pill to reveal browser tabs.
+const DODGE_ENTER_Y: f32 = 68.0;
+/// Vertical hysteresis exit threshold (`y <= 78`) while already dodged to prevent edge flicker.
+const DODGE_EXIT_Y: f32 = 78.0;
+/// Fixed minimum dodge-zone half-width so tucking the pill to 96px never causes horizontal flicker.
+const DODGE_MIN_HALF_W: f32 = 186.0;
+/// Dwell time on the 4px top bezel before expanding when dodged/tucked (snappy yet accidental-proof).
+const BEZEL_DWELL_MS: u32 = 100;
+/// Dwell time on the compact pill before hover-expanding when tab protection is enabled.
+const PILL_DWELL_MS: u32 = 160;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct CursorInput {
+    cursor: Option<(f32, f32)>,
+    hit_rect: HitRect,
+    island_expanded: bool,
+    want_typing: bool,
+    lbutton_down: bool,
+    alt_down: bool,
+    protection: TabBarProtection,
+    fg_overlaps_top: bool,
+    fg_is_browser: bool,
+    fg_is_explorer_or_desktop: bool,
+    was_dodged: bool,
+    was_hovering: bool,
+    hover_dwell_ms: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct CursorDecision {
+    dodged: bool,
+    hover: bool,
+    focus_mode: FocusMode,
+    in_trigger_zone: bool,
+}
+
+/// Recognizes common Windows desktop web browsers whose tab strips occupy the top bezel.
+fn is_known_browser_exe(exe_name_lower: &str) -> bool {
+    matches!(
+        exe_name_lower,
+        "chrome.exe"
+            | "msedge.exe"
+            | "brave.exe"
+            | "firefox.exe"
+            | "opera.exe"
+            | "opera_gx.exe"
+            | "vivaldi.exe"
+            | "arc.exe"
+            | "zen.exe"
+            | "chromium.exe"
+            | "waterfox.exe"
+            | "librewolf.exe"
+            | "floorp.exe"
+            | "thorium.exe"
+            | "comet.exe"
+            | "dia.exe"
+            | "sidekick.exe"
+            | "maxthon.exe"
+            | "browser.exe"
+    )
+}
+
+/// Identifies Windows Explorer or Desktop windows so file drag-and-drop onto the Shelf gets a
+/// generous top capture band while browser tab reordering never hijacks the mouse.
+fn is_explorer_or_desktop_window(class_name: &str, exe_name_lower: &str) -> bool {
+    is_desktop_shell_class(class_name)
+        || matches!(class_name, "CabinetWClass" | "ExploreWClass")
+        || exe_name_lower == "explorer.exe"
+}
+
+/// Returns true when the foreground window on the island's monitor either is maximized or sits
+/// flush against the top edge overlapping the horizontal span of the top-center pill.
+fn window_overlaps_top_pill_band(
+    fg_bounds: Bounds,
+    monitor_bounds: Bounds,
+    is_zoomed: bool,
+    pill_left: i32,
+    pill_right: i32,
+) -> bool {
+    if is_zoomed {
+        return true;
+    }
+    fg_bounds.top <= monitor_bounds.top + 16
+        && fg_bounds.bottom > monitor_bounds.top + 24
+        && fg_bounds.left < pill_right
+        && fg_bounds.right > pill_left
+}
+
+/// Pure, flicker-free cursor/dodge/hover state machine for Browser Tab Bar Protection.
+fn evaluate_cursor_interaction(input: CursorInput) -> CursorDecision {
+    let center_x = CANVAS_WIDTH * 0.5;
+    let in_bezel_wake = input.cursor.is_some_and(|(cx, cy)| {
+        (0.0..=BEZEL_WAKE_Y).contains(&cy)
+            && (center_x - BEZEL_WAKE_HALF_W..=center_x + BEZEL_WAKE_HALF_W).contains(&cx)
+    });
+
+    // Only widen File Shelf drag capture when dragging from File Explorer / Desktop; for browsers
+    // and other apps, require pushing flush against the top 6px bezel so tab reordering never pops the island.
+    let drag_over_bezel = input.lbutton_down
+        && input.cursor.is_some_and(|(cx, cy)| {
+            if input.fg_is_explorer_or_desktop {
+                (0.0..=44.0).contains(&cy) && (center_x - 210.0..=center_x + 210.0).contains(&cx)
+            } else {
+                (0.0..=6.0).contains(&cy) && (center_x - 140.0..=center_x + 140.0).contains(&cx)
+            }
+        });
+
+    let in_hit_rect = drag_over_bezel
+        || input
+            .cursor
+            .is_some_and(|(cx, cy)| input.hit_rect.contains_with_margin(cx, cy, 6.0));
+
+    // 1. Active expanded panel or explicit typing focus: never dodge away mid-interaction.
+    if input.want_typing || input.island_expanded {
+        let focus_mode = if input.want_typing {
+            FocusMode::ExplicitTyping
+        } else if in_hit_rect {
+            FocusMode::NonActivatingInteractive
+        } else {
+            FocusMode::Passthrough
+        };
+        return CursorDecision {
+            dodged: false,
+            hover: in_hit_rect,
+            focus_mode,
+            in_trigger_zone: in_hit_rect,
+        };
+    }
+
+    // 2. Always-available Hold-Alt instant ghost click-through (works in every mode, including Off).
+    if input.alt_down {
+        return CursorDecision {
+            dodged: true,
+            hover: false,
+            focus_mode: FocusMode::Passthrough,
+            in_trigger_zone: false,
+        };
+    }
+
+    // 3. Bridge the brief IPC window between emitting `cursor-hover = true` and React reporting
+    //    `island_expanded = true` so moving downward off the 4px top bezel never re-dodges mid-open.
+    if input.was_hovering && (in_hit_rect || in_bezel_wake) {
+        return CursorDecision {
+            dodged: false,
+            hover: true,
+            focus_mode: FocusMode::NonActivatingInteractive,
+            in_trigger_zone: true,
+        };
+    }
+
+    // 4. Collapsed pill behavior per configured `TabBarProtection` mode.
+    match input.protection {
+        TabBarProtection::SmartDodge if input.fg_overlaps_top => {
+            if drag_over_bezel || in_bezel_wake {
+                let hover = drag_over_bezel || input.hover_dwell_ms >= BEZEL_DWELL_MS;
+                return CursorDecision {
+                    dodged: false,
+                    hover,
+                    focus_mode: FocusMode::NonActivatingInteractive,
+                    in_trigger_zone: true,
+                };
+            }
+
+            let dodge_half_w = (input.hit_rect.width * 0.5 + 36.0).max(DODGE_MIN_HALF_W);
+            let dodge_max_y = if input.was_dodged {
+                DODGE_EXIT_Y
+            } else {
+                DODGE_ENTER_Y
+            };
+            let in_dodge_zone = input.cursor.is_some_and(|(cx, cy)| {
+                cy > BEZEL_WAKE_Y
+                    && cy <= dodge_max_y
+                    && (center_x - dodge_half_w..=center_x + dodge_half_w).contains(&cx)
+            });
+
+            CursorDecision {
+                dodged: in_dodge_zone,
+                hover: false,
+                focus_mode: FocusMode::Passthrough,
+                in_trigger_zone: false,
+            }
+        }
+        TabBarProtection::AutoTuckBrowsers if input.fg_overlaps_top && input.fg_is_browser => {
+            if drag_over_bezel || in_bezel_wake {
+                let hover = drag_over_bezel || input.hover_dwell_ms >= BEZEL_DWELL_MS;
+                CursorDecision {
+                    dodged: false,
+                    hover,
+                    focus_mode: FocusMode::NonActivatingInteractive,
+                    in_trigger_zone: true,
+                }
+            } else {
+                CursorDecision {
+                    dodged: true,
+                    hover: false,
+                    focus_mode: FocusMode::Passthrough,
+                    in_trigger_zone: false,
+                }
+            }
+        }
+        _ => {
+            let dwell_needed = if input.protection == TabBarProtection::Off {
+                0
+            } else {
+                PILL_DWELL_MS
+            };
+            let hover = drag_over_bezel || (in_hit_rect && input.hover_dwell_ms >= dwell_needed);
+            let focus_mode = if in_hit_rect {
+                FocusMode::NonActivatingInteractive
+            } else {
+                FocusMode::Passthrough
+            };
+            CursorDecision {
+                dodged: false,
+                hover,
+                focus_mode,
+                in_trigger_zone: in_hit_rect,
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1069,6 +1741,268 @@ mod tests {
             WORK_NORMAL_TASKBAR,
             true,
             ShellNotifyState::Busy,
+        ));
+    }
+
+    #[test]
+    fn reserve_top_space_maximized_window_never_triggers_fullscreen_hide() {
+        let work_reserved = Bounds {
+            left: 0,
+            top: 38,
+            right: 1920,
+            bottom: 1032,
+        };
+        assert!(!is_genuine_fullscreen_window(
+            "Chrome_WidgetWin_1",
+            work_reserved,
+            MON_1080P,
+            work_reserved,
+            true,
+            ShellNotifyState::Busy,
+        ));
+    }
+
+    const COMPACT_HIT: HitRect = HitRect {
+        x: (CANVAS_WIDTH - 304.0) * 0.5,
+        y: 0.0,
+        width: 304.0,
+        height: 38.0,
+    };
+
+    const DODGED_HIT: HitRect = HitRect {
+        x: (CANVAS_WIDTH - 102.0) * 0.5,
+        y: 0.0,
+        width: 102.0,
+        height: 4.0,
+    };
+
+    fn base_cursor_input() -> CursorInput {
+        CursorInput {
+            cursor: Some((CANVAS_WIDTH * 0.5, 240.0)),
+            hit_rect: COMPACT_HIT,
+            island_expanded: false,
+            want_typing: false,
+            lbutton_down: false,
+            alt_down: false,
+            protection: TabBarProtection::SmartDodge,
+            fg_overlaps_top: true,
+            fg_is_browser: true,
+            fg_is_explorer_or_desktop: false,
+            was_dodged: false,
+            was_hovering: false,
+            hover_dwell_ms: 0,
+        }
+    }
+
+    #[test]
+    fn smart_dodge_retracts_over_browser_tabs_and_wakes_on_top_bezel() {
+        // Cursor down on webpage: compact pill stays visible and passive.
+        let idle = evaluate_cursor_interaction(base_cursor_input());
+        assert!(!idle.dodged);
+        assert!(!idle.hover);
+        assert_eq!(idle.focus_mode, FocusMode::Passthrough);
+
+        // Cursor moves up into browser tab bar (y = 20): retracts & turns click-through immediately!
+        let over_tabs = evaluate_cursor_interaction(CursorInput {
+            cursor: Some((CANVAS_WIDTH * 0.5, 20.0)),
+            ..base_cursor_input()
+        });
+        assert!(over_tabs.dodged);
+        assert!(!over_tabs.hover);
+        assert_eq!(over_tabs.focus_mode, FocusMode::Passthrough);
+
+        // Hysteresis keeps dodged at y = 74 while already dodged, and never oscillates when hit_rect shrinks.
+        let stable_dodged = evaluate_cursor_interaction(CursorInput {
+            cursor: Some((CANVAS_WIDTH * 0.5 + 120.0, 20.0)),
+            hit_rect: DODGED_HIT,
+            was_dodged: true,
+            ..base_cursor_input()
+        });
+        assert!(stable_dodged.dodged);
+        assert_eq!(stable_dodged.focus_mode, FocusMode::Passthrough);
+
+        let hysteresis = evaluate_cursor_interaction(CursorInput {
+            cursor: Some((CANVAS_WIDTH * 0.5, 74.0)),
+            hit_rect: DODGED_HIT,
+            was_dodged: true,
+            ..base_cursor_input()
+        });
+        assert!(hysteresis.dodged);
+
+        // Pushing cursor to the top 4px bezel wakes the island; dwelling 120ms opens it.
+        let bezel_touch = evaluate_cursor_interaction(CursorInput {
+            cursor: Some((CANVAS_WIDTH * 0.5, 2.0)),
+            hit_rect: DODGED_HIT,
+            was_dodged: true,
+            hover_dwell_ms: 25,
+            ..base_cursor_input()
+        });
+        assert!(!bezel_touch.dodged);
+        assert!(bezel_touch.in_trigger_zone);
+        assert!(!bezel_touch.hover);
+
+        let bezel_open = evaluate_cursor_interaction(CursorInput {
+            cursor: Some((CANVAS_WIDTH * 0.5, 2.0)),
+            hit_rect: DODGED_HIT,
+            was_dodged: true,
+            hover_dwell_ms: 120,
+            ..base_cursor_input()
+        });
+        assert!(!bezel_open.dodged);
+        assert!(bezel_open.hover);
+        assert_eq!(bezel_open.focus_mode, FocusMode::NonActivatingInteractive);
+
+        // Once hovering/opening, moving downward into the panel at y = 25 does NOT re-dodge.
+        let moving_into_panel = evaluate_cursor_interaction(CursorInput {
+            cursor: Some((CANVAS_WIDTH * 0.5, 25.0)),
+            was_hovering: true,
+            ..base_cursor_input()
+        });
+        assert!(!moving_into_panel.dodged);
+        assert!(moving_into_panel.hover);
+        assert_eq!(
+            moving_into_panel.focus_mode,
+            FocusMode::NonActivatingInteractive
+        );
+    }
+
+    #[test]
+    fn auto_tuck_browsers_tucks_on_browsers_and_stays_normal_on_other_apps() {
+        assert!(is_known_browser_exe("chrome.exe"));
+        assert!(is_known_browser_exe("msedge.exe"));
+        assert!(is_known_browser_exe("brave.exe"));
+        assert!(is_known_browser_exe("firefox.exe"));
+        assert!(is_known_browser_exe("zen.exe"));
+        assert!(!is_known_browser_exe("code.exe"));
+
+        // Maximized browser focused, cursor anywhere on page -> stays tucked as 4px sliver.
+        let on_browser = evaluate_cursor_interaction(CursorInput {
+            protection: TabBarProtection::AutoTuckBrowsers,
+            cursor: Some((CANVAS_WIDTH * 0.5, 360.0)),
+            fg_is_browser: true,
+            fg_overlaps_top: true,
+            ..base_cursor_input()
+        });
+        assert!(on_browser.dodged);
+        assert!(!on_browser.hover);
+        assert_eq!(on_browser.focus_mode, FocusMode::Passthrough);
+
+        // Non-browser app focused -> compact pill displays normally.
+        let on_editor = evaluate_cursor_interaction(CursorInput {
+            protection: TabBarProtection::AutoTuckBrowsers,
+            cursor: Some((CANVAS_WIDTH * 0.5, 360.0)),
+            fg_is_browser: false,
+            fg_overlaps_top: true,
+            ..base_cursor_input()
+        });
+        assert!(!on_editor.dodged);
+    }
+
+    #[test]
+    fn browser_tab_drag_never_hijacks_mouse_while_explorer_drag_opens_shelf() {
+        // Dragging a browser tab at y = 22px across center must NOT hijack the mouse.
+        let browser_tab_drag = evaluate_cursor_interaction(CursorInput {
+            cursor: Some((CANVAS_WIDTH * 0.5, 22.0)),
+            lbutton_down: true,
+            fg_is_browser: true,
+            fg_is_explorer_or_desktop: false,
+            ..base_cursor_input()
+        });
+        assert!(browser_tab_drag.dodged);
+        assert!(!browser_tab_drag.hover);
+        assert_eq!(browser_tab_drag.focus_mode, FocusMode::Passthrough);
+
+        // Dragging a file from File Explorer onto the top bezel at y = 22px opens File Shelf!
+        let explorer_file_drag = evaluate_cursor_interaction(CursorInput {
+            cursor: Some((CANVAS_WIDTH * 0.5, 22.0)),
+            lbutton_down: true,
+            fg_is_browser: false,
+            fg_is_explorer_or_desktop: true,
+            ..base_cursor_input()
+        });
+        assert!(!explorer_file_drag.dodged);
+        assert!(explorer_file_drag.hover);
+        assert_eq!(
+            explorer_file_drag.focus_mode,
+            FocusMode::NonActivatingInteractive
+        );
+    }
+
+    #[test]
+    fn alt_key_grants_instant_click_through_without_blocking_command_bar() {
+        let alt_ghost = evaluate_cursor_interaction(CursorInput {
+            protection: TabBarProtection::Off,
+            cursor: Some((CANVAS_WIDTH * 0.5, 18.0)),
+            alt_down: true,
+            ..base_cursor_input()
+        });
+        assert!(alt_ghost.dodged);
+        assert!(!alt_ghost.hover);
+        assert_eq!(alt_ghost.focus_mode, FocusMode::Passthrough);
+
+        // Command Bar (`Alt+Space`) sets `want_typing = true` and must never dodge away.
+        let typing_active = evaluate_cursor_interaction(CursorInput {
+            protection: TabBarProtection::SmartDodge,
+            alt_down: true,
+            want_typing: true,
+            island_expanded: true,
+            ..base_cursor_input()
+        });
+        assert!(!typing_active.dodged);
+        assert_eq!(typing_active.focus_mode, FocusMode::ExplicitTyping);
+    }
+
+    #[test]
+    fn window_overlap_detects_maximized_and_top_snapped_windows_only() {
+        let pill_left = 800;
+        let pill_right = 1120;
+
+        // Maximized window always overlaps top band.
+        assert!(window_overlaps_top_pill_band(
+            WORK_NORMAL_TASKBAR,
+            MON_1080P,
+            true,
+            pill_left,
+            pill_right,
+        ));
+        // Top-snapped half-screen window overlapping center pill.
+        assert!(window_overlaps_top_pill_band(
+            Bounds {
+                left: 0,
+                top: 0,
+                right: 960,
+                bottom: 1032
+            },
+            MON_1080P,
+            false,
+            pill_left,
+            pill_right,
+        ));
+        // Floating window lower on screen does NOT overlap top pill.
+        assert!(!window_overlaps_top_pill_band(
+            Bounds {
+                left: 400,
+                top: 120,
+                right: 1500,
+                bottom: 900
+            },
+            MON_1080P,
+            false,
+            pill_left,
+            pill_right,
+        ));
+        // Narrow left-edge window that stops before pill_left does NOT overlap.
+        assert!(!window_overlaps_top_pill_band(
+            Bounds {
+                left: 0,
+                top: 0,
+                right: 600,
+                bottom: 1032
+            },
+            MON_1080P,
+            false,
+            pill_left,
+            pill_right,
         ));
     }
 }

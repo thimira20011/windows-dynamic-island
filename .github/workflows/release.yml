@@ -88,13 +88,12 @@ jobs:
         run: |
           $tag = $env:RELEASE_TAG
           $nsis = Get-ChildItem -Path "target/release/bundle/nsis" -Filter "*-setup.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
-          if ($nsis) {
-            Copy-Item -Force $nsis.FullName "release-assets/windows-dynamic-island-$tag-x64-setup.exe"
-          }
+          if (-not $nsis) { throw "Missing NSIS setup installer in target/release/bundle/nsis" }
+          Copy-Item -Force $nsis.FullName "release-assets/windows-dynamic-island-$tag-x64-setup.exe"
+
           $msi = Get-ChildItem -Path "target/release/bundle/msi" -Filter "*.msi" -ErrorAction SilentlyContinue | Select-Object -First 1
-          if ($msi) {
-            Copy-Item -Force $msi.FullName "release-assets/windows-dynamic-island-$tag-x64.msi"
-          }
+          if (-not $msi) { throw "Missing MSI installer in target/release/bundle/msi" }
+          Copy-Item -Force $msi.FullName "release-assets/windows-dynamic-island-$tag-x64.msi"
 
           $lines = Get-ChildItem -Path "release-assets" -File | Sort-Object Name | ForEach-Object {
             $h = (Get-FileHash $_.FullName -Algorithm SHA256).Hash

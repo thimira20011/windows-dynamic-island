@@ -20,7 +20,9 @@ use tauri::{AppHandle, Emitter, State};
 
 use crate::monitors::ActivityHub;
 use crate::state::AppState;
-use crate::window::{CANVAS_HEIGHT, CANVAS_WIDTH, list_monitors, trim_process_working_set};
+use crate::window::{
+    CANVAS_HEIGHT, CANVAS_WIDTH, cleanup_appbar, list_monitors, trim_process_working_set,
+};
 use crate::{shelf_ole, startup, toggles};
 
 /// Initial state delivered to the WebView on mount.
@@ -167,6 +169,8 @@ pub fn update_settings(
 
     if let Ok(mut overlay) = state.overlay.lock() {
         overlay.auto_hide_fullscreen = saved.auto_hide_fullscreen;
+        overlay.tab_bar_protection = saved.tab_bar_protection;
+        overlay.scale = saved.scale;
         if overlay.preferred_monitor != saved.preferred_monitor {
             overlay
                 .preferred_monitor
@@ -257,5 +261,6 @@ pub fn get_monitors() -> Vec<MonitorDescriptor> {
 #[tauri::command]
 pub fn quit_app(state: State<'_, AppState>, app: AppHandle) {
     state.cancel.cancel();
+    cleanup_appbar();
     app.exit(0);
 }

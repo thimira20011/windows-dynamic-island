@@ -1192,7 +1192,7 @@ fn sha256_hex(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::{CharacterStyle, SurfaceMaterial, ThemeMode};
+    use crate::types::{CharacterStyle, SurfaceMaterial, TabBarProtection, ThemeMode};
 
     #[test]
     fn fresh_database_migrates_and_persists_settings_clipboard_and_dock() -> Result<()> {
@@ -1209,6 +1209,7 @@ mod tests {
             launch_at_login: true,
             liquid_wave_enabled: true,
             command_shortcut: "ctrl+shift+space".into(),
+            tab_bar_protection: TabBarProtection::ReserveTopSpace,
             ..Default::default()
         };
         let saved = store.save_settings(&updated)?;

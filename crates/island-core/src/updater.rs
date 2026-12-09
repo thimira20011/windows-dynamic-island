@@ -12,6 +12,33 @@ const REPO_NAME: &str = "windows-dynamic-island";
 const ALLOWED_DOWNLOAD_PREFIX: &str =
     "https://github.com/thimira20011/windows-dynamic-island/releases/download/";
 
+/// How this copy of Windows Dynamic Island is installed on the host machine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum InstallKind {
+    /// Per-machine Windows Installer (`.msi`) under `Program Files` (UAC-protected).
+    MachineMsi,
+    /// Per-user NSIS installer (`*-setup.exe`) under `AppData\Local\Programs`.
+    UserNsis,
+    /// Standalone portable executable in any writable folder.
+    Portable,
+}
+
+/// Infers the installation layout from the running executable's path so updates pick the exact
+/// matching artifact (`.msi`, `*-setup.exe`, or portable `.exe`) and never cross-install duplicates
+/// or attempt unprivileged file swaps inside UAC-protected `Program Files`.
+#[must_use]
+pub fn detect_install_kind_from_path(exe_path: &str) -> InstallKind {
+    let normalized = exe_path.replace('/', "\\").to_ascii_lowercase();
+    if normalized.contains(r"\program files\") || normalized.contains(r"\program files (x86)\") {
+        InstallKind::MachineMsi
+    } else if normalized.contains(r"\appdata\local\programs\") {
+        InstallKind::UserNsis
+    } else {
+        InstallKind::Portable
+    }
+}
+
 /// Update availability metadata surfaced in Settings and the header badge.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -19,6 +46,7 @@ pub struct UpdateInfo {
     pub current_version: String,
     pub latest_version: String,
     pub update_available: bool,
+    pub install_kind: InstallKind,
     pub release_url: String,
     pub asset_name: Option<String>,
     pub download_url: Option<String>,
@@ -102,17 +130,15 @@ struct GhAsset {
     browser_download_url: String,
 }
 
-/// Checks GitHub Releases API for the newest published version of Windows Dynamic Island.
-///
-/// When `prefer_installer` is `true` (app installed under `Program Files` / `AppData\Local\Programs`),
-/// prefers an NSIS `*-setup.exe` / `.msi` asset; otherwise prefers the portable `*-windows-x64.exe`.
+/// Checks GitHub Releases API for the newest published version of Windows Dynamic Island,
+/// matching the exact release artifact for `install_kind` (`.msi`, `*-setup.exe`, or portable `.exe`).
 ///
 /// # Errors
 ///
 /// Returns [`IslandError::Network`] if GitHub API is unreachable or returns an error status.
 pub async fn check_latest_release(
     current_version: &str,
-    prefer_installer: bool,
+    install_kind: InstallKind,
 ) -> Result<UpdateInfo> {
     let api_url = format!("https://api.github.com/repos/{REPO_OWNER}/{REPO_NAME}/releases/latest");
     let client = shared_http_client()?;
@@ -137,7 +163,7 @@ pub async fn check_latest_release(
         .await
         .map_err(|e| IslandError::Network(format!("Failed to read release metadata: {e}")))?;
 
-    parse_github_release(&raw, current_version, prefer_installer)
+    parse_github_release(&raw, current_version, install_kind)
 }
 
 /// Pure parser for GitHub `/releases/latest` JSON payloads.
@@ -148,7 +174,7 @@ pub async fn check_latest_release(
 pub fn parse_github_release(
     json: &str,
     current_version: &str,
-    prefer_installer: bool,
+    install_kind: InstallKind,
 ) -> Result<UpdateInfo> {
     let rel: GhRelease = serde_json::from_str(json)?;
     let latest_clean = rel
@@ -159,7 +185,7 @@ pub fn parse_github_release(
     let update_available = is_newer_semver(current_version, &latest_clean);
 
     let assets = rel.assets.unwrap_or_default();
-    let chosen = select_release_asset(&assets, prefer_installer);
+    let chosen = select_release_asset(&assets, install_kind);
     let (asset_name, download_url, is_installer) = match chosen {
         Some((name, url, installer)) => (Some(name), Some(url), installer),
         None => (None, None, false),
@@ -189,6 +215,7 @@ pub fn parse_github_release(
         current_version: current_version.trim_start_matches(['v', 'V']).to_owned(),
         latest_version: latest_clean,
         update_available,
+        install_kind,
         release_url: rel.html_url,
         asset_name,
         download_url,
@@ -201,18 +228,22 @@ pub fn parse_github_release(
 
 fn select_release_asset(
     assets: &[GhAsset],
-    prefer_installer: bool,
+    install_kind: InstallKind,
 ) -> Option<(String, String, bool)> {
     let valid: Vec<&GhAsset> = assets
         .iter()
         .filter(|a| is_official_release_download_url(&a.browser_download_url))
         .collect();
 
-    let find_installer = || {
-        valid.iter().find(|a| {
-            let lower = a.name.to_ascii_lowercase();
-            lower.ends_with("-setup.exe") || lower.ends_with(".msi")
-        })
+    let find_msi = || {
+        valid
+            .iter()
+            .find(|a| a.name.to_ascii_lowercase().ends_with(".msi"))
+    };
+    let find_nsis = || {
+        valid
+            .iter()
+            .find(|a| a.name.to_ascii_lowercase().ends_with("-setup.exe"))
     };
     let find_portable = || {
         valid.iter().find(|a| {
@@ -221,10 +252,12 @@ fn select_release_asset(
         })
     };
 
-    let picked = if prefer_installer {
-        find_installer().or_else(find_portable)
-    } else {
-        find_portable().or_else(find_installer)
+    // Strictly match MSI for `Program Files` and NSIS for `AppData\Local\Programs` so an update
+    // never attempts an unprivileged swap into UAC-protected folders or creates duplicate installs.
+    let picked = match install_kind {
+        InstallKind::MachineMsi => find_msi(),
+        InstallKind::UserNsis => find_nsis(),
+        InstallKind::Portable => find_portable().or_else(find_nsis).or_else(find_msi),
     }?;
 
     let lower = picked.name.to_ascii_lowercase();
@@ -262,48 +295,105 @@ mod tests {
     }
 
     #[test]
+    fn detects_install_kind_from_windows_paths() {
+        assert_eq!(
+            detect_install_kind_from_path(
+                r"C:\Program Files\Windows Dynamic Island\windows-dynamic-island.exe"
+            ),
+            InstallKind::MachineMsi
+        );
+        assert_eq!(
+            detect_install_kind_from_path(
+                r"C:\Program Files (x86)\Windows Dynamic Island\windows-dynamic-island.exe"
+            ),
+            InstallKind::MachineMsi
+        );
+        assert_eq!(
+            detect_install_kind_from_path(
+                r"C:\Users\Alice\AppData\Local\Programs\Windows Dynamic Island\windows-dynamic-island.exe"
+            ),
+            InstallKind::UserNsis
+        );
+        assert_eq!(
+            detect_install_kind_from_path(r"D:\Tools\windows-dynamic-island.exe"),
+            InstallKind::Portable
+        );
+    }
+
+    #[test]
     fn parses_release_json_and_picks_matching_asset() -> Result<()> {
         let json = r###"{
-            "tag_name": "v1.0.0",
-            "html_url": "https://github.com/thimira20011/windows-dynamic-island/releases/tag/v1.0.0",
-            "body": "## Release\n- Added live audio wave\n- Added updater",
-            "published_at": "2026-12-08T12:00:00Z",
+            "tag_name": "v1.2.0",
+            "html_url": "https://github.com/thimira20011/windows-dynamic-island/releases/tag/v1.2.0",
+            "body": "## Release\n- Added Browser Tab Protection\n- Fixed updater",
+            "published_at": "2026-12-09T12:00:00Z",
             "assets": [
                 {
-                    "name": "windows-dynamic-island-v1.0.0-windows-x64.exe",
-                    "browser_download_url": "https://github.com/thimira20011/windows-dynamic-island/releases/download/v1.0.0/windows-dynamic-island-v1.0.0-windows-x64.exe"
+                    "name": "windows-dynamic-island-v1.2.0-windows-x64.exe",
+                    "browser_download_url": "https://github.com/thimira20011/windows-dynamic-island/releases/download/v1.2.0/windows-dynamic-island-v1.2.0-windows-x64.exe"
                 },
                 {
-                    "name": "Windows Dynamic Island_1.0.0_x64-setup.exe",
-                    "browser_download_url": "https://github.com/thimira20011/windows-dynamic-island/releases/download/v1.0.0/Windows-setup.exe"
+                    "name": "windows-dynamic-island-v1.2.0-x64-setup.exe",
+                    "browser_download_url": "https://github.com/thimira20011/windows-dynamic-island/releases/download/v1.2.0/windows-dynamic-island-v1.2.0-x64-setup.exe"
+                },
+                {
+                    "name": "windows-dynamic-island-v1.2.0-x64.msi",
+                    "browser_download_url": "https://github.com/thimira20011/windows-dynamic-island/releases/download/v1.2.0/windows-dynamic-island-v1.2.0-x64.msi"
                 },
                 {
                     "name": "SHA256SUMS.txt",
-                    "browser_download_url": "https://github.com/thimira20011/windows-dynamic-island/releases/download/v1.0.0/SHA256SUMS.txt"
+                    "browser_download_url": "https://github.com/thimira20011/windows-dynamic-island/releases/download/v1.2.0/SHA256SUMS.txt"
                 }
             ]
         }"###;
 
-        let portable = parse_github_release(json, "0.5.0", false)?;
+        let portable = parse_github_release(json, "1.1.0", InstallKind::Portable)?;
         assert!(portable.update_available);
         assert!(!portable.is_installer);
         assert_eq!(
             portable.asset_name.as_deref(),
-            Some("windows-dynamic-island-v1.0.0-windows-x64.exe")
+            Some("windows-dynamic-island-v1.2.0-windows-x64.exe")
         );
         assert_eq!(
             portable.sha256_url.as_deref(),
             Some(
-                "https://github.com/thimira20011/windows-dynamic-island/releases/download/v1.0.0/SHA256SUMS.txt"
+                "https://github.com/thimira20011/windows-dynamic-island/releases/download/v1.2.0/SHA256SUMS.txt"
             )
         );
 
-        let installer = parse_github_release(json, "0.5.0", true)?;
-        assert!(installer.is_installer);
+        let nsis = parse_github_release(json, "1.1.0", InstallKind::UserNsis)?;
+        assert!(nsis.is_installer);
         assert_eq!(
-            installer.asset_name.as_deref(),
-            Some("Windows Dynamic Island_1.0.0_x64-setup.exe")
+            nsis.asset_name.as_deref(),
+            Some("windows-dynamic-island-v1.2.0-x64-setup.exe")
         );
+
+        let msi = parse_github_release(json, "1.1.0", InstallKind::MachineMsi)?;
+        assert!(msi.is_installer);
+        assert_eq!(
+            msi.asset_name.as_deref(),
+            Some("windows-dynamic-island-v1.2.0-x64.msi")
+        );
+
+        // When only portable .exe is uploaded so far, MSI & NSIS installs must NOT fall back to portable!
+        let portable_only_json = r###"{
+            "tag_name": "v1.2.0",
+            "html_url": "https://github.com/thimira20011/windows-dynamic-island/releases/tag/v1.2.0",
+            "body": "Notes",
+            "assets": [
+                {
+                    "name": "windows-dynamic-island-v1.2.0-windows-x64.exe",
+                    "browser_download_url": "https://github.com/thimira20011/windows-dynamic-island/releases/download/v1.2.0/windows-dynamic-island-v1.2.0-windows-x64.exe"
+                }
+            ]
+        }"###;
+        let msi_pending =
+            parse_github_release(portable_only_json, "1.1.0", InstallKind::MachineMsi)?;
+        assert!(msi_pending.update_available);
+        assert!(msi_pending.download_url.is_none());
+        let nsis_pending =
+            parse_github_release(portable_only_json, "1.1.0", InstallKind::UserNsis)?;
+        assert!(nsis_pending.download_url.is_none());
         Ok(())
     }
 

@@ -20,6 +20,7 @@ A lightweight, local-first, hardware-friendly **Dynamic Island desktop hub** for
   - **Liquid Glass:** Smoked translucent obsidian surface with adjustable transparency slider, subtle frosted micro-grain, and specular refraction rim.
   - **Frosted Daylight:** WCAG AA high-contrast translucent light glass tuned for bright workspaces, with optional automatic **Follow Windows Theme** switching.
 - **Built-In OLED Care Mode:** `±2px` micro pixel shift orbiting compact pill contents every 60 seconds, configurable **Idle Dim** or **Stealth Whisper Collapse** (`15s / 30s / 60s`), and flicker-free **Fullscreen Auto-Hide** that also suspends background telemetry & audio-meter IPC when hidden.
+- **Browser Tab Bar Protection (`Dodge | Reserve | Tuck | Off`):** Prevents the top-center pill from hiding or blocking browser tabs — **Smart Dodge** *(default)* retracts the pill into a `4px` click-through top-bezel sliver whenever your cursor approaches the tab strip (bump the top `4px` edge to open), **Reserve Top Space** uses native Windows `SHAppBarMessage` (`ABE_TOP`) so maximized windows snap cleanly below the pill, **Auto-Tuck** keeps a `4px` sliver while maximized browsers are focused, and holding `Alt` grants instant click-through in any mode.
 - **Animated Companion & Real WASAPI Audio Wave:** Optional procedural blinking SVG cat mascot inside the compact pill, plus a real-time **WASAPI `IAudioMeterInformation` audio-reactive bottom wave** tinted from active album art (0% CPU when paused or hidden).
 
 ### Live Compact Pill Activities
@@ -46,7 +47,7 @@ A lightweight, local-first, hardware-friendly **Dynamic Island desktop hub** for
 ## Installation
 
 ### Download Standalone Executable or Installer (Recommended)
-1. Grab **`windows-dynamic-island-v1.1.0-windows-x64.exe`** (portable) or the **NSIS / MSI installer** from the [Releases page](https://github.com/thimira20011/windows-dynamic-island/releases).
+1. Grab **`windows-dynamic-island-v1.2.0-windows-x64.exe`** (portable) or the **NSIS / MSI installer** from the [Releases page](https://github.com/thimira20011/windows-dynamic-island/releases).
 2. Double-click to run — Windows 10/11 includes WebView2 out of the box.
 3. Hover over the top-center pill to expand, click the pill to pin/unpin, or right-click the Windows system tray icon for quick actions.
 4. Future updates show a live indicator on the **Settings** gear icon and install in one click.
@@ -129,6 +130,7 @@ flowchart LR
 | **7** | Quick Toggles (Wi-Fi/BT/VPN/Dark Mode/Brightness), Weather, Command Bar (`Alt+Space`), Local BYOK AI Chat | Shipped |
 | **8** | Live WASAPI audio wave, image clipboard history, custom Command Bar shortcut, resource optimizations, UI polish, in-app GitHub auto-updater & automated NSIS/MSI release pipeline | Shipped |
 | **9** | **v1.1.0 Hardening & Efficiency Release:** SHA-256 pure-Rust atomic updater, DPAPI entropy & same-origin AI key protection, loopback webhook & clipboard privacy hardening, capped Tokio pool + zero-idle-SQL scheduler + mode-adaptive telemetry/WASAPI/SMTC, lazy code-split UI + WOFF2-only fonts, WCAG AA Daylight overhaul & keyboard accessibility | Shipped |
+| **10** | **v1.2.0 Browser Tab Bar Protection:** Smart Dodge (`4px` click-through bezel retraction + top-edge wake), native `SHAppBarMessage` Reserve Top Space with clean exit guards, Auto-Tuck on maximized browsers, always-on `Alt` ghost click-through, and browser tab-drag File Shelf isolation | Shipped |
 
 ---
 

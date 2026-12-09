@@ -235,8 +235,8 @@ pub fn open_external_url(url: String) -> Result<(), String> {
 #[tauri::command]
 pub async fn check_for_updates() -> Result<UpdateInfo, String> {
     let current = env!("CARGO_PKG_VERSION");
-    let prefer_installer = updater_win::prefers_installer_asset();
-    check_latest_release(current, prefer_installer)
+    let install_kind = updater_win::detect_install_kind();
+    check_latest_release(current, install_kind)
         .await
         .map_err(|e| e.to_string())
 }

@@ -1,6 +1,7 @@
 export type ThemeMode = "dark" | "light";
 export type SurfaceMaterial = "oledBlack" | "liquidGlassDark" | "frostedLight";
 export type OledIdleBehavior = "off" | "dim" | "stealthCollapse";
+export type TabBarProtection = "smartDodge" | "reserveTopSpace" | "autoTuckBrowsers" | "off";
 export type CharacterStyle = "none" | "cat";
 export type TabId =
   | "home"
@@ -44,6 +45,7 @@ export interface IslandSettings {
   commandShortcut: string;
   followSystemTheme: boolean;
   autoCheckUpdates: boolean;
+  tabBarProtection: TabBarProtection;
 }
 
 export interface MediaSnapshot {
@@ -357,10 +359,13 @@ export interface AiStreamEvent {
   error: string | null;
 }
 
+export type InstallKind = "machineMsi" | "userNsis" | "portable";
+
 export interface UpdateInfo {
   currentVersion: string;
   latestVersion: string;
   updateAvailable: boolean;
+  installKind: InstallKind;
   releaseUrl: string;
   assetName: string | null;
   downloadUrl: string | null;
@@ -409,4 +414,5 @@ export const DEFAULT_SETTINGS: IslandSettings = {
   commandShortcut: "alt+space",
   followSystemTheme: false,
   autoCheckUpdates: true,
+  tabBarProtection: "smartDodge",
 };
