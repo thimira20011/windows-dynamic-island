@@ -50,8 +50,8 @@ pub use types::{
     TimerSnapshot,
 };
 pub use updater::{
-    UpdateInfo, check_latest_release, is_newer_semver, is_official_release_download_url,
-    parse_github_release, parse_semver, parse_sha256_sums,
+    InstallKind, UpdateInfo, check_latest_release, detect_install_kind_from_path, is_newer_semver,
+    is_official_release_download_url, parse_github_release, parse_semver, parse_sha256_sums,
 };
 pub use weather::{
     WeatherDaily, WeatherHourly, WeatherLocation, WeatherSnapshot, fetch_open_meteo_weather,

@@ -626,6 +626,7 @@ export async function checkForUpdates(): Promise<UpdateInfo> {
       currentVersion: "1.2.0",
       latestVersion: "1.2.0",
       updateAvailable: false,
+      installKind: "portable",
       releaseUrl: "https://github.com/thimira20011/windows-dynamic-island/releases",
       assetName: null,
       downloadUrl: null,

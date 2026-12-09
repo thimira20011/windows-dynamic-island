@@ -359,10 +359,13 @@ export interface AiStreamEvent {
   error: string | null;
 }
 
+export type InstallKind = "machineMsi" | "userNsis" | "portable";
+
 export interface UpdateInfo {
   currentVersion: string;
   latestVersion: string;
   updateAvailable: boolean;
+  installKind: InstallKind;
   releaseUrl: string;
   assetName: string | null;
   downloadUrl: string | null;

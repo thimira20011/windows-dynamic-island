@@ -272,6 +272,7 @@ export function App() {
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateProgress, setUpdateProgress] = useState<number | null>(null);
+  const [updateError, setUpdateError] = useState<string | null>(null);
   const [monitors, setMonitors] = useState<MonitorDescriptor[]>([]);
   const [lyrics, setLyrics] = useState<LyricLine[]>([]);
   const [livePosSecs, setLivePosSecs] = useState(0);
@@ -824,6 +825,7 @@ export function App() {
 
   const handleCheckUpdate = useCallback(() => {
     setCheckingUpdate(true);
+    setUpdateError(null);
     void checkForUpdates()
       .then((info) => {
         setUpdateInfo(info);
@@ -833,12 +835,17 @@ export function App() {
             : `Up to date (v${info.currentVersion})`
         );
       })
-      .catch((err) => showNotice(String(err)))
+      .catch((err) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        setUpdateError(msg);
+        showNotice(msg);
+      })
       .finally(() => setCheckingUpdate(false));
   }, [showNotice]);
 
   const handleInstallUpdate = useCallback(() => {
     if (!updateInfo?.downloadUrl || !updateInfo.assetName) return;
+    setUpdateError(null);
     setUpdateProgress(1);
     void installAppUpdate({
       downloadUrl: updateInfo.downloadUrl,
@@ -846,9 +853,18 @@ export function App() {
       sha256Url: updateInfo.sha256Url,
       isInstaller: updateInfo.isInstaller,
     }).catch((err) => {
+      const msg = err instanceof Error ? err.message : String(err);
       setUpdateProgress(null);
-      showNotice(String(err));
+      setUpdateError(msg);
+      showNotice(msg);
     });
+  }, [updateInfo, showNotice]);
+
+  const handleOpenRelease = useCallback(() => {
+    const url =
+      updateInfo?.releaseUrl ||
+      "https://github.com/thimira20011/windows-dynamic-island/releases/latest";
+    void openExternalUrl(url).catch((err) => showNotice(String(err)));
   }, [updateInfo, showNotice]);
 
   const browserDevProps = isTauriRuntime()
@@ -1306,9 +1322,11 @@ export function App() {
                         updateInfo={updateInfo}
                         checkingUpdate={checkingUpdate}
                         updateProgress={updateProgress}
+                        updateError={updateError}
                         onChange={handleSettingsChange}
                         onCheckUpdate={handleCheckUpdate}
                         onInstallUpdate={handleInstallUpdate}
+                        onOpenRelease={handleOpenRelease}
                         onQuit={quitApp}
                       />
                     )}

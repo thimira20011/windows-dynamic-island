@@ -2,6 +2,7 @@ import {
   ArrowUpDown,
   Cat,
   Download,
+  ExternalLink,
   Keyboard,
   Loader2,
   Monitor,
@@ -31,9 +32,11 @@ interface SettingsTabProps {
   updateInfo: UpdateInfo | null;
   checkingUpdate: boolean;
   updateProgress: number | null;
+  updateError: string | null;
   onChange: (next: IslandSettings) => void;
   onCheckUpdate: () => void;
   onInstallUpdate: () => void;
+  onOpenRelease: () => void;
   onQuit: () => void;
 }
 
@@ -94,9 +97,11 @@ export function SettingsTab({
   updateInfo,
   checkingUpdate,
   updateProgress,
+  updateError,
   onChange,
   onCheckUpdate,
   onInstallUpdate,
+  onOpenRelease,
   onQuit,
 }: SettingsTabProps) {
   const [opacityDraft, setOpacityDraft] = useState(settings.glassOpacity);
@@ -580,17 +585,61 @@ export function SettingsTab({
                   )}
                 </button>
               ) : (
-                <button
-                  type="button"
-                  disabled={checkingUpdate}
-                  onClick={onCheckUpdate}
-                  className="island-focus-ring inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-lg border border-[var(--island-hairline)] bg-[var(--island-surface-active)] px-2 py-1 text-[10.5px] font-semibold text-[var(--island-text-primary)] hover:opacity-90 disabled:opacity-45"
-                >
-                  <RefreshCw className={`h-3 w-3 ${checkingUpdate ? "animate-spin" : ""}`} />
-                  Check
-                </button>
+                <div className="flex shrink-0 items-center gap-1">
+                  {updateInfo?.updateAvailable && (
+                    <button
+                      type="button"
+                      onClick={onOpenRelease}
+                      className="island-focus-ring inline-flex cursor-pointer items-center gap-1 rounded-lg border border-[var(--island-hairline)] bg-[var(--island-surface-active)] px-2 py-1 text-[10.5px] font-semibold text-[var(--island-text-primary)] hover:opacity-90"
+                      title="Open GitHub Release page"
+                    >
+                      <ExternalLink className="h-3 w-3" />
+                      Release
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={checkingUpdate}
+                    onClick={onCheckUpdate}
+                    className="island-focus-ring inline-flex cursor-pointer items-center gap-1 rounded-lg border border-[var(--island-hairline)] bg-[var(--island-surface-active)] px-2 py-1 text-[10.5px] font-semibold text-[var(--island-text-primary)] hover:opacity-90 disabled:opacity-45"
+                  >
+                    <RefreshCw className={`h-3 w-3 ${checkingUpdate ? "animate-spin" : ""}`} />
+                    Check
+                  </button>
+                </div>
               )}
             </div>
+
+            {updateInfo?.updateAvailable && !updateInfo.downloadUrl && !updateError && (
+              <div className="text-[10.5px] leading-[1.35] text-[var(--island-text-muted)]">
+                {updateInfo.installKind === "machineMsi"
+                  ? "Waiting for the .msi installer asset to finish publishing. Click Check shortly or open the Release page."
+                  : updateInfo.installKind === "userNsis"
+                    ? "Waiting for the setup installer asset to finish publishing. Click Check shortly or open the Release page."
+                    : "Release binary is still publishing. Click Check shortly or open the Release page."}
+              </div>
+            )}
+
+            {updateError && (
+              <div
+                className="flex items-start justify-between gap-2 rounded-lg px-2 py-1.5 text-[10.5px] leading-[1.35]"
+                style={{
+                  backgroundColor: "var(--island-badge-danger-bg)",
+                  color: "var(--island-badge-danger-fg)",
+                  border: "1px solid var(--island-badge-danger-border)",
+                }}
+              >
+                <span className="min-w-0 break-words">{updateError}</span>
+                <button
+                  type="button"
+                  onClick={onOpenRelease}
+                  className="island-focus-ring inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-bold underline"
+                >
+                  <ExternalLink className="h-2.5 w-2.5" />
+                  Release
+                </button>
+              </div>
+            )}
 
             {updateProgress !== null && (
               <div
