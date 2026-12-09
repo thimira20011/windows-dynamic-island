@@ -15,17 +15,23 @@ use crate::monitors::ActivityHub;
 
 pub type SharedMediaSnapshot = Arc<Mutex<MediaSnapshot>>;
 
+#[derive(Debug, Clone, Copy)]
+pub enum MediaWorkerMsg {
+    Command(MediaCommand),
+    Wake,
+}
+
 /// Handle owned by Tauri state to inspect the latest media snapshot and issue transport commands.
 #[derive(Debug, Clone)]
 pub struct MediaBridge {
     pub state: SharedMediaSnapshot,
-    tx: Sender<MediaCommand>,
+    tx: Sender<MediaWorkerMsg>,
 }
 
 impl MediaBridge {
     /// Sends a playback command to the SMTC worker thread.
     pub fn send(&self, cmd: MediaCommand) {
-        let _ = self.tx.send(cmd);
+        let _ = self.tx.send(MediaWorkerMsg::Command(cmd));
     }
 
     /// Returns a cloned snapshot of the latest media session.
@@ -46,10 +52,18 @@ pub fn spawn_media_worker(
     cancel: CancellationToken,
 ) -> MediaBridge {
     let state = Arc::new(Mutex::new(MediaSnapshot::default()));
-    let (tx, rx) = mpsc::channel::<MediaCommand>();
+    let (tx, rx) = mpsc::channel::<MediaWorkerMsg>();
 
     #[cfg(windows)]
-    winrt::spawn(app, hub, Arc::clone(&state), media_playing, rx, cancel);
+    winrt::spawn(
+        app,
+        hub,
+        Arc::clone(&state),
+        media_playing,
+        tx.clone(),
+        rx,
+        cancel,
+    );
 
     #[cfg(not(windows))]
     {
@@ -63,7 +77,7 @@ pub fn spawn_media_worker(
 mod winrt {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::mpsc::{Receiver, RecvTimeoutError};
+    use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
     use std::time::{Duration, Instant};
 
     use base64::Engine as _;
@@ -80,7 +94,7 @@ mod winrt {
     use windows::Storage::Streams::{DataReader, IRandomAccessStreamReference};
     use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
 
-    use super::{ActivityHub, SharedMediaSnapshot};
+    use super::{ActivityHub, MediaWorkerMsg, SharedMediaSnapshot};
 
     const MAX_THUMBNAIL_BYTES: u64 = 2 * 1024 * 1024;
     const TICKS_PER_SEC: f64 = 10_000_000.0;
@@ -126,12 +140,15 @@ mod winrt {
         hub: Arc<ActivityHub>,
         shared: SharedMediaSnapshot,
         media_playing: Arc<AtomicBool>,
-        rx: Receiver<MediaCommand>,
+        wake_tx: Sender<MediaWorkerMsg>,
+        rx: Receiver<MediaWorkerMsg>,
         cancel: CancellationToken,
     ) {
         let spawn_result = std::thread::Builder::new()
             .name("island-smtc-worker".into())
-            .spawn(move || run_worker(&app, &hub, &shared, &media_playing, &rx, &cancel));
+            .spawn(move || {
+                run_worker(&app, &hub, &shared, &media_playing, &wake_tx, &rx, &cancel);
+            });
 
         if let Err(err) = spawn_result {
             tracing::error!(error = %err, "failed to spawn smtc worker thread");
@@ -143,7 +160,8 @@ mod winrt {
         hub: &ActivityHub,
         shared: &SharedMediaSnapshot,
         media_playing: &AtomicBool,
-        rx: &Receiver<MediaCommand>,
+        wake_tx: &Sender<MediaWorkerMsg>,
+        rx: &Receiver<MediaWorkerMsg>,
         cancel: &CancellationToken,
     ) {
         // SAFETY: Initializing MTA COM apartment for this dedicated background thread.
@@ -171,12 +189,14 @@ mod winrt {
         let manager_token = {
             let sc = Arc::clone(&session_changed);
             let sd = Arc::clone(&state_dirty);
+            let wtx = wake_tx.clone();
             let handler = TypedEventHandler::<
                 GlobalSystemMediaTransportControlsSessionManager,
                 CurrentSessionChangedEventArgs,
             >::new(move |_, _| {
                 sc.store(true, Ordering::Release);
                 sd.store(true, Ordering::Release);
+                let _ = wtx.send(MediaWorkerMsg::Wake);
                 Ok(())
             });
             manager.CurrentSessionChanged(&handler).ok()
@@ -194,19 +214,25 @@ mod winrt {
                 active = manager
                     .GetCurrentSession()
                     .ok()
-                    .map(|s| subscribe_session(s, &state_dirty));
+                    .map(|s| subscribe_session(s, &state_dirty, wake_tx));
                 state_dirty.store(true, Ordering::Release);
             }
 
+            let is_playing_now = media_playing.load(Ordering::Acquire);
             let in_seek_grace = seek_grace_until.is_some_and(|until| Instant::now() < until);
-            let periodic_due = last_sync.elapsed() >= Duration::from_millis(1500);
+            let sync_interval = if is_playing_now {
+                Duration::from_millis(1500)
+            } else {
+                Duration::from_millis(3000)
+            };
+            let periodic_due = last_sync.elapsed() >= sync_interval;
             if (!in_seek_grace && (state_dirty.swap(false, Ordering::AcqRel) || periodic_due))
                 || force_publish
             {
                 if active.is_none() || periodic_due {
                     let latest = manager.GetCurrentSession().ok();
                     if active.as_ref().map(|a| &a.session) != latest.as_ref() {
-                        active = latest.map(|s| subscribe_session(s, &state_dirty));
+                        active = latest.map(|s| subscribe_session(s, &state_dirty, wake_tx));
                     }
                 }
 
@@ -228,15 +254,40 @@ mod winrt {
                 last_sync = Instant::now();
             }
 
-            match rx.recv_timeout(Duration::from_millis(200)) {
-                Ok(mut cmd) => {
+            // Event-driven sleep: WinRT handlers wake `rx` immediately (<1ms latency), while idle
+            // timeouts drop to 3s (~93% fewer wakeups than 200ms polling).
+            let wait = if let Some(until) = seek_grace_until {
+                let rem = until.saturating_duration_since(Instant::now());
+                if rem.is_zero() {
+                    seek_grace_until = None;
+                    Duration::from_millis(50)
+                } else {
+                    rem.min(Duration::from_millis(250))
+                }
+            } else if media_playing.load(Ordering::Acquire) {
+                Duration::from_millis(1500)
+            } else {
+                Duration::from_millis(3000)
+            };
+
+            match rx.recv_timeout(wait) {
+                Ok(MediaWorkerMsg::Wake) => {
+                    // Coalesce burst WinRT wakes before syncing once.
+                    while let Ok(MediaWorkerMsg::Wake) = rx.try_recv() {}
+                }
+                Ok(MediaWorkerMsg::Command(mut cmd)) => {
                     // Coalesce burst `Seek` commands so rapid scrubbing never backlogs COM.
                     if matches!(cmd, MediaCommand::Seek { .. }) {
-                        while let Ok(next_cmd) = rx.try_recv() {
-                            if matches!(next_cmd, MediaCommand::Seek { .. }) {
-                                cmd = next_cmd;
-                            } else if let Some(sub) = active.as_ref() {
-                                let _ = execute_command(&sub.session, next_cmd);
+                        while let Ok(msg) = rx.try_recv() {
+                            match msg {
+                                MediaWorkerMsg::Wake => {}
+                                MediaWorkerMsg::Command(next_cmd) => {
+                                    if matches!(next_cmd, MediaCommand::Seek { .. }) {
+                                        cmd = next_cmd;
+                                    } else if let Some(sub) = active.as_ref() {
+                                        let _ = execute_command(&sub.session, next_cmd);
+                                    }
+                                }
                             }
                         }
                     }
@@ -245,7 +296,7 @@ mod winrt {
                         active = manager
                             .GetCurrentSession()
                             .ok()
-                            .map(|s| subscribe_session(s, &state_dirty));
+                            .map(|s| subscribe_session(s, &state_dirty, wake_tx));
                     }
                     if let Some(sub) = active.as_ref() {
                         let accepted = execute_command(&sub.session, cmd);
@@ -290,14 +341,17 @@ mod winrt {
     fn subscribe_session(
         session: GlobalSystemMediaTransportControlsSession,
         state_dirty: &Arc<AtomicBool>,
+        wake_tx: &Sender<MediaWorkerMsg>,
     ) -> SubscribedSession {
         let media_token = {
             let sd = Arc::clone(state_dirty);
+            let wtx = wake_tx.clone();
             let handler = TypedEventHandler::<
                 GlobalSystemMediaTransportControlsSession,
                 MediaPropertiesChangedEventArgs,
             >::new(move |_, _| {
                 sd.store(true, Ordering::Release);
+                let _ = wtx.send(MediaWorkerMsg::Wake);
                 Ok(())
             });
             session.MediaPropertiesChanged(&handler).ok()
@@ -305,11 +359,13 @@ mod winrt {
 
         let playback_token = {
             let sd = Arc::clone(state_dirty);
+            let wtx = wake_tx.clone();
             let handler = TypedEventHandler::<
                 GlobalSystemMediaTransportControlsSession,
                 PlaybackInfoChangedEventArgs,
             >::new(move |_, _| {
                 sd.store(true, Ordering::Release);
+                let _ = wtx.send(MediaWorkerMsg::Wake);
                 Ok(())
             });
             session.PlaybackInfoChanged(&handler).ok()
@@ -317,11 +373,13 @@ mod winrt {
 
         let timeline_token = {
             let sd = Arc::clone(state_dirty);
+            let wtx = wake_tx.clone();
             let handler = TypedEventHandler::<
                 GlobalSystemMediaTransportControlsSession,
                 TimelinePropertiesChangedEventArgs,
             >::new(move |_, _| {
                 sd.store(true, Ordering::Release);
+                let _ = wtx.send(MediaWorkerMsg::Wake);
                 Ok(())
             });
             session.TimelinePropertiesChanged(&handler).ok()

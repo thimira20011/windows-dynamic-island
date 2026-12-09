@@ -21,6 +21,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   cancelCaptureOverlay,
   copyAnnotatedPng,
+  getCaptureImage,
   getCaptureSession,
   pickScreenColor,
   runOcrOnRegion,
@@ -129,6 +130,7 @@ function pixelateRegion(
 
 export function CaptureOverlay() {
   const [session, setSession] = useState<CaptureSession | null>(null);
+  const [imageUrl, setImageUrl] = useState<string>("");
   const [busyLabel, setBusyLabel] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -166,12 +168,18 @@ export function CaptureOverlay() {
 
   useEffect(() => {
     let active = true;
-    void getCaptureSession()
-      .then((s) => {
+    let objectUrl: string | null = null;
+    void Promise.all([getCaptureSession(), getCaptureImage()])
+      .then(([s, pngBuf]) => {
         if (!active) return;
+        const blob = new Blob([pngBuf], { type: "image/png" });
+        objectUrl = URL.createObjectURL(blob);
         setSession(s);
+        setImageUrl(objectUrl);
+
         const img = new Image();
         img.onload = () => {
+          if (!active) return;
           const c = document.createElement("canvas");
           c.width = s.width;
           c.height = s.height;
@@ -183,13 +191,14 @@ export function CaptureOverlay() {
             setEditingRect({ x: 0, y: 0, width: s.width, height: s.height });
           }
         };
-        img.src = s.imageDataUrl;
+        img.src = objectUrl;
       })
       .catch((e) => {
         if (active) setErrorMsg(String(e));
       });
     return () => {
       active = false;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
   }, []);
 
@@ -717,7 +726,7 @@ export function CaptureOverlay() {
         }}
       >
         <img
-          src={session.imageDataUrl}
+          src={imageUrl}
           alt=""
           className="h-full w-full object-fill"
           draggable={false}
@@ -848,7 +857,7 @@ export function CaptureOverlay() {
       }}
     >
       <img
-        src={session.imageDataUrl}
+        src={imageUrl}
         alt=""
         className="h-full w-full object-fill"
         draggable={false}

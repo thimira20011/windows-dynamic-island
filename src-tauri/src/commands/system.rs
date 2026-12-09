@@ -1,0 +1,263 @@
+//! Quick Toggles, Weather, Command Bar, URL/Clipboard utilities, and Auto-Updater IPC commands.
+
+use island_core::{
+    CalcResult, UpdateInfo, WeatherLocation, WeatherSnapshot, check_latest_release,
+    evaluate_command_calc, fetch_open_meteo_weather, geolocate_city_by_ip, search_weather_cities,
+};
+use tauri::{AppHandle, Emitter, State};
+
+use crate::command_bar::CommandAppEntry;
+use crate::state::AppState;
+use crate::toggles::QuickTogglesState;
+use crate::{clipboard_win, command_bar, toggles, updater_win};
+
+const WEATHER_CACHE_KEY: &str = "weather_cache";
+const WEATHER_LOCATION_KEY: &str = "weather_location";
+const WEATHER_TTL_SECS: i64 = 1800;
+
+#[tauri::command]
+pub async fn get_quick_toggles() -> Result<QuickTogglesState, String> {
+    tokio::task::spawn_blocking(toggles::query_quick_toggles)
+        .await
+        .map_err(|e| format!("quick toggles query failed: {e}"))
+}
+
+#[tauri::command]
+pub async fn set_quick_radio(kind: String, enabled: bool) -> Result<QuickTogglesState, String> {
+    tokio::task::spawn_blocking(move || {
+        toggles::set_radio_state(&kind, enabled)?;
+        Ok(toggles::query_quick_toggles())
+    })
+    .await
+    .map_err(|e| format!("radio toggle task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn set_windows_dark_mode(
+    dark: bool,
+    app: AppHandle,
+) -> Result<QuickTogglesState, String> {
+    let next = tokio::task::spawn_blocking(move || {
+        toggles::set_windows_dark_mode(dark)?;
+        Ok::<QuickTogglesState, String>(toggles::query_quick_toggles())
+    })
+    .await
+    .map_err(|e| format!("dark mode toggle failed: {e}"))??;
+    let _ = app.emit("island://system-theme", next.windows_dark_mode);
+    Ok(next)
+}
+
+#[tauri::command]
+pub async fn set_display_brightness(percent: u8) -> Result<u8, String> {
+    tokio::task::spawn_blocking(move || toggles::set_display_brightness(percent))
+        .await
+        .map_err(|e| format!("brightness task failed: {e}"))?
+}
+
+#[tauri::command]
+pub fn open_vpn_settings() -> Result<(), String> {
+    toggles::open_vpn_settings()
+}
+
+#[tauri::command]
+pub async fn search_weather_locations(query: String) -> Result<Vec<WeatherLocation>, String> {
+    search_weather_cities(&query)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Reads the locally cached weather snapshot from SQLite with zero outbound network requests.
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "tauri::command macro requires owned command parameters"
+)]
+#[tauri::command]
+pub fn get_cached_weather(state: State<'_, AppState>) -> Result<Option<WeatherSnapshot>, String> {
+    let store = state
+        .store
+        .lock()
+        .map_err(|_| "store lock poisoned".to_owned())?;
+    let cached = store
+        .get_kv_raw(WEATHER_CACHE_KEY)
+        .ok()
+        .flatten()
+        .and_then(|(json, _)| serde_json::from_str::<WeatherSnapshot>(&json).ok());
+    Ok(cached)
+}
+
+#[tauri::command]
+pub async fn get_weather_forecast(
+    force_refresh: bool,
+    state: State<'_, AppState>,
+) -> Result<WeatherSnapshot, String> {
+    let now = chrono::Utc::now().timestamp();
+
+    // 1. Check 30-minute SQLite cache (never holds lock across `.await`).
+    let (cached, saved_loc) =
+        {
+            let store = state
+                .store
+                .lock()
+                .map_err(|_| "store lock poisoned".to_owned())?;
+            let cached = store.get_kv_raw(WEATHER_CACHE_KEY).ok().flatten().and_then(
+                |(json, updated_at)| {
+                    serde_json::from_str::<WeatherSnapshot>(&json)
+                        .ok()
+                        .map(|snap| (snap, updated_at))
+                },
+            );
+            let saved_loc = store
+                .get_kv_raw(WEATHER_LOCATION_KEY)
+                .ok()
+                .flatten()
+                .and_then(|(json, _)| serde_json::from_str::<WeatherLocation>(&json).ok());
+            (cached, saved_loc)
+        };
+
+    if !force_refresh
+        && let Some((snap, updated_at)) = &cached
+        && now - *updated_at < WEATHER_TTL_SECS
+    {
+        return Ok(snap.clone());
+    }
+
+    // 2. Resolve location (saved -> IP geolocation -> default Colombo fallback).
+    let location = if let Some(loc) = saved_loc {
+        loc
+    } else if let Some(geo) = geolocate_city_by_ip().await {
+        if let Ok(json) = serde_json::to_string(&geo)
+            && let Ok(store) = state.store.lock()
+        {
+            let _ = store.set_kv_raw(WEATHER_LOCATION_KEY, &json);
+        }
+        geo
+    } else {
+        WeatherLocation {
+            name: "Colombo".into(),
+            region: "Western".into(),
+            country: "Sri Lanka".into(),
+            latitude: 6.9271,
+            longitude: 79.8612,
+        }
+    };
+
+    // 3. Fetch fresh forecast from keyless Open-Meteo API & persist cache.
+    match fetch_open_meteo_weather(&location).await {
+        Ok(snap) => {
+            if let Ok(json) = serde_json::to_string(&snap)
+                && let Ok(store) = state.store.lock()
+            {
+                let _ = store.set_kv_raw(WEATHER_CACHE_KEY, &json);
+            }
+            Ok(snap)
+        }
+        Err(err) => {
+            if let Some((stale, _)) = cached {
+                Ok(stale)
+            } else {
+                Err(err.to_string())
+            }
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn set_weather_location(
+    location: WeatherLocation,
+    state: State<'_, AppState>,
+) -> Result<WeatherSnapshot, String> {
+    {
+        let json = serde_json::to_string(&location).map_err(|e| e.to_string())?;
+        let store = state
+            .store
+            .lock()
+            .map_err(|_| "store lock poisoned".to_owned())?;
+        store
+            .set_kv_raw(WEATHER_LOCATION_KEY, &json)
+            .map_err(|e| e.to_string())?;
+    }
+    let snap = fetch_open_meteo_weather(&location)
+        .await
+        .map_err(|e| e.to_string())?;
+    if let Ok(json) = serde_json::to_string(&snap)
+        && let Ok(store) = state.store.lock()
+    {
+        let _ = store.set_kv_raw(WEATHER_CACHE_KEY, &json);
+    }
+    Ok(snap)
+}
+
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "tauri::command macro requires owned command parameters"
+)]
+#[tauri::command]
+pub fn search_command_apps(query: String, state: State<'_, AppState>) -> Vec<CommandAppEntry> {
+    state.commands.search(&query, 10)
+}
+
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "tauri::command macro requires owned command parameters"
+)]
+#[tauri::command]
+pub fn launch_command_app(path: String, state: State<'_, AppState>) -> Result<(), String> {
+    state.commands.launch_verified(&path)
+}
+
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "tauri::command macro requires owned command parameters"
+)]
+#[tauri::command]
+pub fn eval_command_calc(input: String) -> Option<CalcResult> {
+    evaluate_command_calc(&input)
+}
+
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "tauri::command macro requires owned command parameters"
+)]
+#[tauri::command]
+pub fn copy_plain_text(text: String) -> Result<(), String> {
+    clipboard_win::copy_text_to_clipboard(&text, true)
+}
+
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "tauri::command macro requires owned command parameters"
+)]
+#[tauri::command]
+pub fn open_external_url(url: String) -> Result<(), String> {
+    command_bar::open_http_url(&url)
+}
+
+#[tauri::command]
+pub async fn check_for_updates() -> Result<UpdateInfo, String> {
+    let current = env!("CARGO_PKG_VERSION");
+    let prefer_installer = updater_win::prefers_installer_asset();
+    check_latest_release(current, prefer_installer)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn install_app_update(
+    download_url: String,
+    asset_name: String,
+    sha256_url: Option<String>,
+    is_installer: bool,
+    state: State<'_, AppState>,
+    app: AppHandle,
+) -> Result<(), String> {
+    let cancel = state.cancel.clone();
+    updater_win::download_and_install_update(
+        &download_url,
+        &asset_name,
+        sha256_url.as_deref(),
+        is_installer,
+        &app,
+        &cancel,
+    )
+    .await
+}

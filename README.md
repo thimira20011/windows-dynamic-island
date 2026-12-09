@@ -15,10 +15,10 @@ A lightweight, local-first, hardware-friendly **Dynamic Island desktop hub** for
 ### Liquid Shell & OLED Burn-In Care
 - **Flush Top-Center Concave Notch (`y = 0`):** Seamless concave shoulder fillets anchored to the top display bezel using DirectComposition (`WS_EX_NOREDIRECTIONBITMAP`) + `WS_POPUP` + `DWMNCRP_DISABLED` for zero titlebar or 1px border artifacts.
 - **60–240 Hz Zero-Rerender Spring Physics:** Sub-stepped damped harmonic oscillator drives SVG notch geometry directly via DOM refs during transitions and halts completely (0% CPU) at rest.
-- **3 Surface Materials + Manual Glass Opacity (`25%–96%`):**
-  - **OLED Black (`#000000`):** True pixel-off background with collapsed hairline hidden for zero subpixel wear.
-  - **Liquid Glass:** Smoked translucent obsidian surface with adjustable transparency slider and specular refraction rim.
-  - **Frosted Daylight:** Translucent light glass with adjustable transparency for bright workspaces.
+- **3 Surface Materials + Follow Windows Theme + Manual Glass Opacity (`25%–96%`):**
+  - **OLED Black (`#000000`):** True pixel-off background with collapsed hairline & shadow hidden for zero subpixel wear.
+  - **Liquid Glass:** Smoked translucent obsidian surface with adjustable transparency slider, subtle frosted micro-grain, and specular refraction rim.
+  - **Frosted Daylight:** WCAG AA high-contrast translucent light glass tuned for bright workspaces, with optional automatic **Follow Windows Theme** switching.
 - **Built-In OLED Care Mode:** `±2px` micro pixel shift orbiting compact pill contents every 60 seconds, configurable **Idle Dim** or **Stealth Whisper Collapse** (`15s / 30s / 60s`), and flicker-free **Fullscreen Auto-Hide** that also suspends background telemetry & audio-meter IPC when hidden.
 - **Animated Companion & Real WASAPI Audio Wave:** Optional procedural blinking SVG cat mascot inside the compact pill, plus a real-time **WASAPI `IAudioMeterInformation` audio-reactive bottom wave** tinted from active album art (0% CPU when paused or hidden).
 
@@ -38,7 +38,7 @@ A lightweight, local-first, hardware-friendly **Dynamic Island desktop hub** for
 - **Offline Text Tools:** Instant `UPPER`, `lower`, `Title`, `camelCase`, `snake_case`, `kebab-case`, whitespace clean, line sort/dedup, JSON pretty/minify, URL & Base64 codec, SHA-256 hash, and live `chars / words / lines / bytes` stats.
 - **Screen Capture Suite:** Area & Full-Screen screenshots with built-in Canvas Markup Editor (Arrow, Box, Pen, Blur/Pixelate redaction, Text, Undo/Redo → Copy `CF_DIB`+`PNG`, Save, or Send to Shelf), offline **Windows OCR** (`Windows::Media::Ocr`), pure-Rust **QR Code Scanner**, **11×11 Magnified Color Picker Loupe** (HEX/RGB/HSL + SQLite swatches), and native **Screen Recorder** to hardware H.264 `.mp4` (Windows Media Foundation) or `.gif` with live `● 0:14 | MP4 | ■ Stop` pill HUD.
 - **Quick Toggles, Weather, Custom Command Bar & Local BYOK AI Chat:** Native Windows Wi-Fi & Bluetooth radio toggles (`Windows::Devices::Radios`), Windows Dark/Light Mode switch, DDC/CI + WMI display brightness slider, keyless Open-Meteo Weather forecast (30-min SQLite cache), live-rebindable **Command Bar** (`Alt+Space` / `Ctrl+Space` / `Ctrl+Shift+Space` / `Alt+K` / `Off` — Start Menu app search, math/unit calculator, `/slash` commands), and streaming OpenAI-compatible **BYOK AI Chat** (**Gemini**, **OpenAI**, **OpenRouter**, **Groq**, **DeepSeek**, **Ollama**, **LM Studio**) with Windows DPAPI-encrypted API keys, **Test Connection**, Markdown/code copy blocks, and Stop streaming.
-- **Built-In GitHub Release Updater:** Checks GitHub Releases automatically on startup and on demand in Settings, downloads official release binaries with live progress, and applies either the NSIS/MSI installer or an atomic portable `.exe` self-swap in one click.
+- **Built-In SHA-256 Verified GitHub Release Updater:** Checks GitHub Releases (configurable auto-check in Settings), verifies binary integrity against official `SHA256SUMS.txt` in a user-private staging directory, and applies either the NSIS/MSI installer or a pure-Rust atomic NTFS portable `.exe` self-swap (zero PowerShell scripts).
 - **100% Local Data:** Settings, clipboard history, file shelf, notes, reminders, color swatches, AI threads, DPAPI-encrypted API key, pinned dock apps, weather cache, and lyrics cache live locally in SQLite (`%LOCALAPPDATA%\dev.thimira.windows-dynamic-island\island.db`).
 
 ---
@@ -46,7 +46,7 @@ A lightweight, local-first, hardware-friendly **Dynamic Island desktop hub** for
 ## Installation
 
 ### Download Standalone Executable or Installer (Recommended)
-1. Grab **`windows-dynamic-island-v1.0.0-windows-x64.exe`** (portable) or the **NSIS / MSI installer** from the [Releases page](https://github.com/thimira20011/windows-dynamic-island/releases).
+1. Grab **`windows-dynamic-island-v1.1.0-windows-x64.exe`** (portable) or the **NSIS / MSI installer** from the [Releases page](https://github.com/thimira20011/windows-dynamic-island/releases).
 2. Double-click to run — Windows 10/11 includes WebView2 out of the box.
 3. Hover over the top-center pill to expand, click the pill to pin/unpin, or right-click the Windows system tray icon for quick actions.
 4. Future updates show a live indicator on the **Settings** gear icon and install in one click.
@@ -128,6 +128,7 @@ flowchart LR
 | **6** | Area/Full Screenshots + Markup, Offline Windows OCR, QR Scanner, Color Picker, MP4/GIF Recorder | Shipped |
 | **7** | Quick Toggles (Wi-Fi/BT/VPN/Dark Mode/Brightness), Weather, Command Bar (`Alt+Space`), Local BYOK AI Chat | Shipped |
 | **8** | Live WASAPI audio wave, image clipboard history, custom Command Bar shortcut, resource optimizations, UI polish, in-app GitHub auto-updater & automated NSIS/MSI release pipeline | Shipped |
+| **9** | **v1.1.0 Hardening & Efficiency Release:** SHA-256 pure-Rust atomic updater, DPAPI entropy & same-origin AI key protection, loopback webhook & clipboard privacy hardening, capped Tokio pool + zero-idle-SQL scheduler + mode-adaptive telemetry/WASAPI/SMTC, lazy code-split UI + WOFF2-only fonts, WCAG AA Daylight overhaul & keyboard accessibility | Shipped |
 
 ---
 

@@ -5,6 +5,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{IslandError, Result};
+use crate::http::shared_http_client;
 
 const REPO_OWNER: &str = "thimira20011";
 const REPO_NAME: &str = "windows-dynamic-island";
@@ -21,6 +22,7 @@ pub struct UpdateInfo {
     pub release_url: String,
     pub asset_name: Option<String>,
     pub download_url: Option<String>,
+    pub sha256_url: Option<String>,
     pub is_installer: bool,
     pub notes_summary: String,
     pub published_at: String,
@@ -60,6 +62,31 @@ pub fn is_official_release_download_url(url: &str) -> bool {
         && !trimmed.chars().any(char::is_control)
 }
 
+/// Parses a standard `SHA256SUMS.txt` file and returns the expected lowercase 64-char hex digest
+/// for `asset_name`, if present and well-formed.
+#[must_use]
+pub fn parse_sha256_sums(text: &str, asset_name: &str) -> Option<String> {
+    let target = asset_name.trim();
+    if target.is_empty() {
+        return None;
+    }
+    let clean_text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    for raw_line in clean_text.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let mut parts = line.split_whitespace();
+        let hash = parts.next()?;
+        let rest = line[hash.len()..].trim_start();
+        let file = rest.strip_prefix('*').unwrap_or(rest).trim();
+        if file == target && hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Some(hash.to_ascii_lowercase());
+        }
+    }
+    None
+}
+
 #[derive(Deserialize)]
 struct GhRelease {
     tag_name: String,
@@ -88,15 +115,11 @@ pub async fn check_latest_release(
     prefer_installer: bool,
 ) -> Result<UpdateInfo> {
     let api_url = format!("https://api.github.com/repos/{REPO_OWNER}/{REPO_NAME}/releases/latest");
-    let client = reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(8))
-        .timeout(Duration::from_secs(12))
-        .user_agent(format!("WindowsDynamicIsland/{current_version}"))
-        .build()
-        .map_err(|e| IslandError::Network(e.to_string()))?;
+    let client = shared_http_client()?;
 
     let resp = client
         .get(&api_url)
+        .timeout(Duration::from_secs(12))
         .header("Accept", "application/vnd.github+json")
         .send()
         .await
@@ -141,6 +164,13 @@ pub fn parse_github_release(
         Some((name, url, installer)) => (Some(name), Some(url), installer),
         None => (None, None, false),
     };
+    let sha256_url = assets
+        .iter()
+        .find(|a| {
+            a.name.eq_ignore_ascii_case("SHA256SUMS.txt")
+                && is_official_release_download_url(&a.browser_download_url)
+        })
+        .map(|a| a.browser_download_url.clone());
 
     let notes_summary: String = rel
         .body
@@ -162,6 +192,7 @@ pub fn parse_github_release(
         release_url: rel.html_url,
         asset_name,
         download_url,
+        sha256_url,
         is_installer,
         notes_summary,
         published_at: rel.published_at.unwrap_or_default(),
@@ -245,6 +276,10 @@ mod tests {
                 {
                     "name": "Windows Dynamic Island_1.0.0_x64-setup.exe",
                     "browser_download_url": "https://github.com/thimira20011/windows-dynamic-island/releases/download/v1.0.0/Windows-setup.exe"
+                },
+                {
+                    "name": "SHA256SUMS.txt",
+                    "browser_download_url": "https://github.com/thimira20011/windows-dynamic-island/releases/download/v1.0.0/SHA256SUMS.txt"
                 }
             ]
         }"###;
@@ -256,6 +291,12 @@ mod tests {
             portable.asset_name.as_deref(),
             Some("windows-dynamic-island-v1.0.0-windows-x64.exe")
         );
+        assert_eq!(
+            portable.sha256_url.as_deref(),
+            Some(
+                "https://github.com/thimira20011/windows-dynamic-island/releases/download/v1.0.0/SHA256SUMS.txt"
+            )
+        );
 
         let installer = parse_github_release(json, "0.5.0", true)?;
         assert!(installer.is_installer);
@@ -264,5 +305,19 @@ mod tests {
             Some("Windows Dynamic Island_1.0.0_x64-setup.exe")
         );
         Ok(())
+    }
+
+    #[test]
+    fn parses_sha256sums_with_bom_crlf_and_rejects_invalid_hashes() {
+        let valid_hash = "A".repeat(64);
+        let sums = format!(
+            "\u{feff}# comment\r\n{valid_hash}  windows-dynamic-island-v1.1.0-windows-x64.exe\r\nshort  bad.exe\r\n"
+        );
+        assert_eq!(
+            parse_sha256_sums(&sums, "windows-dynamic-island-v1.1.0-windows-x64.exe"),
+            Some("a".repeat(64))
+        );
+        assert_eq!(parse_sha256_sums(&sums, "bad.exe"), None);
+        assert_eq!(parse_sha256_sums(&sums, "missing.exe"), None);
     }
 }

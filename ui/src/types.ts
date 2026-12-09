@@ -42,6 +42,8 @@ export interface IslandSettings {
   syncedLyricsEnabled: boolean;
   showNetworkSpeed: boolean;
   commandShortcut: string;
+  followSystemTheme: boolean;
+  autoCheckUpdates: boolean;
 }
 
 export interface MediaSnapshot {
@@ -362,6 +364,7 @@ export interface UpdateInfo {
   releaseUrl: string;
   assetName: string | null;
   downloadUrl: string | null;
+  sha256Url: string | null;
   isInstaller: boolean;
   notesSummary: string;
   publishedAt: string;
@@ -382,6 +385,7 @@ export interface BootstrapPayload {
   timer: TimerSnapshot;
   recording: RecordingStatus;
   monitors: MonitorDescriptor[];
+  windowsDarkMode: boolean;
 }
 
 export const DEFAULT_SETTINGS: IslandSettings = {
@@ -403,4 +407,6 @@ export const DEFAULT_SETTINGS: IslandSettings = {
   syncedLyricsEnabled: true,
   showNetworkSpeed: true,
   commandShortcut: "alt+space",
+  followSystemTheme: false,
+  autoCheckUpdates: true,
 };

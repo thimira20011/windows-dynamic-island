@@ -173,6 +173,8 @@ mod win32 {
         store: Arc<Mutex<IslandStore>>,
         exclude_fmt: u32,
         history_fmt: u32,
+        cloud_fmt: u32,
+        viewer_ignore_fmt: u32,
     }
 
     pub fn spawn(app: AppHandle, store: Arc<Mutex<IslandStore>>, cancel: CancellationToken) {
@@ -233,17 +235,26 @@ mod win32 {
             .encode_utf16()
             .collect();
         let history_name: Vec<u16> = "CanIncludeInClipboardHistory\0".encode_utf16().collect();
+        let cloud_name: Vec<u16> = "CanUploadToCloudClipboard\0".encode_utf16().collect();
+        let viewer_ignore_name: Vec<u16> = "Clipboard Viewer Ignore\0".encode_utf16().collect();
 
-        // SAFETY: `exclude_name` is null-terminated UTF-16.
+        // SAFETY: All format names are null-terminated UTF-16.
         let exclude_fmt = unsafe { RegisterClipboardFormatW(PCWSTR(exclude_name.as_ptr())) };
-        // SAFETY: `history_name` is null-terminated UTF-16.
+        // SAFETY: Null-terminated UTF-16 format name.
         let history_fmt = unsafe { RegisterClipboardFormatW(PCWSTR(history_name.as_ptr())) };
+        // SAFETY: Null-terminated UTF-16 format name.
+        let cloud_fmt = unsafe { RegisterClipboardFormatW(PCWSTR(cloud_name.as_ptr())) };
+        // SAFETY: Null-terminated UTF-16 format name (KeePass / LastPass exclusion marker).
+        let viewer_ignore_fmt =
+            unsafe { RegisterClipboardFormatW(PCWSTR(viewer_ignore_name.as_ptr())) };
 
         let ctx = ListenerContext {
             app,
             store,
             exclude_fmt,
             history_fmt,
+            cloud_fmt,
+            viewer_ignore_fmt,
         };
 
         // Wake the blocking `GetMessageW` loop cleanly on shutdown via async cancellation (0 idle wakeups).
@@ -292,53 +303,91 @@ mod win32 {
         unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
     }
 
+    enum CapturedClipboard {
+        Text(String),
+        Image(u32, u32, Vec<u8>),
+    }
+
+    fn open_clipboard_with_retry() -> Option<ClipboardGuard> {
+        for attempt in 0..3 {
+            // SAFETY: Standard Win32 clipboard lock paired with RAII `ClipboardGuard`.
+            if unsafe { OpenClipboard(None) }.is_ok() {
+                return Some(ClipboardGuard);
+            }
+            if attempt < 2 {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        None
+    }
+
+    /// Reads clipboard exclusion flags and payload atomically under a single `OpenClipboard` lock
+    /// to eliminate TOCTOU races with password managers and reduce contention with other apps.
+    fn capture_clipboard_atomically(ctx: &ListenerContext) -> Option<CapturedClipboard> {
+        let _guard = open_clipboard_with_retry()?;
+
+        if is_clipboard_excluded_locked(
+            ctx.exclude_fmt,
+            ctx.history_fmt,
+            ctx.cloud_fmt,
+            ctx.viewer_ignore_fmt,
+        ) {
+            return None;
+        }
+
+        if let Some(text) = read_clipboard_unicode_text_locked() {
+            return Some(CapturedClipboard::Text(text));
+        }
+
+        read_clipboard_dib_rgba_locked().map(|(w, h, rgba)| CapturedClipboard::Image(w, h, rgba))
+    }
+
     fn handle_clipboard_update(ctx: &ListenerContext) {
         if IGNORE_NEXT_CLIP_EVENT.swap(false, Ordering::AcqRel) {
             return;
         }
 
-        // Respect password-manager exclusion markers (1Password, Bitwarden, KeePass, Windows).
-        if is_clipboard_excluded(ctx.exclude_fmt, ctx.history_fmt) {
-            return;
-        }
-
-        if let Some(text) = read_clipboard_unicode_text() {
-            if let Ok(store) = ctx.store.lock()
-                && let Ok(Some(item)) = store.record_clipboard_text(&text)
-            {
-                let _ = ctx.app.emit("island://clipboard-update", item);
+        match capture_clipboard_atomically(ctx) {
+            Some(CapturedClipboard::Text(text)) => {
+                if let Ok(store) = ctx.store.lock()
+                    && let Ok(Some((item, evicted))) = store.record_clipboard_text(&text)
+                {
+                    for old_asset in evicted {
+                        let _ = std::fs::remove_file(old_asset);
+                    }
+                    let _ = ctx.app.emit("island://clipboard-update", item);
+                }
             }
-            return;
-        }
-
-        // Capture clipboard screenshots/images (`CF_DIB`) as compact local thumbnails + PNG cache.
-        if let Some((width, height, rgba)) = read_clipboard_dib_rgba()
-            && let Some((hash, asset_path, thumb_url)) =
-                save_clipboard_image_assets(width, height, &rgba)
-        {
-            let label = format!("Image {width}×{height}");
-            if let Ok(store) = ctx.store.lock()
-                && let Ok(item) =
-                    store.record_clipboard_image(&label, &hash, &asset_path, &thumb_url)
-            {
-                let _ = ctx.app.emit("island://clipboard-update", item);
+            Some(CapturedClipboard::Image(width, height, rgba)) => {
+                if let Some((hash, asset_path, thumb_url)) =
+                    save_clipboard_image_assets(width, height, &rgba)
+                {
+                    let label = format!("Image {width}×{height}");
+                    if let Ok(store) = ctx.store.lock()
+                        && let Ok((item, evicted)) =
+                            store.record_clipboard_image(&label, &hash, &asset_path, &thumb_url)
+                    {
+                        for old_asset in evicted {
+                            let _ = std::fs::remove_file(old_asset);
+                        }
+                        let _ = ctx.app.emit("island://clipboard-update", item);
+                    }
+                }
             }
+            None => {}
         }
     }
 
     const MAX_CLIP_DIB_BYTES: usize = 32 * 1024 * 1024;
 
-    fn read_clipboard_dib_rgba() -> Option<(u32, u32, Vec<u8>)> {
-        // SAFETY: Short-lived clipboard read guarded by RAII `ClipboardGuard` and `GlobalLockGuard`,
-        // strictly bounded by `GlobalSize(hglobal)`.
+    /// Caller must already hold `OpenClipboard`.
+    fn read_clipboard_dib_rgba_locked() -> Option<(u32, u32, Vec<u8>)> {
+        // SAFETY: Caller holds `OpenClipboard`; global lock guarded by `GlobalLockGuard`
+        // and strictly bounded by `GlobalSize(hglobal)`.
         unsafe {
             if IsClipboardFormatAvailable(CF_DIB).is_err() {
                 return None;
             }
-            if OpenClipboard(None).is_err() {
-                return None;
-            }
-            let _guard = ClipboardGuard;
 
             let handle = GetClipboardData(CF_DIB).ok()?;
             let hglobal = HGLOBAL(handle.0);
@@ -464,45 +513,62 @@ mod win32 {
         inject_ctrl_v(target_hwnd_raw)
     }
 
-    fn is_clipboard_excluded(exclude_fmt: u32, history_fmt: u32) -> bool {
-        // SAFETY: Read-only Win32 clipboard format queries.
+    /// Caller must already hold `OpenClipboard`.
+    fn read_dword_flag_locked(fmt: u32) -> Option<u32> {
+        if fmt == 0 {
+            return None;
+        }
+        // SAFETY: Caller holds `OpenClipboard`; bounds checked against `GlobalSize`.
+        unsafe {
+            if IsClipboardFormatAvailable(fmt).is_err() {
+                return None;
+            }
+            let handle = GetClipboardData(fmt).ok()?;
+            let hglobal = HGLOBAL(handle.0);
+            if GlobalSize(hglobal) < size_of::<u32>() {
+                return None;
+            }
+            let ptr = GlobalLock(hglobal);
+            if ptr.is_null() {
+                return None;
+            }
+            let _lock = GlobalLockGuard(hglobal);
+            Some(std::ptr::read_unaligned(ptr.cast::<u32>()))
+        }
+    }
+
+    /// Checks password-manager exclusion markers atomically while clipboard is already locked.
+    fn is_clipboard_excluded_locked(
+        exclude_fmt: u32,
+        history_fmt: u32,
+        cloud_fmt: u32,
+        viewer_ignore_fmt: u32,
+    ) -> bool {
+        // SAFETY: Read-only Win32 clipboard format queries under active `OpenClipboard` lock.
         unsafe {
             if exclude_fmt != 0 && IsClipboardFormatAvailable(exclude_fmt).is_ok() {
                 return true;
             }
-            if history_fmt != 0
-                && IsClipboardFormatAvailable(history_fmt).is_ok()
-                && OpenClipboard(None).is_ok()
-            {
-                let _guard = ClipboardGuard;
-                if let Ok(handle) = GetClipboardData(history_fmt) {
-                    let hglobal = HGLOBAL(handle.0);
-                    if GlobalSize(hglobal) >= size_of::<u32>() {
-                        let ptr = GlobalLock(hglobal);
-                        if !ptr.is_null() {
-                            let _lock = GlobalLockGuard(hglobal);
-                            let flag = std::ptr::read_unaligned(ptr.cast::<u32>());
-                            if flag == 0 {
-                                return true;
-                            }
-                        }
-                    }
-                }
+            if viewer_ignore_fmt != 0 && IsClipboardFormatAvailable(viewer_ignore_fmt).is_ok() {
+                return true;
             }
-            false
         }
+        if read_dword_flag_locked(history_fmt) == Some(0) {
+            return true;
+        }
+        if read_dword_flag_locked(cloud_fmt) == Some(0) {
+            return true;
+        }
+        false
     }
 
-    fn read_clipboard_unicode_text() -> Option<String> {
-        // SAFETY: Short-lived clipboard read guarded by RAII `ClipboardGuard` and `GlobalLockGuard`.
+    /// Caller must already hold `OpenClipboard`.
+    fn read_clipboard_unicode_text_locked() -> Option<String> {
+        // SAFETY: Caller holds `OpenClipboard`; lock guarded by `GlobalLockGuard`.
         unsafe {
             if IsClipboardFormatAvailable(CF_UNICODETEXT).is_err() {
                 return None;
             }
-            if OpenClipboard(None).is_err() {
-                return None;
-            }
-            let _guard = ClipboardGuard;
 
             let handle = GetClipboardData(CF_UNICODETEXT).ok()?;
             let hglobal = HGLOBAL(handle.0);
@@ -523,6 +589,11 @@ mod win32 {
             let slice = std::slice::from_raw_parts(ptr, len);
             Some(String::from_utf16_lossy(slice))
         }
+    }
+
+    fn read_clipboard_unicode_text() -> Option<String> {
+        let _guard = open_clipboard_with_retry()?;
+        read_clipboard_unicode_text_locked()
     }
 
     pub fn copy_text(text: &str, record_in_history: bool) -> Result<(), String> {

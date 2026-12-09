@@ -13,7 +13,7 @@ use crate::types::{
     NoteItem, PinnedApp, ReminderId, ReminderItem, ShelfItem,
 };
 
-const CURRENT_SCHEMA_VERSION: i32 = 3;
+const CURRENT_SCHEMA_VERSION: i32 = 4;
 const SETTINGS_KEY: &str = "island_settings";
 const MAX_UNPINNED_CLIPBOARD_ITEMS: i64 = 100;
 
@@ -51,6 +51,9 @@ impl IslandStore {
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
+        // Cap SQLite page cache to ~2 MB and keep transient sorts in memory.
+        conn.pragma_update(None, "cache_size", -2000)?;
+        conn.pragma_update(None, "temp_store", "MEMORY")?;
 
         let mut store = Self { conn };
         store.migrate()?;
@@ -170,6 +173,24 @@ impl IslandStore {
                 "ALTER TABLE clipboard_items ADD COLUMN thumb_data_url TEXT",
                 [],
             );
+            tx.pragma_update(None, "user_version", 3)?;
+            tx.commit()?;
+        }
+
+        if version < 4 {
+            let tx = self.conn.transaction()?;
+            tx.execute_batch(
+                "
+                CREATE INDEX IF NOT EXISTS idx_reminders_due
+                    ON reminders(completed, due_at);
+                CREATE INDEX IF NOT EXISTS idx_clipboard_order
+                    ON clipboard_items(pinned DESC, created_at DESC, id DESC);
+                CREATE INDEX IF NOT EXISTS idx_ai_messages_thread
+                    ON ai_messages(thread_id, id);
+                CREATE INDEX IF NOT EXISTS idx_notes_folder
+                    ON notes(folder_id, id);
+                ",
+            )?;
             tx.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION)?;
             tx.commit()?;
         }
@@ -217,12 +238,16 @@ impl IslandStore {
         Ok(sanitized)
     }
 
-    /// Records a copied text snippet deduplicated by SHA-256 hash and enforces retention cap.
+    /// Records a copied text snippet deduplicated by SHA-256 hash, enforces retention cap,
+    /// and returns `(item, evicted_asset_paths)` so caller can delete pruned PNG files on disk.
     ///
     /// # Errors
     ///
     /// Returns [`crate::IslandError::Database`] on SQLite failure.
-    pub fn record_clipboard_text(&self, text: &str) -> Result<Option<ClipboardItem>> {
+    pub fn record_clipboard_text(
+        &self,
+        text: &str,
+    ) -> Result<Option<(ClipboardItem, Vec<String>)>> {
         if text.trim().is_empty() {
             return Ok(None);
         }
@@ -236,13 +261,7 @@ impl IslandStore {
             params![text, hash, now],
         )?;
 
-        self.conn.execute(
-            "DELETE FROM clipboard_items
-             WHERE pinned = 0 AND id NOT IN (
-                 SELECT id FROM clipboard_items WHERE pinned = 0 ORDER BY created_at DESC, id DESC LIMIT ?1
-             )",
-            params![MAX_UNPINNED_CLIPBOARD_ITEMS],
-        )?;
+        let evicted = self.prune_excess_clipboard()?;
 
         let item = self.conn.query_row(
             "SELECT id, kind, COALESCE(content_text, ''), thumb_data_url, pinned, created_at
@@ -251,10 +270,11 @@ impl IslandStore {
             map_clipboard_row,
         )?;
 
-        Ok(Some(item))
+        Ok(Some((item, evicted)))
     }
 
-    /// Records a copied clipboard image deduplicated by SHA-256 hash with a compact preview data URL.
+    /// Records a copied clipboard image deduplicated by SHA-256 hash with a compact preview data URL
+    /// and returns `(item, evicted_asset_paths)` for disk cleanup of pruned images.
     ///
     /// # Errors
     ///
@@ -265,7 +285,7 @@ impl IslandStore {
         content_hash: &str,
         asset_path: &str,
         thumb_data_url: &str,
-    ) -> Result<ClipboardItem> {
+    ) -> Result<(ClipboardItem, Vec<String>)> {
         let now = chrono::Utc::now().timestamp_millis();
         self.conn.execute(
             "INSERT INTO clipboard_items (kind, content_text, content_hash, asset_path, thumb_data_url, pinned, created_at)
@@ -277,13 +297,7 @@ impl IslandStore {
             params![label, content_hash, asset_path, thumb_data_url, now],
         )?;
 
-        self.conn.execute(
-            "DELETE FROM clipboard_items
-             WHERE pinned = 0 AND id NOT IN (
-                 SELECT id FROM clipboard_items WHERE pinned = 0 ORDER BY created_at DESC, id DESC LIMIT ?1
-             )",
-            params![MAX_UNPINNED_CLIPBOARD_ITEMS],
-        )?;
+        let evicted = self.prune_excess_clipboard()?;
 
         let item = self.conn.query_row(
             "SELECT id, kind, COALESCE(content_text, ''), thumb_data_url, pinned, created_at
@@ -291,7 +305,33 @@ impl IslandStore {
             params![content_hash],
             map_clipboard_row,
         )?;
-        Ok(item)
+        Ok((item, evicted))
+    }
+
+    fn prune_excess_clipboard(&self) -> Result<Vec<String>> {
+        let mut evicted = Vec::new();
+        {
+            let mut stmt = self.conn.prepare_cached(
+                "SELECT asset_path FROM clipboard_items
+                 WHERE pinned = 0 AND asset_path IS NOT NULL AND id NOT IN (
+                     SELECT id FROM clipboard_items WHERE pinned = 0 ORDER BY created_at DESC, id DESC LIMIT ?1
+                 )",
+            )?;
+            let rows = stmt.query_map(params![MAX_UNPINNED_CLIPBOARD_ITEMS], |row| {
+                row.get::<_, String>(0)
+            })?;
+            for row in rows {
+                evicted.push(row?);
+            }
+        }
+        self.conn.execute(
+            "DELETE FROM clipboard_items
+             WHERE pinned = 0 AND id NOT IN (
+                 SELECT id FROM clipboard_items WHERE pinned = 0 ORDER BY created_at DESC, id DESC LIMIT ?1
+             )",
+            params![MAX_UNPINNED_CLIPBOARD_ITEMS],
+        )?;
+        Ok(evicted)
     }
 
     /// Looks up the local PNG asset path for an image clipboard entry by ID.
@@ -374,15 +414,25 @@ impl IslandStore {
         Ok(())
     }
 
-    /// Clears all non-pinned clipboard entries.
+    /// Clears all non-pinned clipboard entries and returns removed PNG asset paths for disk cleanup.
     ///
     /// # Errors
     ///
     /// Returns [`crate::IslandError::Database`] on SQLite error.
-    pub fn clear_unpinned_clipboard(&self) -> Result<()> {
+    pub fn clear_unpinned_clipboard(&self) -> Result<Vec<String>> {
+        let mut evicted = Vec::new();
+        {
+            let mut stmt = self.conn.prepare_cached(
+                "SELECT asset_path FROM clipboard_items WHERE pinned = 0 AND asset_path IS NOT NULL",
+            )?;
+            let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+            for row in rows {
+                evicted.push(row?);
+            }
+        }
         self.conn
             .execute("DELETE FROM clipboard_items WHERE pinned = 0", [])?;
-        Ok(())
+        Ok(evicted)
     }
 
     /// Lists pinned Quick App Dock entries sorted by `sort_order`.
@@ -759,7 +809,7 @@ impl IslandStore {
     ///
     /// Returns [`crate::IslandError::Database`] on SQLite error.
     pub fn list_due_reminders(&self, now_secs: i64) -> Result<Vec<ReminderItem>> {
-        let mut stmt = self.conn.prepare(
+        let mut stmt = self.conn.prepare_cached(
             "SELECT id, title, due_at, completed, created_at
              FROM reminders WHERE completed = 0 AND due_at <= ?1 ORDER BY due_at ASC",
         )?;
@@ -769,6 +819,20 @@ impl IslandStore {
             out.push(row?);
         }
         Ok(out)
+    }
+
+    /// Returns the earliest `due_at` Unix timestamp across all incomplete reminders, or `None`
+    /// when no active reminders exist (lets the background scheduler avoid idle SQLite polling).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::IslandError::Database`] on SQLite error.
+    pub fn next_pending_reminder_due_at(&self) -> Result<Option<i64>> {
+        let mut stmt = self
+            .conn
+            .prepare_cached("SELECT MIN(due_at) FROM reminders WHERE completed = 0")?;
+        let due: Option<i64> = stmt.query_row([], |row| row.get(0))?;
+        Ok(due)
     }
 
     /// Inserts a new scheduled reminder.
@@ -1150,11 +1214,11 @@ mod tests {
         let saved = store.save_settings(&updated)?;
         assert_eq!(store.load_settings()?, saved);
 
-        // Clipboard deduplication + pinning + image history
+        // Clipboard deduplication + pinning + image history + orphan asset eviction
         let first = store.record_clipboard_text("alpha")?;
         let second = store.record_clipboard_text("beta")?;
         let _dup = store.record_clipboard_text("alpha")?;
-        let img = store.record_clipboard_image(
+        let (img, _evicted) = store.record_clipboard_image(
             "Image 1920x1080",
             "img-hash-1",
             r"C:\Temp\clip1.png",
@@ -1171,9 +1235,10 @@ mod tests {
         assert_eq!(list[0].kind, "image");
         assert!(list.iter().any(|item| item.content_text == "alpha"));
 
-        if let Some(beta) = second {
+        if let Some((beta, _)) = second {
             store.toggle_clipboard_pin(beta.id)?;
-            store.clear_unpinned_clipboard()?;
+            let cleared_assets = store.clear_unpinned_clipboard()?;
+            assert_eq!(cleared_assets, vec![r"C:\Temp\clip1.png".to_owned()]);
             let after_clear = store.list_clipboard(None, 20)?;
             assert_eq!(after_clear.len(), 1);
             assert_eq!(after_clear[0].content_text, "beta");

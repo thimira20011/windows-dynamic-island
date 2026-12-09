@@ -135,10 +135,10 @@ export function CommandBarModal({
         className="flex items-center gap-2.5 rounded-[13px] px-3 py-2"
         style={{
           backgroundColor: "var(--island-surface)",
-          border: "1px solid rgba(56, 189, 248, 0.35)",
+          border: "1px solid var(--island-badge-info-border)",
         }}
       >
-        <Search className="h-4 w-4 shrink-0 text-sky-400" />
+        <Search className="h-4 w-4 shrink-0" style={{ color: "var(--island-accent-sky)" }} />
         <input
           type="text"
           autoFocus
@@ -165,8 +165,9 @@ export function CommandBarModal({
         <button
           type="button"
           onClick={onClose}
-          className="cursor-pointer rounded-md p-1 text-[var(--island-text-muted)] hover:bg-white/10 hover:text-[var(--island-text-primary)]"
+          className="island-focus-ring cursor-pointer rounded-md p-1 text-[var(--island-text-muted)] hover:bg-[var(--island-surface-hover)] hover:text-[var(--island-text-primary)]"
           title="Close (Esc)"
+          aria-label="Close command bar"
         >
           <X className="h-3.5 w-3.5" />
         </button>
@@ -190,18 +191,24 @@ export function CommandBarModal({
                   className="flex cursor-pointer items-center justify-between rounded-[11px] px-3 py-2 text-left transition-colors"
                   style={{
                     backgroundColor: active
-                      ? "rgba(56, 189, 248, 0.16)"
-                      : "rgba(56, 189, 248, 0.08)",
-                    border: "1px solid rgba(56, 189, 248, 0.3)",
+                      ? "var(--island-badge-info-bg)"
+                      : "var(--island-card-subtle)",
+                    border: "1px solid var(--island-badge-info-border)",
                   }}
                 >
                   <div className="flex items-center gap-2.5">
-                    <Calculator className="h-4 w-4 text-sky-400" />
+                    <Calculator
+                      className="h-4 w-4"
+                      style={{ color: "var(--island-accent-sky)" }}
+                    />
                     <span className="font-mono-tabular text-[15px] font-bold text-[var(--island-text-primary)]">
                       = {row.res.formatted}
                     </span>
                   </div>
-                  <span className="inline-flex items-center gap-1 text-[10.5px] text-sky-300">
+                  <span
+                    className="inline-flex items-center gap-1 text-[10.5px] font-medium"
+                    style={{ color: "var(--island-badge-info-fg)" }}
+                  >
                     <Copy className="h-3 w-3" />
                     Enter to copy
                   </span>
@@ -221,8 +228,14 @@ export function CommandBarModal({
                   }}
                 >
                   <div className="flex items-center gap-2.5">
-                    <Terminal className="h-3.5 w-3.5 text-emerald-400" />
-                    <span className="font-mono-tabular text-[11.5px] font-semibold text-emerald-400">
+                    <Terminal
+                      className="h-3.5 w-3.5"
+                      style={{ color: "var(--island-accent-emerald)" }}
+                    />
+                    <span
+                      className="font-mono-tabular text-[11.5px] font-semibold"
+                      style={{ color: "var(--island-accent-emerald)" }}
+                    >
                       {row.item.cmd}
                     </span>
                     <span className="text-[12px] font-medium text-[var(--island-text-primary)]">

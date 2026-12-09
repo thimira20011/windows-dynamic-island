@@ -94,20 +94,33 @@ function renderFormattedContent(content: string, onCopyCode: (code: string) => v
       return (
         <div
           key={idx}
-          className="my-1.5 overflow-hidden rounded-[9px] border border-white/10 bg-black/55"
+          className="my-1.5 overflow-hidden rounded-[9px]"
+          style={{
+            backgroundColor: "var(--island-code-bg)",
+            border: "1px solid var(--island-code-border)",
+          }}
         >
-          <div className="flex items-center justify-between border-b border-white/8 px-2.5 py-1 text-[9.5px] text-white/50">
+          <div
+            className="flex items-center justify-between px-2.5 py-1 text-[10.5px]"
+            style={{
+              borderBottom: "1px solid var(--island-code-border)",
+              color: "var(--island-text-muted)",
+            }}
+          >
             <span className="font-mono-tabular uppercase">{lang || "code"}</span>
             <button
               type="button"
               onClick={() => onCopyCode(code)}
-              className="inline-flex cursor-pointer items-center gap-1 text-white/65 hover:text-white"
+              className="island-focus-ring inline-flex cursor-pointer items-center gap-1 rounded px-1 text-[var(--island-text-secondary)] hover:text-[var(--island-text-primary)]"
             >
               <Copy className="h-2.5 w-2.5" />
               Copy
             </button>
           </div>
-          <pre className="island-scroll overflow-x-auto p-2.5 font-mono-tabular text-[11px] leading-snug text-sky-100">
+          <pre
+            className="island-scroll overflow-x-auto p-2.5 font-mono-tabular text-[11px] leading-snug"
+            style={{ color: "var(--island-code-fg)" }}
+          >
             <code>{code}</code>
           </pre>
         </div>
@@ -123,7 +136,11 @@ function renderFormattedContent(content: string, onCopyCode: (code: string) => v
             return (
               <code
                 key={ti}
-                className="font-mono-tabular rounded bg-white/10 px-1 py-[1px] text-[10.5px] text-sky-300"
+                className="font-mono-tabular rounded px-1 py-[1px] text-[10.5px]"
+                style={{
+                  backgroundColor: "var(--island-inline-code-bg)",
+                  color: "var(--island-inline-code-fg)",
+                }}
               >
                 {tok.slice(1, -1)}
               </code>
@@ -280,11 +297,11 @@ export function AiChatTab({
                 className="cursor-pointer rounded-full px-2.5 py-1 text-[10.5px] font-semibold transition-colors hover:bg-[var(--island-surface-active)] hover:text-[var(--island-text-primary)]"
                 style={{
                   backgroundColor: active
-                    ? "rgba(56, 189, 248, 0.16)"
+                    ? "var(--island-badge-info-bg)"
                     : "var(--island-surface)",
-                  color: active ? "#38bdf8" : "var(--island-text-secondary)",
+                  color: active ? "var(--island-badge-info-fg)" : "var(--island-text-secondary)",
                   border: active
-                    ? "1px solid rgba(56, 189, 248, 0.45)"
+                    ? "1px solid var(--island-badge-info-border)"
                     : "1px solid var(--island-hairline)",
                 }}
               >
@@ -338,11 +355,16 @@ export function AiChatTab({
 
         {testResult && (
           <div
-            className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11px] ${
-              testResult.ok
-                ? "border border-emerald-400/35 bg-emerald-500/12 text-emerald-300"
-                : "border border-rose-400/35 bg-rose-500/12 text-rose-300"
-            }`}
+            className="flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11px]"
+            style={{
+              backgroundColor: testResult.ok
+                ? "var(--island-badge-ok-bg)"
+                : "var(--island-badge-danger-bg)",
+              border: `1px solid ${testResult.ok ? "var(--island-badge-ok-border)" : "var(--island-badge-danger-border)"}`,
+              color: testResult.ok
+                ? "var(--island-badge-ok-fg)"
+                : "var(--island-badge-danger-fg)",
+            }}
           >
             {testResult.ok ? (
               <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
@@ -375,7 +397,7 @@ export function AiChatTab({
               {testing ? (
                 <Loader2 className="h-3 w-3 animate-spin" />
               ) : (
-                <PlugZap className="h-3 w-3 text-sky-400" />
+                <PlugZap className="h-3 w-3" style={{ color: "var(--island-accent-sky)" }} />
               )}
               Test Connection
             </button>
@@ -396,7 +418,8 @@ export function AiChatTab({
                     })
                     .catch((e) => onNotice(String(e)));
                 }}
-                className="cursor-pointer rounded-lg px-2 py-1.5 text-[11px] font-medium text-rose-400 hover:bg-rose-500/15"
+                className="cursor-pointer rounded-lg px-2 py-1.5 text-[11px] font-medium hover:opacity-85"
+                style={{ color: "var(--island-danger)" }}
               >
                 Clear Key
               </button>
@@ -423,7 +446,8 @@ export function AiChatTab({
                 })
                 .catch((e) => setTestResult({ ok: false, msg: String(e) }));
             }}
-            className="cursor-pointer rounded-lg bg-sky-500 px-3.5 py-1.5 text-[11.5px] font-bold text-black hover:bg-sky-400"
+            className="island-focus-ring cursor-pointer rounded-lg px-3.5 py-1.5 text-[11.5px] font-bold text-white transition-opacity hover:opacity-90"
+            style={{ backgroundColor: "var(--island-accent-sky)" }}
           >
             Save Provider
           </button>
@@ -449,7 +473,8 @@ export function AiChatTab({
               setChatError(null);
               void createAiThread("New chat").then((t) => refreshThreads(t.id));
             }}
-            className="flex flex-1 cursor-pointer items-center justify-center gap-1 rounded-lg bg-white/8 py-1.5 text-[11px] font-semibold text-[var(--island-text-primary)] hover:bg-white/14"
+            className="island-focus-ring flex flex-1 cursor-pointer items-center justify-center gap-1 rounded-lg py-1.5 text-[11px] font-semibold text-[var(--island-text-primary)] transition-colors hover:bg-[var(--island-surface-hover)]"
+            style={{ backgroundColor: "var(--island-surface-active)" }}
           >
             <Plus className="h-3 w-3" />
             New
@@ -457,8 +482,9 @@ export function AiChatTab({
           <button
             type="button"
             onClick={() => setShowConfig(true)}
-            className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-[var(--island-text-secondary)] hover:bg-white/10 hover:text-[var(--island-text-primary)]"
+            className="island-focus-ring flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-[var(--island-text-secondary)] hover:bg-[var(--island-surface-hover)] hover:text-[var(--island-text-primary)]"
             title="Configure AI Provider & API Key"
+            aria-label="Configure AI Provider"
           >
             <Settings2 className="h-3.5 w-3.5" />
           </button>
@@ -536,7 +562,7 @@ export function AiChatTab({
         >
           {messages.length === 0 && !streamingText && !chatError ? (
             <div className="flex flex-1 flex-col items-center justify-center gap-2 text-center">
-              <Bot className="h-5 w-5 text-sky-400" />
+              <Bot className="h-5 w-5" style={{ color: "var(--island-accent-sky)" }} />
               <div className="text-[12px] font-semibold text-[var(--island-text-primary)]">
                 Local & BYOK AI Assistant
               </div>
@@ -547,7 +573,12 @@ export function AiChatTab({
               <button
                 type="button"
                 onClick={() => setShowConfig(true)}
-                className="cursor-pointer rounded-full border border-sky-400/35 bg-sky-500/12 px-3 py-1 text-[10.5px] font-semibold text-sky-300 hover:bg-sky-500/20"
+                className="island-focus-ring cursor-pointer rounded-full px-3 py-1 text-[10.5px] font-semibold transition-opacity hover:opacity-85"
+                style={{
+                  backgroundColor: "var(--island-badge-info-bg)",
+                  border: "1px solid var(--island-badge-info-border)",
+                  color: "var(--island-badge-info-fg)",
+                }}
               >
                 Configure Provider & Test Connection
               </button>
@@ -557,13 +588,22 @@ export function AiChatTab({
               {messages.map((m) => (
                 <div
                   key={m.id}
-                  className={`group flex flex-col gap-1 rounded-[11px] px-2.5 py-2 text-[11.5px] leading-relaxed ${
-                    m.role === "user"
-                      ? "ml-8 border border-sky-400/20 bg-sky-500/14 text-[var(--island-text-primary)]"
-                      : "mr-3 border border-white/6 bg-white/[0.04] text-[var(--island-text-primary)]"
+                  className={`group flex flex-col gap-1 rounded-[11px] px-2.5 py-2 text-[11.5px] leading-relaxed text-[var(--island-text-primary)] ${
+                    m.role === "user" ? "ml-8" : "mr-3"
                   }`}
+                  style={
+                    m.role === "user"
+                      ? {
+                          backgroundColor: "var(--island-badge-info-bg)",
+                          border: "1px solid var(--island-badge-info-border)",
+                        }
+                      : {
+                          backgroundColor: "var(--island-card-subtle)",
+                          border: "1px solid var(--island-hairline)",
+                        }
+                  }
                 >
-                  <div className="flex items-center justify-between gap-2 text-[9.5px] font-semibold tracking-wide text-[var(--island-text-muted)] uppercase">
+                  <div className="flex items-center justify-between gap-2 text-[10.5px] font-semibold tracking-wide text-[var(--island-text-muted)] uppercase">
                     <span>{m.role === "user" ? "You" : config?.model || "Assistant"}</span>
                     {m.role === "assistant" && (
                       <button
@@ -576,7 +616,7 @@ export function AiChatTab({
                         className="inline-flex cursor-pointer items-center gap-1 text-[var(--island-text-muted)] hover:text-[var(--island-text-primary)]"
                       >
                         {copiedId === m.id ? (
-                          <Check className="h-2.5 w-2.5 text-emerald-400" />
+                          <Check className="h-2.5 w-2.5" style={{ color: "var(--island-ok)" }} />
                         ) : (
                           <Copy className="h-2.5 w-2.5" />
                         )}
@@ -593,32 +633,55 @@ export function AiChatTab({
                 </div>
               ))}
               {streamingThreadId === activeThreadId && streamingText && (
-                <div className="mr-3 rounded-[11px] border border-white/6 bg-white/[0.04] px-2.5 py-2 text-[11.5px] leading-relaxed text-[var(--island-text-primary)]">
+                <div
+                  className="mr-3 rounded-[11px] px-2.5 py-2 text-[11.5px] leading-relaxed text-[var(--island-text-primary)]"
+                  style={{
+                    backgroundColor: "var(--island-card-subtle)",
+                    border: "1px solid var(--island-hairline)",
+                  }}
+                >
                   {renderFormattedContent(streamingText, (code) => {
                     void copyPlainText(code);
                     onNotice("Code copied to clipboard");
                   })}
-                  <span className="ml-0.5 inline-block h-3 w-1.5 animate-pulse bg-sky-400 align-middle" />
+                  <span
+                    className="ml-0.5 inline-block h-3 w-1.5 animate-pulse align-middle"
+                    style={{ backgroundColor: "var(--island-accent-sky)" }}
+                  />
                 </div>
               )}
               {chatError && (
-                <div className="flex flex-col gap-1.5 rounded-[11px] border border-rose-400/35 bg-rose-500/12 px-3 py-2 text-[11px] text-rose-200">
+                <div
+                  className="flex flex-col gap-1.5 rounded-[11px] px-3 py-2 text-[11px]"
+                  style={{
+                    backgroundColor: "var(--island-badge-danger-bg)",
+                    border: "1px solid var(--island-badge-danger-border)",
+                    color: "var(--island-badge-danger-fg)",
+                  }}
+                >
                   <div className="flex items-start gap-1.5">
-                    <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-400" />
+                    <AlertCircle
+                      className="mt-0.5 h-3.5 w-3.5 shrink-0"
+                      style={{ color: "var(--island-danger)" }}
+                    />
                     <span className="leading-snug">{chatError}</span>
                   </div>
                   <div className="flex items-center gap-2 pl-5">
                     <button
                       type="button"
                       onClick={() => setShowConfig(true)}
-                      className="cursor-pointer rounded-md bg-rose-400/20 px-2 py-0.5 text-[10.5px] font-semibold text-rose-100 hover:bg-rose-400/30"
+                      className="cursor-pointer rounded-md px-2 py-0.5 text-[10.5px] font-semibold transition-opacity hover:opacity-85"
+                      style={{
+                        backgroundColor: "var(--island-badge-danger-border)",
+                        color: "var(--island-badge-danger-fg)",
+                      }}
                     >
                       Configure Provider
                     </button>
                     <button
                       type="button"
                       onClick={() => setChatError(null)}
-                      className="cursor-pointer text-[10.5px] text-rose-300/70 hover:text-rose-200"
+                      className="cursor-pointer text-[10.5px] opacity-80 hover:opacity-100"
                     >
                       Dismiss
                     </button>
@@ -666,7 +729,12 @@ export function AiChatTab({
             <button
               type="button"
               onClick={() => void cancelAiStream()}
-              className="flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-[11px] bg-rose-500/25 text-rose-300 hover:bg-rose-500/35"
+              className="island-focus-ring flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-[11px] transition-opacity hover:opacity-85"
+              style={{
+                backgroundColor: "var(--island-badge-danger-bg)",
+                border: "1px solid var(--island-badge-danger-border)",
+                color: "var(--island-badge-danger-fg)",
+              }}
               title="Stop generating"
               aria-label="Stop generating"
             >
@@ -676,7 +744,8 @@ export function AiChatTab({
             <button
               type="submit"
               disabled={!prompt.trim()}
-              className="flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-[11px] bg-sky-500 text-black transition-opacity hover:bg-sky-400 disabled:opacity-40"
+              className="island-focus-ring flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-[11px] text-white transition-opacity hover:opacity-90 disabled:opacity-40"
+              style={{ backgroundColor: "var(--island-accent-sky)" }}
               aria-label="Send message"
             >
               <Send className="h-4 w-4" />

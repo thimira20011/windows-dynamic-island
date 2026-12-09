@@ -30,19 +30,19 @@ interface WeatherTabProps {
 export function WeatherGlyph({ icon, className = "h-4 w-4" }: { icon: string; className?: string }) {
   switch (icon) {
     case "clear":
-      return <Sun className={`${className} text-amber-400`} strokeWidth={1.9} />;
+      return <Sun className={className} style={{ color: "var(--island-accent-amber)" }} strokeWidth={1.9} />;
     case "partlyCloudy":
-      return <CloudSun className={`${className} text-amber-300`} strokeWidth={1.9} />;
+      return <CloudSun className={className} style={{ color: "var(--island-accent-amber)" }} strokeWidth={1.9} />;
     case "fog":
-      return <CloudFog className={`${className} text-slate-400`} strokeWidth={1.9} />;
+      return <CloudFog className={className} style={{ color: "var(--island-text-secondary)" }} strokeWidth={1.9} />;
     case "rain":
-      return <CloudRain className={`${className} text-sky-400`} strokeWidth={1.9} />;
+      return <CloudRain className={className} style={{ color: "var(--island-accent-sky)" }} strokeWidth={1.9} />;
     case "snow":
-      return <CloudSnow className={`${className} text-cyan-200`} strokeWidth={1.9} />;
+      return <CloudSnow className={className} style={{ color: "var(--island-accent-cyan)" }} strokeWidth={1.9} />;
     case "storm":
-      return <CloudLightning className={`${className} text-violet-400`} strokeWidth={1.9} />;
+      return <CloudLightning className={className} style={{ color: "var(--island-accent-violet)" }} strokeWidth={1.9} />;
     default:
-      return <Cloud className={`${className} text-slate-300`} strokeWidth={1.9} />;
+      return <Cloud className={className} style={{ color: "var(--island-text-secondary)" }} strokeWidth={1.9} />;
   }
 }
 
@@ -87,7 +87,7 @@ export function WeatherTab({ weather, onWeatherChange, onNotice }: WeatherTabPro
       {/* Top bar: city + search + refresh */}
       <div className="flex items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-1.5">
-          <MapPin className="h-3.5 w-3.5 shrink-0 text-sky-400" />
+          <MapPin className="h-3.5 w-3.5 shrink-0" style={{ color: "var(--island-accent-sky)" }} />
           <span className="truncate text-[12.5px] font-semibold text-[var(--island-text-primary)]">
             {weather
               ? `${weather.location.name}${weather.location.country ? `, ${weather.location.country}` : ""}`
@@ -162,8 +162,9 @@ export function WeatherTab({ weather, onWeatherChange, onNotice }: WeatherTabPro
             type="button"
             disabled={loading}
             onClick={() => fetchForecast(true)}
-            className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-[var(--island-text-secondary)] hover:bg-[var(--island-surface-hover)] hover:text-[var(--island-text-primary)] disabled:opacity-40"
+            className="island-focus-ring flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-[var(--island-text-secondary)] hover:bg-[var(--island-surface-hover)] hover:text-[var(--island-text-primary)] disabled:opacity-40"
             title="Refresh forecast"
+            aria-label="Refresh weather forecast"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
           </button>
@@ -196,11 +197,11 @@ export function WeatherTab({ weather, onWeatherChange, onNotice }: WeatherTabPro
                 <div className="mt-1.5 flex items-center gap-3 text-[10.5px] text-[var(--island-text-muted)]">
                   <span>Feels {Math.round(weather.feelsLikeC)}°</span>
                   <span className="inline-flex items-center gap-0.5">
-                    <Droplets className="h-3 w-3 text-sky-400" />
+                    <Droplets className="h-3 w-3" style={{ color: "var(--island-accent-sky)" }} />
                     {weather.humidity}%
                   </span>
                   <span className="inline-flex items-center gap-0.5">
-                    <Wind className="h-3 w-3 text-slate-400" />
+                    <Wind className="h-3 w-3 text-[var(--island-text-secondary)]" />
                     {Math.round(weather.windKmh)} km/h
                   </span>
                 </div>
@@ -251,14 +252,26 @@ export function WeatherTab({ weather, onWeatherChange, onNotice }: WeatherTabPro
                 </span>
                 <div className="flex items-center gap-1.5">
                   <WeatherGlyph icon={d.icon} className="h-3.5 w-3.5" />
-                  <span className="font-mono-tabular w-7 text-[10px] text-sky-400">
+                  <span
+                    className="font-mono-tabular w-7 text-[10.5px]"
+                    style={{ color: "var(--island-accent-sky)" }}
+                  >
                     {d.precipProb > 0 ? `${d.precipProb}%` : ""}
                   </span>
                 </div>
                 <div className="font-mono-tabular flex items-center gap-1.5">
                   <span className="text-[var(--island-text-muted)]">{Math.round(d.minC)}°</span>
-                  <span className="h-1 w-8 overflow-hidden rounded-full bg-white/10">
-                    <span className="block h-full w-3/4 rounded-full bg-gradient-to-r from-sky-400 to-amber-400" />
+                  <span
+                    className="h-1 w-8 overflow-hidden rounded-full"
+                    style={{ backgroundColor: "var(--island-track)" }}
+                  >
+                    <span
+                      className="block h-full w-3/4 rounded-full"
+                      style={{
+                        background:
+                          "linear-gradient(to right, var(--island-accent-sky), var(--island-accent-amber))",
+                      }}
+                    />
                   </span>
                   <span className="font-semibold text-[var(--island-text-primary)]">
                     {Math.round(d.maxC)}°

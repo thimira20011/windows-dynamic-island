@@ -12,10 +12,10 @@ pub mod calc;
 pub mod capture;
 pub mod db;
 pub mod error;
+pub mod http;
 pub mod lyrics;
 pub mod network;
 pub mod reminder;
-pub mod spring;
 pub mod text_tools;
 pub mod types;
 pub mod updater;
@@ -25,8 +25,9 @@ pub use activity::{Activity, ActivityKey, ActivityQueue, PrivacySource};
 pub use agent::{AgentEvent, parse_agent_jsonl_line};
 pub use ai::{
     AiProviderConfig, AiStreamEvent, ChatRequestMessage, SseChunk, StoredAiConfig,
-    parse_non_streaming_json, parse_sse_data_line, provider_requires_api_key,
-    resolve_chat_completions_url, stream_openai_chat, test_openai_connection,
+    extract_url_origin, is_loopback_http_url, parse_non_streaming_json, parse_sse_data_line,
+    provider_requires_api_key, resolve_chat_completions_url, stream_openai_chat,
+    test_openai_connection,
 };
 pub use calc::{CalcResult, evaluate_command_calc};
 pub use capture::{
@@ -36,10 +37,10 @@ pub use capture::{
 };
 pub use db::IslandStore;
 pub use error::{IslandError, Result};
+pub use http::shared_http_client;
 pub use lyrics::{LyricLine, active_lyric_index, fetch_lrclib_lyrics, parse_lrc};
 pub use network::{InterfaceSample, NetworkRateTracker, NetworkSpeed};
 pub use reminder::{ParsedReminder, parse_natural_reminder};
-pub use spring::Spring;
 pub use text_tools::{TextStats, TextTransformKind, analyze_text, transform_text};
 pub use types::{
     AiMessage, AiThread, AudioDevice, AudioState, CharacterStyle, ClipId, ClipboardItem, FolderId,
@@ -49,7 +50,7 @@ pub use types::{
 };
 pub use updater::{
     UpdateInfo, check_latest_release, is_newer_semver, is_official_release_download_url,
-    parse_github_release, parse_semver,
+    parse_github_release, parse_semver, parse_sha256_sums,
 };
 pub use weather::{
     WeatherDaily, WeatherHourly, WeatherLocation, WeatherSnapshot, fetch_open_meteo_weather,

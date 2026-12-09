@@ -4,6 +4,8 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+use crate::http::shared_http_client;
+
 /// A single timestamped lyric line.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -85,15 +87,7 @@ pub async fn fetch_lrclib_lyrics(
     if title.trim().is_empty() {
         return None;
     }
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(4))
-        .user_agent(concat!(
-            "WindowsDynamicIsland/",
-            env!("CARGO_PKG_VERSION"),
-            " (https://github.com/thimira20011/windows-dynamic-island)"
-        ))
-        .build()
-        .ok()?;
+    let client = shared_http_client().ok()?;
 
     let mut params: Vec<(&str, String)> = vec![("track_name", title.trim().to_owned())];
     if !artist.trim().is_empty() {
@@ -110,6 +104,7 @@ pub async fn fetch_lrclib_lyrics(
 
     let resp = client
         .get("https://lrclib.net/api/get")
+        .timeout(Duration::from_secs(4))
         .query(&params)
         .send()
         .await

@@ -1,6 +1,6 @@
 //! 1 Hz local clock, CPU, RAM, battery, and network speed telemetry worker.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -9,13 +9,21 @@ use island_core::SystemTelemetry;
 use tauri::{AppHandle, Emitter};
 use tokio_util::sync::CancellationToken;
 
+use crate::state::RuntimeFlags;
+
 pub type SharedTelemetry = Arc<Mutex<SystemTelemetry>>;
 
-/// Spawns a low-overhead 1 Hz background worker emitting `island://telemetry-update`.
-/// Automatically pauses IPC emissions while the island is hidden for fullscreen apps.
+/// Quantizes tiny background ARP/mDNS noise (< 512 B/s) to 0 while collapsed so idle NICs
+/// do not trigger constant React re-renders.
+const COMPACT_NET_DEADBAND_BPS: u64 = 512;
+
+/// Spawns a mode-adaptive background telemetry worker emitting `island://telemetry-update`:
+/// - Fullscreen hidden / OLED Stealth: 3s silent baseline refresh, 0 IPC emissions.
+/// - Collapsed Compact Pill: 2s–4s adaptive cadence with `HH:MM` signature & deadband (~85-98% fewer IPC emits).
+/// - Expanded Hub: full 1 Hz live clock (`HH:MM:SS`) & dual-trace oscilloscope stream.
 pub fn spawn_telemetry_worker(
     app: AppHandle,
-    island_hidden: Arc<AtomicBool>,
+    flags: Arc<RuntimeFlags>,
     cancel: CancellationToken,
 ) -> SharedTelemetry {
     let shared = Arc::new(Mutex::new(SystemTelemetry::default()));
@@ -27,19 +35,22 @@ pub fn spawn_telemetry_worker(
             let mut sampler = PlatformSampler::new();
             let mut last_emitted: Option<EmittedSignature> = None;
             while !cancel.is_cancelled() {
-                if island_hidden.load(Ordering::Acquire) {
-                    // Refresh kernel baselines silently at 0.5 Hz so waking from fullscreen never spikes,
-                    // while emitting zero WebView2 IPC payloads during games/movies.
+                if flags.is_hidden() || flags.is_stealth() {
+                    // Keep kernel baselines fresh silently so waking never spikes, emitting 0 IPC.
                     let _ = sampler.sample();
                     last_emitted = None;
-                    std::thread::sleep(Duration::from_secs(2));
+                    std::thread::sleep(Duration::from_secs(3));
                     continue;
                 }
+
+                let expanded = flags.is_expanded();
+                let show_net = flags.show_network_speed.load(Ordering::Acquire);
                 let sample = sampler.sample();
                 let now = Local::now();
 
                 let cpu_clamped = sample.cpu_percent.clamp(0.0, 100.0);
                 let ram_clamped = sample.ram_percent.clamp(0.0, 100.0);
+                let time_short = now.format("%H:%M").to_string();
                 let time_full = now.format("%H:%M:%S").to_string();
 
                 let next = SystemTelemetry {
@@ -51,7 +62,7 @@ pub fn spawn_telemetry_worker(
                     is_charging: sample.is_charging,
                     net_down_bps: sample.net_down_bps,
                     net_up_bps: sample.net_up_bps,
-                    time_short: now.format("%H:%M").to_string(),
+                    time_short: time_short.clone(),
                     time_full: time_full.clone(),
                     date_label: now.format("%a, %b %-d").to_string(),
                 };
@@ -60,20 +71,62 @@ pub fn spawn_telemetry_worker(
                     *guard = next.clone();
                 }
 
-                let sig = EmittedSignature {
-                    time_full,
-                    cpu_round: cpu_clamped.round() as u8,
-                    ram_round: ram_clamped.round() as u8,
-                    battery_percent: sample.battery_percent,
-                    is_charging: sample.is_charging,
-                    net_down_bps: sample.net_down_bps,
-                    net_up_bps: sample.net_up_bps,
+                // Deduplicate strictly on fields actually visible in the current UI mode.
+                let sig = if expanded {
+                    EmittedSignature {
+                        expanded: true,
+                        time_key: time_full,
+                        cpu_bucket: cpu_clamped.round() as u8,
+                        ram_bucket: ram_clamped.round() as u8,
+                        battery_percent: sample.battery_percent,
+                        is_charging: sample.is_charging,
+                        net_down_bucket: sample.net_down_bps,
+                        net_up_bucket: sample.net_up_bps,
+                    }
+                } else {
+                    let net_down_bucket =
+                        if !show_net || sample.net_down_bps < COMPACT_NET_DEADBAND_BPS {
+                            0
+                        } else {
+                            sample.net_down_bps / 1024
+                        };
+                    let net_up_bucket = if !show_net || sample.net_up_bps < COMPACT_NET_DEADBAND_BPS
+                    {
+                        0
+                    } else {
+                        sample.net_up_bps / 1024
+                    };
+                    // Desktop PCs (no battery) render CPU% in the compact pill; bucket to 2% steps.
+                    let cpu_bucket = if sample.battery_percent.is_none() {
+                        (cpu_clamped.round() as u8) / 2
+                    } else {
+                        0
+                    };
+                    EmittedSignature {
+                        expanded: false,
+                        time_key: time_short,
+                        cpu_bucket,
+                        ram_bucket: 0,
+                        battery_percent: sample.battery_percent,
+                        is_charging: sample.is_charging,
+                        net_down_bucket,
+                        net_up_bucket,
+                    }
                 };
+
                 if last_emitted.as_ref() != Some(&sig) {
                     last_emitted = Some(sig);
                     let _ = app.emit("island://telemetry-update", next);
                 }
-                std::thread::sleep(Duration::from_secs(1));
+
+                let sleep_secs = if expanded {
+                    1
+                } else if show_net || sample.battery_percent.is_none() {
+                    2
+                } else {
+                    4
+                };
+                std::thread::sleep(Duration::from_secs(sleep_secs));
             }
         });
 
@@ -86,13 +139,14 @@ pub fn spawn_telemetry_worker(
 
 #[derive(PartialEq, Eq)]
 struct EmittedSignature {
-    time_full: String,
-    cpu_round: u8,
-    ram_round: u8,
+    expanded: bool,
+    time_key: String,
+    cpu_bucket: u8,
+    ram_bucket: u8,
     battery_percent: Option<u8>,
     is_charging: bool,
-    net_down_bps: u64,
-    net_up_bps: u64,
+    net_down_bucket: u64,
+    net_up_bucket: u64,
 }
 
 struct Sample {

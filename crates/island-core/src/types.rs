@@ -145,6 +145,12 @@ pub struct IslandSettings {
     /// Global shortcut for waking the Command Bar (`alt+space`, `ctrl+space`, `ctrl+shift+space`, `alt+k`, `off`).
     #[serde(default = "default_command_shortcut")]
     pub command_shortcut: String,
+    /// Automatically match Windows Light/Dark theme between Frosted Daylight and dark surface.
+    #[serde(default)]
+    pub follow_system_theme: bool,
+    /// Check GitHub Releases once on startup for new versions (can be disabled for strict offline use).
+    #[serde(default = "default_true")]
+    pub auto_check_updates: bool,
 }
 
 const fn default_scale() -> f32 {
@@ -183,6 +189,8 @@ impl Default for IslandSettings {
             synced_lyrics_enabled: true,
             show_network_speed: true,
             command_shortcut: default_command_shortcut(),
+            follow_system_theme: false,
+            auto_check_updates: true,
         }
     }
 }

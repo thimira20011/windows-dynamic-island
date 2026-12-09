@@ -1,21 +1,15 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AiChatTab } from "./components/AiChatTab";
-import { ClipboardTab } from "./components/ClipboardTab";
-import { CommandBarModal } from "./components/CommandBarModal";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CompactPill } from "./components/CompactPill";
 import { HeaderNav } from "./components/HeaderNav";
-import { HomeTab, type QuickActionId } from "./components/HomeTab";
+import type { QuickActionId } from "./components/HomeTab";
 import { LiquidWave } from "./components/LiquidWave";
-import { NoteTab } from "./components/NoteTab";
-import { SettingsTab } from "./components/SettingsTab";
-import { ShelfTab } from "./components/ShelfTab";
-import { TextToolsTab } from "./components/TextToolsTab";
-import { TogglesTab } from "./components/TogglesTab";
-import { WeatherTab } from "./components/WeatherTab";
+import { useNotchSpring } from "./hooks/useNotchSpring";
+import { useOledCare } from "./hooks/useOledCare";
 import {
   checkForUpdates,
   clearShelfItems,
   clearUnpinnedClipboard,
+  copyPlainText,
   createNaturalReminder,
   createNoteFolder,
   deleteClipboardItem,
@@ -23,8 +17,8 @@ import {
   deleteReminder,
   dismissTimerAlert,
   getBootstrapState,
+  getCachedWeather,
   getSyncedLyrics,
-  getWeatherForecast,
   installAppUpdate,
   isTauriRuntime,
   launchPinnedApp,
@@ -44,6 +38,7 @@ import {
   setAudioDevice,
   setAudioVolume,
   setHitRegion,
+  setIslandVisibility,
   setTypingFocus,
   setWindowsDarkMode,
   snoozeReminder,
@@ -62,8 +57,6 @@ import {
   toggleReminderDone,
   updateSettings,
 } from "./lib/bridge";
-import { createSpring, isSpringSettled, stepSpring } from "./lib/liquidSpring";
-import { buildTopNotchPath } from "./lib/notchGeometry";
 import {
   DEFAULT_SETTINGS,
   type Activity,
@@ -81,12 +74,40 @@ import {
   type RecordingStatus,
   type ReminderItem,
   type ShelfItem,
+  type SurfaceMaterial,
   type SystemTelemetry,
   type TabId,
   type TimerSnapshot,
   type UpdateInfo,
   type WeatherSnapshot,
 } from "./types";
+
+const HomeTab = lazy(() => import("./components/HomeTab").then((m) => ({ default: m.HomeTab })));
+const ClipboardTab = lazy(() =>
+  import("./components/ClipboardTab").then((m) => ({ default: m.ClipboardTab }))
+);
+const ShelfTab = lazy(() =>
+  import("./components/ShelfTab").then((m) => ({ default: m.ShelfTab }))
+);
+const NoteTab = lazy(() => import("./components/NoteTab").then((m) => ({ default: m.NoteTab })));
+const TextToolsTab = lazy(() =>
+  import("./components/TextToolsTab").then((m) => ({ default: m.TextToolsTab }))
+);
+const AiChatTab = lazy(() =>
+  import("./components/AiChatTab").then((m) => ({ default: m.AiChatTab }))
+);
+const WeatherTab = lazy(() =>
+  import("./components/WeatherTab").then((m) => ({ default: m.WeatherTab }))
+);
+const TogglesTab = lazy(() =>
+  import("./components/TogglesTab").then((m) => ({ default: m.TogglesTab }))
+);
+const SettingsTab = lazy(() =>
+  import("./components/SettingsTab").then((m) => ({ default: m.SettingsTab }))
+);
+const CommandBarModal = lazy(() =>
+  import("./components/CommandBarModal").then((m) => ({ default: m.CommandBarModal }))
+);
 
 const CANVAS_WIDTH = 840;
 const HOVER_LEAVE_GRACE_MS = 180;
@@ -100,15 +121,6 @@ const STEALTH_W = 112;
 const STEALTH_H = 6;
 const EXPANDED_W = 688;
 const EXPANDED_H = 358;
-
-const PIXEL_SHIFT_ORBIT: ReadonlyArray<{ x: number; y: number }> = [
-  { x: 0, y: 0 },
-  { x: 2, y: 0 },
-  { x: 2, y: 1 },
-  { x: 0, y: 1 },
-  { x: -2, y: 1 },
-  { x: -2, y: 0 },
-];
 
 const TEXT_INPUT_TYPES = new Set([
   "text",
@@ -215,8 +227,20 @@ function isKeyboardTextElement(target: EventTarget | null): boolean {
   return false;
 }
 
+function TabLoadingFallback() {
+  return (
+    <div className="flex h-full w-full items-center justify-center">
+      <span
+        className="h-5 w-5 animate-spin rounded-full border-2 border-t-transparent"
+        style={{ borderColor: "var(--island-hairline)", borderTopColor: "transparent" }}
+      />
+    </div>
+  );
+}
+
 export function App() {
   const [settings, setSettings] = useState<IslandSettings>(DEFAULT_SETTINGS);
+  const [isWindowsDark, setIsWindowsDark] = useState(true);
   const [media, setMedia] = useState<MediaSnapshot>(EMPTY_MEDIA);
   const [audio, setAudio] = useState<AudioState>(EMPTY_AUDIO);
   const [activity, setActivity] = useState<Activity>({ kind: "idle" });
@@ -251,45 +275,47 @@ export function App() {
   const [livePosSecs, setLivePosSecs] = useState(0);
 
   const audioPeakRef = useRef<number>(0);
+  const netDownRef = useRef<number[]>(Array(24).fill(0));
+  const netUpRef = useRef<number[]>(Array(24).fill(0));
+  const preferredDarkSurfaceRef = useRef<Exclude<SurfaceMaterial, "frostedLight">>("oledBlack");
 
   const [hovered, setHovered] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [renderExpandedLayer, setRenderExpandedLayer] = useState(false);
+  const [fullscreenHidden, setFullscreenHidden] = useState(false);
   const [pinned, setPinned] = useState(false);
   const [activeTab, setActiveTab] = useState<TabId>("home");
   const [notice, setNotice] = useState<string | null>(null);
-  const [isOledIdle, setIsOledIdle] = useState(false);
-  const [shiftStep, setShiftStep] = useState(0);
+
+  const expandedRef = useRef(false);
+  const activeTabRef = useRef<TabId>("home");
+  expandedRef.current = expanded;
+  activeTabRef.current = activeTab;
 
   const leaveTimerRef = useRef<number | null>(null);
   const noticeTimerRef = useRef<number | null>(null);
-
-  // Zero-rerender spring morph DOM refs
-  const shellRef = useRef<HTMLDivElement | null>(null);
-  const svgRef = useRef<SVGSVGElement | null>(null);
-  const fillPathRef = useRef<SVGPathElement | null>(null);
-  const specPathRef = useRef<SVGPathElement | null>(null);
-  const rimPathRef = useRef<SVGPathElement | null>(null);
-  const innerRef = useRef<HTMLDivElement | null>(null);
-  const compactLayerRef = useRef<HTMLDivElement | null>(null);
-  const expandedLayerRef = useRef<HTMLDivElement | null>(null);
-
-  const springsRef = useRef({
-    w: createSpring(COMPACT_IDLE_W, 0.1, 0.8),
-    h: createSpring(COMPACT_H, 0.1, 0.8),
-    shoulderR: createSpring(13, 0.05, 0.4),
-    bottomR: createSpring(18, 0.05, 0.4),
-    expandT: createSpring(0, 0.002, 0.01),
-    rafId: 0,
-  });
 
   const showNotice = useCallback((msg: string) => {
     setNotice(msg);
     if (noticeTimerRef.current !== null) {
       window.clearTimeout(noticeTimerRef.current);
     }
-    noticeTimerRef.current = window.setTimeout(() => setNotice(null), 2200);
+    noticeTimerRef.current = window.setTimeout(() => setNotice(null), 2400);
   }, []);
+
+  // Remember the user's chosen dark material so Follow Windows Theme returns to it cleanly.
+  useEffect(() => {
+    if (settings.surface !== "frostedLight") {
+      preferredDarkSurfaceRef.current = settings.surface;
+    }
+  }, [settings.surface]);
+
+  const effectiveSurface: SurfaceMaterial = settings.followSystemTheme
+    ? isWindowsDark
+      ? preferredDarkSurfaceRef.current
+      : "frostedLight"
+    : settings.surface;
+  const effectiveTheme = effectiveSurface === "frostedLight" ? "light" : "dark";
 
   const hasMediaSession =
     (media.status === "playing" || media.status === "paused") &&
@@ -300,25 +326,28 @@ export function App() {
     if (media.accentHex && hasMediaSession) {
       return media.accentHex;
     }
-    return settings.surface === "frostedLight" ? "#d94660" : "#e85d75";
-  }, [media.accentHex, hasMediaSession, settings.surface]);
+    return effectiveSurface === "frostedLight" ? "#be123c" : "#e85d75";
+  }, [media.accentHex, hasMediaSession, effectiveSurface]);
 
   useEffect(() => {
-    document.documentElement.setAttribute("data-theme", settings.theme);
-    document.documentElement.setAttribute("data-surface", settings.surface);
+    document.documentElement.setAttribute("data-theme", effectiveTheme);
+    document.documentElement.setAttribute("data-surface", effectiveSurface);
     document.documentElement.style.setProperty("--island-accent-dynamic", accentHex);
     document.documentElement.style.setProperty(
       "--island-glass-opacity",
       String(Math.max(0.25, Math.min(0.96, settings.glassOpacity ?? 0.74)))
     );
-  }, [settings.theme, settings.surface, settings.glassOpacity, accentHex]);
+  }, [effectiveTheme, effectiveSurface, settings.glassOpacity, accentHex]);
 
-  // Bootstrap initial state & subscribe to Rust push events.
+  // Bootstrap initial state & subscribe to Rust push events (zero unprompted startup network calls).
   useEffect(() => {
     let active = true;
+    let updateTimer: number | null = null;
+
     void getBootstrapState().then((data) => {
       if (!active) return;
       setSettings(data.settings);
+      setIsWindowsDark(data.windowsDarkMode);
       setMedia(data.media);
       setAudio(data.audio);
       setActivity(data.activity);
@@ -333,22 +362,25 @@ export function App() {
       setRecording(data.recording);
       setMonitors(data.monitors);
       setLivePosSecs(data.media.positionSecs);
+
+      // Only check GitHub Releases automatically when opted in (default: true).
+      if (data.settings.autoCheckUpdates) {
+        updateTimer = window.setTimeout(() => {
+          void checkForUpdates()
+            .then((info) => {
+              if (active) setUpdateInfo(info);
+            })
+            .catch(() => {});
+        }, 5000);
+      }
     });
 
-    // Silently warm cached weather snapshot & check GitHub Releases once after startup.
-    void getWeatherForecast(false)
+    // Warm locally cached weather from SQLite ONLY — zero outbound network/IP geolocation on boot.
+    void getCachedWeather()
       .then((snap) => {
-        if (active) setWeather(snap);
+        if (active && snap) setWeather(snap);
       })
       .catch(() => {});
-
-    const updateTimer = window.setTimeout(() => {
-      void checkForUpdates()
-        .then((info) => {
-          if (active) setUpdateInfo(info);
-        })
-        .catch(() => {});
-    }, 4500);
 
     let cleanup: (() => void) | null = null;
     void subscribeIslandEvents({
@@ -361,8 +393,15 @@ export function App() {
       onActivityUpdate: (nextActivity) => setActivity(nextActivity),
       onTelemetryUpdate: (nextTelemetry) => {
         setTelemetry(nextTelemetry);
-        setNetDownHistory((prev) => [...prev.slice(-23), nextTelemetry.netDownBps]);
-        setNetUpHistory((prev) => [...prev.slice(-23), nextTelemetry.netUpBps]);
+        // Update ring-buffer refs cheaply on every sample; sync to React state only while Home graph is visible.
+        const nextDown = [...netDownRef.current.slice(-23), nextTelemetry.netDownBps];
+        const nextUp = [...netUpRef.current.slice(-23), nextTelemetry.netUpBps];
+        netDownRef.current = nextDown;
+        netUpRef.current = nextUp;
+        if (expandedRef.current && activeTabRef.current === "home") {
+          setNetDownHistory(nextDown);
+          setNetUpHistory(nextUp);
+        }
       },
       onClipboardUpdate: (item) => {
         setClipboard((prev) => {
@@ -421,6 +460,9 @@ export function App() {
         if (ev.done) {
           setStreamingThreadId(null);
           setStreamingText("");
+          if (ev.error && activeTabRef.current !== "aiChat") {
+            showNotice(`AI: ${ev.error}`);
+          }
         } else {
           setStreamingThreadId(ev.threadId);
           setStreamingText((prev) => prev + ev.delta);
@@ -432,6 +474,16 @@ export function App() {
       onUpdateProgress: (pct) => {
         setUpdateProgress(pct);
       },
+      onFullscreenHidden: (hidden) => {
+        setFullscreenHidden(hidden);
+        if (hidden) {
+          setHovered(false);
+          setPinned(false);
+        }
+      },
+      onSystemTheme: (dark) => {
+        setIsWindowsDark(dark);
+      },
     }).then((unlisten) => {
       if (active) cleanup = unlisten;
       else unlisten();
@@ -439,10 +491,18 @@ export function App() {
 
     return () => {
       active = false;
-      window.clearTimeout(updateTimer);
+      if (updateTimer !== null) window.clearTimeout(updateTimer);
       cleanup?.();
     };
-  }, []);
+  }, [showNotice]);
+
+  // Flush buffered network sparkline history immediately whenever Home tab becomes visible.
+  useEffect(() => {
+    if (expanded && activeTab === "home") {
+      setNetDownHistory(netDownRef.current);
+      setNetUpHistory(netUpRef.current);
+    }
+  }, [expanded, activeTab]);
 
   // Fetch synced lyrics once per track identity (cached permanently in SQLite).
   useEffect(() => {
@@ -471,9 +531,15 @@ export function App() {
     settings.syncedLyricsEnabled,
   ]);
 
-  // Lightweight 1 Hz playback position interpolation ONLY while playing.
+  // Run 1 Hz playback position interpolation ONLY when actually visible (Home scrubber or active lyrics).
+  const needsLivePlaybackClock =
+    !fullscreenHidden &&
+    media.status === "playing" &&
+    media.durationSecs > 0 &&
+    ((expanded && activeTab === "home") || (settings.syncedLyricsEnabled && lyrics.length > 0));
+
   useEffect(() => {
-    if (media.status !== "playing" || media.durationSecs <= 0) return;
+    if (!needsLivePlaybackClock) return;
     const tick = () => {
       const elapsed = media.sampledAtMs > 0 ? (Date.now() - media.sampledAtMs) / 1000 : 0;
       setLivePosSecs(Math.min(media.durationSecs, Math.max(0, media.positionSecs + elapsed)));
@@ -481,7 +547,12 @@ export function App() {
     tick();
     const id = window.setInterval(tick, 1000);
     return () => window.clearInterval(id);
-  }, [media.status, media.positionSecs, media.durationSecs, media.sampledAtMs]);
+  }, [
+    needsLivePlaybackClock,
+    media.positionSecs,
+    media.durationSecs,
+    media.sampledAtMs,
+  ]);
 
   useEffect(() => {
     if (expanded) refreshAudio();
@@ -515,40 +586,19 @@ export function App() {
     activity.kind === "timerAlert" ||
     media.status === "playing";
 
-  useEffect(() => {
-    if (
-      !settings.oledCare.enabled ||
-      settings.oledCare.idleBehavior === "off" ||
-      expanded ||
-      hovered ||
-      pinned ||
-      hasHighPriorityActivity
-    ) {
-      setIsOledIdle(false);
-      return;
-    }
-    const ms = Math.max(10, settings.oledCare.idleTimeoutSecs) * 1000;
-    const id = window.setTimeout(() => setIsOledIdle(true), ms);
-    return () => window.clearTimeout(id);
-  }, [
-    settings.oledCare.enabled,
-    settings.oledCare.idleBehavior,
-    settings.oledCare.idleTimeoutSecs,
+  const { isStealthCollapsed, isOledDimmed, pixelShift } = useOledCare(
+    settings.oledCare,
     expanded,
     hovered,
     pinned,
     hasHighPriorityActivity,
-  ]);
+    fullscreenHidden
+  );
 
+  // Sync live visibility mode to Rust backend so telemetry/WASAPI throttle cleanly while collapsed/stealth.
   useEffect(() => {
-    if (!settings.oledCare.enabled || !settings.oledCare.pixelShift || expanded) {
-      return;
-    }
-    const id = window.setInterval(() => {
-      setShiftStep((prev) => (prev + 1) % PIXEL_SHIFT_ORBIT.length);
-    }, 60_000);
-    return () => window.clearInterval(id);
-  }, [settings.oledCare.enabled, settings.oledCare.pixelShift, expanded]);
+    setIslandVisibility(expanded, isStealthCollapsed);
+  }, [expanded, isStealthCollapsed]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -561,17 +611,6 @@ export function App() {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
-
-  const isStealthCollapsed =
-    !expanded &&
-    isOledIdle &&
-    settings.oledCare.enabled &&
-    settings.oledCare.idleBehavior === "stealthCollapse";
-  const isOledDimmed =
-    !expanded &&
-    isOledIdle &&
-    settings.oledCare.enabled &&
-    settings.oledCare.idleBehavior === "dim";
 
   const activeLyric = useMemo(
     () => (settings.syncedLyricsEnabled ? findActiveLyric(lyrics, livePosSecs) : null),
@@ -594,7 +633,10 @@ export function App() {
     (expanded ? EXPANDED_H : isStealthCollapsed ? STEALTH_H : COMPACT_H) * scale;
 
   const waveActive =
-    settings.liquidWaveEnabled && media.status === "playing" && !isStealthCollapsed;
+    !fullscreenHidden &&
+    settings.liquidWaveEnabled &&
+    media.status === "playing" &&
+    !isStealthCollapsed;
   const waveH = waveActive ? (expanded ? 14 : 10) : 0;
 
   // Report live target hit-test region to Win32 overlay worker.
@@ -605,113 +647,32 @@ export function App() {
       x,
       y: 0,
       width: totalW,
-      height: Math.max(isStealthCollapsed ? 22 : Math.round(targetBodyH), Math.round(targetBodyH) + waveH),
+      height: Math.max(
+        isStealthCollapsed ? 22 : Math.round(targetBodyH),
+        Math.round(targetBodyH) + waveH
+      ),
     });
   }, [targetBodyW, targetBodyH, targetShoulder, waveH, isStealthCollapsed]);
 
-  // 60-240 Hz Zero-Rerender Fluid Liquid Spring Morph Engine (0% CPU once settled!).
-  useEffect(() => {
-    const sp = springsRef.current;
-    sp.w.target = targetBodyW;
-    sp.h.target = targetBodyH;
-    sp.shoulderR.target = targetShoulder;
-    sp.bottomR.target = targetBottom;
-    sp.expandT.target = expanded ? 1 : 0;
+  const handleCollapsedSettled = useCallback(() => {
+    setRenderExpandedLayer(false);
+  }, []);
 
-    const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    const isOpening = expanded;
-    const stiffness = isOpening ? 310 : 380;
-    const damping = isOpening ? 24.8 : 34.5;
+  const { refs, renderW, renderH, initialTotalW, initialPath } = useNotchSpring({
+    initialWidth: COMPACT_IDLE_W,
+    initialHeight: COMPACT_H,
+    targetBodyW,
+    targetBodyH,
+    targetShoulder,
+    targetBottom,
+    expanded,
+    waveH,
+    onCollapsedSettled: handleCollapsedSettled,
+  });
 
-    const applyToDom = () => {
-      const curW = Math.max(60, sp.w.value);
-      const curH = Math.max(4, sp.h.value);
-      const curShoulder = Math.max(2, sp.shoulderR.value);
-      const curBottom = Math.max(2, sp.bottomR.value);
-      const totalW = curW + curShoulder * 2;
-      const d = buildTopNotchPath(curW, curH, curShoulder, curBottom);
-
-      if (shellRef.current) {
-        shellRef.current.style.width = `${totalW.toFixed(2)}px`;
-        shellRef.current.style.height = `${(curH + waveH).toFixed(2)}px`;
-      }
-      if (svgRef.current) {
-        svgRef.current.setAttribute("width", totalW.toFixed(2));
-        svgRef.current.setAttribute("height", curH.toFixed(2));
-        svgRef.current.setAttribute("viewBox", `0 0 ${totalW.toFixed(2)} ${curH.toFixed(2)}`);
-      }
-      if (fillPathRef.current) fillPathRef.current.setAttribute("d", d);
-      if (specPathRef.current) specPathRef.current.setAttribute("d", d);
-      if (rimPathRef.current) rimPathRef.current.setAttribute("d", d);
-      if (innerRef.current) {
-        innerRef.current.style.width = `${curW.toFixed(2)}px`;
-        innerRef.current.style.height = `${curH.toFixed(2)}px`;
-      }
-
-      const t = Math.max(0, Math.min(1, sp.expandT.value));
-      const compactAlpha = Math.max(0, Math.min(1, 1 - t * 2.5));
-      const expandedAlpha = Math.max(0, Math.min(1, (t - 0.25) / 0.75));
-
-      if (compactLayerRef.current) {
-        compactLayerRef.current.style.opacity = compactAlpha.toFixed(3);
-        compactLayerRef.current.style.pointerEvents = compactAlpha > 0.3 ? "auto" : "none";
-      }
-      if (expandedLayerRef.current) {
-        expandedLayerRef.current.style.opacity = expandedAlpha.toFixed(3);
-        expandedLayerRef.current.style.pointerEvents = expandedAlpha > 0.35 ? "auto" : "none";
-        const lift = (1 - expandedAlpha) * -5;
-        const sc = 0.965 + 0.035 * expandedAlpha;
-        expandedLayerRef.current.style.transform = `translate3d(0, ${lift.toFixed(2)}px, 0) scale(${sc.toFixed(4)})`;
-      }
-    };
-
-    if (reducedMotion) {
-      sp.w.value = sp.w.target;
-      sp.h.value = sp.h.target;
-      sp.shoulderR.value = sp.shoulderR.target;
-      sp.bottomR.value = sp.bottomR.target;
-      sp.expandT.value = sp.expandT.target;
-      applyToDom();
-      if (!expanded) setRenderExpandedLayer(false);
-      return;
-    }
-
-    if (sp.rafId) cancelAnimationFrame(sp.rafId);
-    let lastTime = performance.now();
-
-    const frame = (now: number) => {
-      const dt = (now - lastTime) / 1000;
-      lastTime = now;
-
-      const s1 = stepSpring(sp.w, dt, stiffness, damping);
-      const s2 = stepSpring(sp.h, dt, stiffness, damping);
-      const s3 = stepSpring(sp.shoulderR, dt, stiffness, damping);
-      const s4 = stepSpring(sp.bottomR, dt, stiffness, damping);
-      const s5 = stepSpring(sp.expandT, dt, stiffness, damping);
-
-      applyToDom();
-
-      if (s1 && s2 && s3 && s4 && s5) {
-        sp.rafId = 0;
-        if (!expanded && isSpringSettled(sp.expandT)) {
-          setRenderExpandedLayer(false);
-        }
-        return;
-      }
-      sp.rafId = requestAnimationFrame(frame);
-    };
-
-    sp.rafId = requestAnimationFrame(frame);
-    return () => {
-      if (sp.rafId) {
-        cancelAnimationFrame(sp.rafId);
-        sp.rafId = 0;
-      }
-    };
-  }, [targetBodyW, targetBodyH, targetShoulder, targetBottom, expanded, waveH]);
-
-  const isGlassSurface = settings.surface !== "oledBlack";
+  const isGlassSurface = effectiveSurface !== "oledBlack";
   const showCollapsedRim = !settings.oledCare.enabled || expanded || isGlassSurface;
+  const showShellShadow = !isStealthCollapsed && (expanded || isGlassSurface);
 
   const handleSettingsChange = useCallback((next: IslandSettings) => {
     setSettings(next);
@@ -720,6 +681,14 @@ export function App() {
 
   const handleMediaCommand = useCallback((cmd: MediaCommand) => {
     sendMediaCommand(cmd);
+  }, []);
+
+  const handleTogglePlayPause = useCallback(() => {
+    sendMediaCommand({ action: "togglePlayPause" });
+  }, []);
+
+  const handleStopRecording = useCallback(() => {
+    void stopScreenRecording().then(setRecording);
   }, []);
 
   const handleSeekMedia = useCallback((positionSecs: number) => {
@@ -858,6 +827,7 @@ export function App() {
     void installAppUpdate({
       downloadUrl: updateInfo.downloadUrl,
       assetName: updateInfo.assetName,
+      sha256Url: updateInfo.sha256Url,
       isInstaller: updateInfo.isInstaller,
     }).catch((err) => {
       setUpdateProgress(null);
@@ -872,18 +842,10 @@ export function App() {
         onMouseLeave: () => setHovered(false),
       };
 
-  const spNow = springsRef.current;
-  const renderW = Math.max(60, spNow.w.value);
-  const renderH = Math.max(4, spNow.h.value);
-  const renderShoulder = Math.max(2, spNow.shoulderR.value);
-  const renderBottom = Math.max(2, spNow.bottomR.value);
-  const initialTotalW = renderW + renderShoulder * 2;
-  const initialPath = buildTopNotchPath(renderW, renderH, renderShoulder, renderBottom);
-
   return (
     <div className="flex h-full w-full items-start justify-center bg-transparent">
       <div
-        ref={shellRef}
+        ref={refs.shellRef}
         {...browserDevProps}
         onFocusCapture={(e) => {
           // Only activate keyboard focus for real text inputs — never range sliders or buttons.
@@ -896,18 +858,20 @@ export function App() {
             setTypingFocus(false);
           }
         }}
-        className="relative flex flex-col items-center will-change-[width,height]"
+        className="relative flex flex-col items-center"
         style={{
           width: initialTotalW,
           height: renderH + waveH,
-          filter: isStealthCollapsed
-            ? "none"
-            : "drop-shadow(0 14px 28px rgba(0, 0, 0, 0.4))",
+          filter: showShellShadow
+            ? effectiveSurface === "frostedLight"
+              ? "drop-shadow(0 12px 26px rgba(15, 23, 42, 0.22))"
+              : "drop-shadow(0 14px 28px rgba(0, 0, 0, 0.44))"
+            : "none",
         }}
       >
-        {/* Dynamic Zero-Rerender Concave Notch SVG Silhouette */}
+        {/* Dynamic Zero-Rerender Concave Notch SVG Silhouette with Static Glass Micro-Grain */}
         <svg
-          ref={svgRef}
+          ref={refs.svgRef}
           width={initialTotalW}
           height={renderH}
           viewBox={`0 0 ${initialTotalW} ${renderH}`}
@@ -917,19 +881,34 @@ export function App() {
           <defs>
             <linearGradient id="glassSpecular" x1="0%" y1="0%" x2="0%" y2="100%">
               <stop offset="0%" stopColor="var(--island-shell-specular)" />
-              <stop offset="45%" stopColor="transparent" />
+              <stop offset="42%" stopColor="transparent" />
               <stop offset="100%" stopColor="var(--island-shell-rim)" />
             </linearGradient>
+            {/* Zero-GPU-filter static frosted micro-grain texture (24x24 tiled dots) */}
+            <pattern id="glassGrain" width="24" height="24" patternUnits="userSpaceOnUse">
+              <circle cx="3" cy="5" r="0.65" fill="var(--island-shell-specular)" opacity="0.32" />
+              <circle cx="14" cy="3" r="0.55" fill="var(--island-shell-rim)" opacity="0.24" />
+              <circle cx="9" cy="15" r="0.6" fill="var(--island-shell-specular)" opacity="0.28" />
+              <circle cx="20" cy="12" r="0.5" fill="var(--island-shell-rim)" opacity="0.22" />
+              <circle cx="17" cy="21" r="0.65" fill="var(--island-shell-specular)" opacity="0.26" />
+              <circle cx="5" cy="20" r="0.5" fill="var(--island-shell-rim)" opacity="0.2" />
+            </pattern>
           </defs>
-          <path ref={fillPathRef} d={initialPath} fill="var(--island-shell)" />
+          <path ref={refs.fillPathRef} d={initialPath} fill="var(--island-shell)" />
           <path
-            ref={specPathRef}
+            ref={refs.grainPathRef}
             d={initialPath}
-            fill="url(#glassSpecular)"
-            opacity={isGlassSurface && !isStealthCollapsed ? 0.42 : 0}
+            fill="url(#glassGrain)"
+            opacity={isGlassSurface && !isStealthCollapsed ? 0.55 : 0}
           />
           <path
-            ref={rimPathRef}
+            ref={refs.specPathRef}
+            d={initialPath}
+            fill="url(#glassSpecular)"
+            opacity={isGlassSurface && !isStealthCollapsed ? 0.44 : 0}
+          />
+          <path
+            ref={refs.rimPathRef}
             d={initialPath}
             fill="none"
             stroke="var(--island-shell-rim)"
@@ -940,7 +919,7 @@ export function App() {
 
         {/* Clipped Inner Viewport with Dual Cross-Fading Compact & Expanded Layers */}
         <div
-          ref={innerRef}
+          ref={refs.innerRef}
           className="relative z-10 overflow-hidden"
           style={{
             width: renderW,
@@ -949,8 +928,8 @@ export function App() {
         >
           {/* Compact / Stealth Layer */}
           <div
-            ref={compactLayerRef}
-            className="absolute inset-0 will-change-[opacity]"
+            ref={refs.compactLayerRef}
+            className="absolute inset-0"
             style={{ opacity: expanded ? 0 : 1 }}
           >
             {isStealthCollapsed ? (
@@ -983,14 +962,10 @@ export function App() {
                   shelfCount={shelfItems.length}
                   showNetworkSpeed={settings.showNetworkSpeed}
                   oledDimmed={isOledDimmed}
-                  pixelShift={
-                    settings.oledCare.enabled && settings.oledCare.pixelShift
-                      ? PIXEL_SHIFT_ORBIT[shiftStep]
-                      : PIXEL_SHIFT_ORBIT[0]
-                  }
-                  onStopRecording={() => {
-                    void stopScreenRecording().then(setRecording);
-                  }}
+                  paused={fullscreenHidden || isOledDimmed}
+                  pixelShift={pixelShift}
+                  onStopRecording={handleStopRecording}
+                  onTogglePlayPause={handleTogglePlayPause}
                 />
               </div>
             )}
@@ -999,8 +974,8 @@ export function App() {
           {/* Expanded Multi-Tab Hub Layer (unmounted completely once collapsed to save memory/paint) */}
           {renderExpandedLayer && (
             <div
-              ref={expandedLayerRef}
-              className="absolute top-0 left-0 will-change-[opacity,transform]"
+              ref={refs.expandedLayerRef}
+              className="absolute top-0 left-0"
               style={{
                 width: EXPANDED_W * scale,
                 height: EXPANDED_H * scale,
@@ -1031,9 +1006,9 @@ export function App() {
                   <div
                     className="tab-enter mb-2 flex items-center justify-between gap-2 rounded-[10px] px-3 py-1.5 text-[11.5px] font-semibold"
                     style={{
-                      backgroundColor: "rgba(251, 191, 36, 0.16)",
-                      border: "1px solid rgba(251, 191, 36, 0.35)",
-                      color: "#fcd34d",
+                      backgroundColor: "var(--island-badge-warn-bg)",
+                      border: "1px solid var(--island-badge-warn-border)",
+                      color: "var(--island-badge-warn-fg)",
                     }}
                   >
                     <span className="truncate">{alertBanner}</span>
@@ -1043,7 +1018,11 @@ export function App() {
                         setAlertBanner(null);
                         dismissTimerAlert();
                       }}
-                      className="shrink-0 cursor-pointer rounded-full bg-amber-400/20 px-2.5 py-0.5 text-[10.5px] font-bold text-amber-200 hover:bg-amber-400/30"
+                      className="island-focus-ring shrink-0 cursor-pointer rounded-full px-2.5 py-0.5 text-[10.5px] font-bold transition-opacity hover:opacity-85"
+                      style={{
+                        backgroundColor: "var(--island-badge-warn-border)",
+                        color: "var(--island-badge-warn-fg)",
+                      }}
                     >
                       Dismiss
                     </button>
@@ -1051,7 +1030,14 @@ export function App() {
                 )}
 
                 {qrBanner && (
-                  <div className="mb-2 flex items-center justify-between gap-2 rounded-xl border border-sky-400/35 bg-sky-500/12 px-3 py-1.5 text-[11.5px] text-sky-200">
+                  <div
+                    className="tab-enter mb-2 flex items-center justify-between gap-2 rounded-xl px-3 py-1.5 text-[11.5px]"
+                    style={{
+                      backgroundColor: "var(--island-badge-info-bg)",
+                      border: "1px solid var(--island-badge-info-border)",
+                      color: "var(--island-badge-info-fg)",
+                    }}
+                  >
                     <span className="min-w-0 truncate font-medium">QR: {qrBanner.payload}</span>
                     <div className="flex shrink-0 items-center gap-1.5">
                       {qrBanner.isUrl && (
@@ -1063,7 +1049,11 @@ export function App() {
                             );
                             setQrBanner(null);
                           }}
-                          className="cursor-pointer rounded-full bg-sky-400/25 px-2.5 py-0.5 text-[10.5px] font-bold text-sky-100 hover:bg-sky-400/35"
+                          className="island-focus-ring cursor-pointer rounded-full px-2.5 py-0.5 text-[10.5px] font-bold transition-opacity hover:opacity-85"
+                          style={{
+                            backgroundColor: "var(--island-accent-sky)",
+                            color: "#ffffff",
+                          }}
                         >
                           Open URL
                         </button>
@@ -1071,7 +1061,11 @@ export function App() {
                       <button
                         type="button"
                         onClick={() => setQrBanner(null)}
-                        className="cursor-pointer rounded-full bg-white/10 px-2 py-0.5 text-[10.5px] font-semibold text-white/75 hover:bg-white/20"
+                        className="island-focus-ring cursor-pointer rounded-full px-2 py-0.5 text-[10.5px] font-semibold transition-colors hover:bg-[var(--island-surface-hover)]"
+                        style={{
+                          backgroundColor: "var(--island-surface-active)",
+                          color: "var(--island-text-primary)",
+                        }}
                       >
                         Dismiss
                       </button>
@@ -1080,233 +1074,242 @@ export function App() {
                 )}
 
                 <main className="relative flex-1 overflow-hidden">
-                  {activeTab === "home" && (
-                    <HomeTab
-                      media={media}
-                      audio={audio}
-                      telemetry={telemetry}
-                      netDownHistory={netDownHistory}
-                      netUpHistory={netUpHistory}
-                      pinnedApps={pinnedApps}
-                      accentHex={accentHex}
-                      livePositionSecs={livePosSecs}
-                      activeLyric={activeLyric}
-                      showNetworkSpeed={settings.showNetworkSpeed}
-                      isRecording={recording.active}
-                      onMediaCommand={handleMediaCommand}
-                      onSeekMedia={handleSeekMedia}
-                      onSetVolume={(pct) => {
-                        setAudio((prev) => ({
-                          ...prev,
-                          volumePercent: pct,
-                          muted: pct === 0 ? prev.muted : false,
-                        }));
-                        setAudioVolume(pct);
-                      }}
-                      onToggleMute={() => {
-                        setAudio((prev) => ({ ...prev, muted: !prev.muted }));
-                        toggleAudioMute();
-                      }}
-                      onSelectAudioDevice={(id) => setAudioDevice(id)}
-                      onQuickAction={handleQuickAction}
-                      onPinApp={() => {
-                        void pickAndPinApp().then((apps) => setPinnedApps(apps));
-                      }}
-                      onLaunchApp={(id) => {
-                        void launchPinnedApp(id).catch((e) => showNotice(String(e)));
-                      }}
-                      onRemoveApp={(id) => {
-                        void removePinnedApp(id).then((apps) => {
-                          setPinnedApps(apps);
-                          showNotice("App unpinned");
-                        });
-                      }}
-                    />
-                  )}
-                  {activeTab === "clipboard" && (
-                    <ClipboardTab
-                      items={clipboard}
-                      onPaste={handlePasteText}
-                      onPasteImage={handlePasteImage}
-                      onTogglePin={(id) => {
-                        void toggleClipboardPin(id).then(setClipboard);
-                      }}
-                      onDelete={(id) => {
-                        void deleteClipboardItem(id).then(setClipboard);
-                      }}
-                      onClearUnpinned={() => {
-                        void clearUnpinnedClipboard().then((next) => {
-                          setClipboard(next);
-                          showNotice("Cleared unpinned history");
-                        });
-                      }}
-                    />
-                  )}
-                  {activeTab === "shelf" && (
-                    <ShelfTab
-                      items={shelfItems}
-                      dragHover={shelfDragHover}
-                      onPickFiles={() => {
-                        void pickAndAddShelfFiles()
-                          .then(setShelfItems)
-                          .catch((e) => showNotice(String(e)));
-                      }}
-                      onStartDrag={(id) => {
-                        void startShelfDrag(id).catch((e) => showNotice(String(e)));
-                      }}
-                      onReveal={(id) => {
-                        void revealShelfItem(id).catch((e) => showNotice(String(e)));
-                      }}
-                      onCopyPath={(path) => {
-                        void navigator.clipboard.writeText(path);
-                        showNotice("File path copied");
-                      }}
-                      onRemove={(id) => {
-                        void removeShelfItem(id).then(setShelfItems);
-                      }}
-                      onClear={() => {
-                        void clearShelfItems().then((next) => {
-                          setShelfItems(next);
-                          showNotice("Shelf cleared");
-                        });
-                      }}
-                    />
-                  )}
-                  {activeTab === "note" && (
-                    <NoteTab
-                      folders={noteFolders}
-                      activeNote={activeNote}
-                      reminders={reminders}
-                      timer={timer}
-                      onSelectFolder={(folderId) => {
-                        void loadFolderNote(folderId).then(setActiveNote);
-                      }}
-                      onCreateFolder={(name) => {
-                        void createNoteFolder(name)
-                          .then((nextFolders) => {
+                  <Suspense fallback={<TabLoadingFallback />}>
+                    {activeTab === "home" && (
+                      <HomeTab
+                        media={media}
+                        audio={audio}
+                        telemetry={telemetry}
+                        netDownHistory={netDownHistory}
+                        netUpHistory={netUpHistory}
+                        pinnedApps={pinnedApps}
+                        accentHex={accentHex}
+                        livePositionSecs={livePosSecs}
+                        activeLyric={activeLyric}
+                        showNetworkSpeed={settings.showNetworkSpeed}
+                        isRecording={recording.active}
+                        onMediaCommand={handleMediaCommand}
+                        onSeekMedia={handleSeekMedia}
+                        onSetVolume={(pct) => {
+                          setAudio((prev) => ({
+                            ...prev,
+                            volumePercent: pct,
+                            muted: pct === 0 ? prev.muted : false,
+                          }));
+                          setAudioVolume(pct);
+                        }}
+                        onToggleMute={() => {
+                          setAudio((prev) => ({ ...prev, muted: !prev.muted }));
+                          toggleAudioMute();
+                        }}
+                        onSelectAudioDevice={(id) => setAudioDevice(id)}
+                        onQuickAction={handleQuickAction}
+                        onPinApp={() => {
+                          void pickAndPinApp().then((apps) => setPinnedApps(apps));
+                        }}
+                        onLaunchApp={(id) => {
+                          void launchPinnedApp(id).catch((e) => showNotice(String(e)));
+                        }}
+                        onRemoveApp={(id) => {
+                          void removePinnedApp(id).then((apps) => {
+                            setPinnedApps(apps);
+                            showNotice("App unpinned");
+                          });
+                        }}
+                      />
+                    )}
+                    {activeTab === "clipboard" && (
+                      <ClipboardTab
+                        items={clipboard}
+                        onPaste={handlePasteText}
+                        onPasteImage={handlePasteImage}
+                        onTogglePin={(id) => {
+                          void toggleClipboardPin(id).then(setClipboard);
+                        }}
+                        onDelete={(id) => {
+                          void deleteClipboardItem(id).then(setClipboard);
+                        }}
+                        onClearUnpinned={() => {
+                          void clearUnpinnedClipboard().then((next) => {
+                            setClipboard(next);
+                            showNotice("Cleared unpinned history");
+                          });
+                        }}
+                      />
+                    )}
+                    {activeTab === "shelf" && (
+                      <ShelfTab
+                        items={shelfItems}
+                        dragHover={shelfDragHover}
+                        onPickFiles={() => {
+                          void pickAndAddShelfFiles()
+                            .then(setShelfItems)
+                            .catch((e) => showNotice(String(e)));
+                        }}
+                        onStartDrag={(id) => {
+                          void startShelfDrag(id).catch((e) => showNotice(String(e)));
+                        }}
+                        onReveal={(id) => {
+                          void revealShelfItem(id).catch((e) => showNotice(String(e)));
+                        }}
+                        onCopyPath={(path) => {
+                          void copyPlainText(path)
+                            .then(() => showNotice("File path copied"))
+                            .catch((e) => showNotice(String(e)));
+                        }}
+                        onRemove={(id) => {
+                          void removeShelfItem(id).then(setShelfItems);
+                        }}
+                        onClear={() => {
+                          void clearShelfItems().then((next) => {
+                            setShelfItems(next);
+                            showNotice("Shelf cleared");
+                          });
+                        }}
+                      />
+                    )}
+                    {activeTab === "note" && (
+                      <NoteTab
+                        folders={noteFolders}
+                        activeNote={activeNote}
+                        reminders={reminders}
+                        timer={timer}
+                        onSelectFolder={(folderId) => {
+                          void loadFolderNote(folderId).then(setActiveNote);
+                        }}
+                        onCreateFolder={(name) => {
+                          void createNoteFolder(name)
+                            .then((nextFolders) => {
+                              setNoteFolders(nextFolders);
+                              const created = nextFolders.find(
+                                (f) => f.name.toLowerCase() === name.toLowerCase()
+                              );
+                              if (created) {
+                                void loadFolderNote(created.id).then(setActiveNote);
+                              }
+                            })
+                            .catch((e) => showNotice(String(e)));
+                        }}
+                        onDeleteFolder={(folderId) => {
+                          void deleteNoteFolder(folderId).then((nextFolders) => {
                             setNoteFolders(nextFolders);
-                            const created = nextFolders.find(
-                              (f) => f.name.toLowerCase() === name.toLowerCase()
-                            );
-                            if (created) {
-                              void loadFolderNote(created.id).then(setActiveNote);
+                            if (activeNote?.folderId === folderId && nextFolders[0]) {
+                              void loadFolderNote(nextFolders[0].id).then(setActiveNote);
                             }
-                          })
-                          .catch((e) => showNotice(String(e)));
-                      }}
-                      onDeleteFolder={(folderId) => {
-                        void deleteNoteFolder(folderId).then((nextFolders) => {
-                          setNoteFolders(nextFolders);
-                          if (activeNote?.folderId === folderId && nextFolders[0]) {
-                            void loadFolderNote(nextFolders[0].id).then(setActiveNote);
+                          });
+                        }}
+                        onSaveNote={(id, titleText, contentText) => {
+                          void saveNote(id, titleText, contentText).then(setActiveNote);
+                        }}
+                        onTimerStart={() => {
+                          void timerStart().then(setTimer);
+                        }}
+                        onTimerPause={() => {
+                          void timerPause().then(setTimer);
+                        }}
+                        onTimerAddMinute={(mins) => {
+                          void timerAddMinute(mins).then(setTimer);
+                        }}
+                        onTimerReset={() => {
+                          setAlertBanner(null);
+                          void timerReset().then(setTimer);
+                        }}
+                        onTimerSetPreset={(mins) => {
+                          setAlertBanner(null);
+                          void timerSetPreset(mins).then(setTimer);
+                        }}
+                        onCreateReminder={async (input) => {
+                          try {
+                            const next = await createNaturalReminder(input);
+                            setReminders(next);
+                            showNotice("Reminder scheduled");
+                            return true;
+                          } catch (err) {
+                            showNotice(err instanceof Error ? err.message : String(err));
+                            return false;
                           }
-                        });
-                      }}
-                      onSaveNote={(id, titleText, contentText) => {
-                        void saveNote(id, titleText, contentText).then(setActiveNote);
-                      }}
-                      onTimerStart={() => {
-                        void timerStart().then(setTimer);
-                      }}
-                      onTimerPause={() => {
-                        void timerPause().then(setTimer);
-                      }}
-                      onTimerAddMinute={(mins) => {
-                        void timerAddMinute(mins).then(setTimer);
-                      }}
-                      onTimerReset={() => {
-                        setAlertBanner(null);
-                        void timerReset().then(setTimer);
-                      }}
-                      onTimerSetPreset={(mins) => {
-                        setAlertBanner(null);
-                        void timerSetPreset(mins).then(setTimer);
-                      }}
-                      onCreateReminder={async (input) => {
-                        try {
-                          const next = await createNaturalReminder(input);
-                          setReminders(next);
-                          showNotice("Reminder scheduled");
-                          return true;
-                        } catch (err) {
-                          showNotice(err instanceof Error ? err.message : String(err));
-                          return false;
-                        }
-                      }}
-                      onToggleReminder={(id, completed) => {
-                        setAlertBanner(null);
-                        void toggleReminderDone(id, completed).then(setReminders);
-                      }}
-                      onSnoozeReminder={(id, mins) => {
-                        setAlertBanner(null);
-                        void snoozeReminder(id, mins).then((next) => {
-                          setReminders(next);
-                          showNotice(`Snoozed +${mins}m`);
-                        });
-                      }}
-                      onDeleteReminder={(id) => {
-                        void deleteReminder(id).then(setReminders);
-                      }}
-                      onNotice={showNotice}
-                    />
-                  )}
-                  {activeTab === "textTools" && (
-                    <TextToolsTab
-                      latestClipText={clipboard[0]?.contentText ?? null}
-                      onPasteIntoActive={handlePasteText}
-                      onNotice={showNotice}
-                    />
-                  )}
-                  {activeTab === "aiChat" && (
-                    <AiChatTab
-                      streamingThreadId={streamingThreadId}
-                      streamingText={streamingText}
-                      latestClipboard={clipboard[0] ?? null}
-                      onStartStreaming={(tid) => {
-                        setStreamingThreadId(tid);
-                        setStreamingText("");
-                      }}
-                      onNotice={showNotice}
-                    />
-                  )}
-                  {activeTab === "weather" && (
-                    <WeatherTab
-                      weather={weather}
-                      onWeatherChange={setWeather}
-                      onNotice={showNotice}
-                    />
-                  )}
-                  {activeTab === "toggles" && <TogglesTab onNotice={showNotice} />}
-                  {activeTab === "settings" && (
-                    <SettingsTab
-                      settings={settings}
-                      monitors={monitors}
-                      updateInfo={updateInfo}
-                      checkingUpdate={checkingUpdate}
-                      updateProgress={updateProgress}
-                      onChange={handleSettingsChange}
-                      onCheckUpdate={handleCheckUpdate}
-                      onInstallUpdate={handleInstallUpdate}
-                      onQuit={quitApp}
-                    />
-                  )}
+                        }}
+                        onToggleReminder={(id, completed) => {
+                          setAlertBanner(null);
+                          void toggleReminderDone(id, completed).then(setReminders);
+                        }}
+                        onSnoozeReminder={(id, mins) => {
+                          setAlertBanner(null);
+                          void snoozeReminder(id, mins).then((next) => {
+                            setReminders(next);
+                            showNotice(`Snoozed +${mins}m`);
+                          });
+                        }}
+                        onDeleteReminder={(id) => {
+                          void deleteReminder(id).then(setReminders);
+                        }}
+                        onNotice={showNotice}
+                      />
+                    )}
+                    {activeTab === "textTools" && (
+                      <TextToolsTab
+                        latestClipText={clipboard[0]?.contentText ?? null}
+                        onPasteIntoActive={handlePasteText}
+                        onNotice={showNotice}
+                      />
+                    )}
+                    {activeTab === "aiChat" && (
+                      <AiChatTab
+                        streamingThreadId={streamingThreadId}
+                        streamingText={streamingText}
+                        latestClipboard={clipboard[0] ?? null}
+                        onStartStreaming={(tid) => {
+                          setStreamingThreadId(tid);
+                          setStreamingText("");
+                        }}
+                        onNotice={showNotice}
+                      />
+                    )}
+                    {activeTab === "weather" && (
+                      <WeatherTab
+                        weather={weather}
+                        onWeatherChange={setWeather}
+                        onNotice={showNotice}
+                      />
+                    )}
+                    {activeTab === "toggles" && <TogglesTab onNotice={showNotice} />}
+                    {activeTab === "settings" && (
+                      <SettingsTab
+                        settings={settings}
+                        monitors={monitors}
+                        updateInfo={updateInfo}
+                        checkingUpdate={checkingUpdate}
+                        updateProgress={updateProgress}
+                        onChange={handleSettingsChange}
+                        onCheckUpdate={handleCheckUpdate}
+                        onInstallUpdate={handleInstallUpdate}
+                        onQuit={quitApp}
+                      />
+                    )}
+                  </Suspense>
                 </main>
 
-                <CommandBarModal
-                  open={commandOpen}
-                  onClose={() => {
-                    setCommandOpen(false);
-                    setTypingFocus(false);
-                  }}
-                  onExecuteSlash={handleSlashCommand}
-                  onNotice={showNotice}
-                />
+                {commandOpen && (
+                  <Suspense fallback={null}>
+                    <CommandBarModal
+                      open={commandOpen}
+                      onClose={() => {
+                        setCommandOpen(false);
+                        setTypingFocus(false);
+                      }}
+                      onExecuteSlash={handleSlashCommand}
+                      onNotice={showNotice}
+                    />
+                  </Suspense>
+                )}
 
                 {notice && (
                   <div
+                    role="status"
+                    aria-live="polite"
                     className="tab-enter pointer-events-none absolute right-4 bottom-3 z-20 rounded-full px-3 py-1 text-[11px] font-medium shadow-lg"
                     style={{
-                      backgroundColor: "var(--island-surface-active)",
+                      backgroundColor: "var(--island-popover)",
                       color: "var(--island-text-primary)",
                       border: "1px solid var(--island-hairline)",
                     }}

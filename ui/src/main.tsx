@@ -1,8 +1,11 @@
-import { StrictMode } from "react";
+import { StrictMode, Suspense, lazy } from "react";
 import { createRoot } from "react-dom/client";
 import "./styles/tokens.css";
 import { App } from "./App";
-import { CaptureOverlay } from "./components/CaptureOverlay";
+
+const CaptureOverlay = lazy(() =>
+  import("./components/CaptureOverlay").then((m) => ({ default: m.CaptureOverlay }))
+);
 
 const params = new URLSearchParams(window.location.search);
 const isCaptureMode = params.get("mode") === "capture";
@@ -10,6 +13,14 @@ const isCaptureMode = params.get("mode") === "capture";
 const rootEl = document.getElementById("root");
 if (rootEl) {
   createRoot(rootEl).render(
-    <StrictMode>{isCaptureMode ? <CaptureOverlay /> : <App />}</StrictMode>
+    <StrictMode>
+      {isCaptureMode ? (
+        <Suspense fallback={null}>
+          <CaptureOverlay />
+        </Suspense>
+      ) : (
+        <App />
+      )}
+    </StrictMode>
   );
 }

@@ -45,7 +45,8 @@ struct FrozenMonitor {
     dpi_scale: f32,
     /// Lossless top-down 32-bit BGRA pixels of the frozen monitor.
     bgra: Vec<u8>,
-    image_data_url: String,
+    /// Fast-encoded binary PNG served once over raw IPC (`get_capture_image`) and freed immediately.
+    png_bytes: Option<Vec<u8>>,
 }
 
 #[derive(Debug)]
@@ -100,7 +101,7 @@ impl CaptureManager {
 
         // 2. Grab exact physical monitor rect via Win32 GDI BitBlt.
         let (left, top, width, height) = active_monitor_rect(preferred_monitor.as_deref());
-        let bgra = match capture_rect_bgra(left, top, width, height) {
+        let mut bgra = match capture_rect_bgra(left, top, width, height) {
             Ok(buf) => buf,
             Err(err) => {
                 restore_island_after_capture(app, overlay_state);
@@ -113,8 +114,8 @@ impl CaptureManager {
             .and_then(|w| w.scale_factor().ok())
             .map_or(1.0, |f| f as f32);
 
-        let image_data_url = match encode_bgra_to_fast_png_data_url(width, height, &bgra) {
-            Ok(url) => url,
+        let png_bytes = match encode_bgra_to_fast_png_bytes(width, height, &mut bgra) {
+            Ok(bytes) => bytes,
             Err(err) => {
                 restore_island_after_capture(app, overlay_state);
                 return Err(err);
@@ -130,7 +131,7 @@ impl CaptureManager {
                 height,
                 dpi_scale,
                 bgra,
-                image_data_url,
+                png_bytes: Some(png_bytes),
             });
         }
 
@@ -161,9 +162,27 @@ impl CaptureManager {
             monitor_left: frozen.monitor_left,
             monitor_top: frozen.monitor_top,
             dpi_scale: frozen.dpi_scale,
-            image_data_url: frozen.image_data_url.clone(),
+            // Image bytes are streamed separately as raw binary via `get_capture_image` to avoid
+            // duplicating a 10+ MB base64 string across JSON IPC.
+            image_data_url: String::new(),
             recent_swatches,
         })
+    }
+
+    /// Takes ownership of the pre-encoded frozen monitor PNG bytes for raw binary IPC transfer.
+    pub fn take_png_bytes(&self) -> Result<Vec<u8>, String> {
+        let mut guard = self
+            .frozen
+            .lock()
+            .map_err(|_| "capture state lock poisoned".to_owned())?;
+        let Some(frozen) = guard.as_mut() else {
+            return Err("no active capture session".into());
+        };
+        if let Some(bytes) = frozen.png_bytes.take() {
+            return Ok(bytes);
+        }
+        // Fallback if overlay reloaded mid-session: re-encode in-place from retained BGRA pixels.
+        encode_bgra_to_fast_png_bytes(frozen.width, frozen.height, &mut frozen.bgra)
     }
 
     /// Closes the capture overlay, frees the frozen BGRA frame, and restores the Dynamic Island.
@@ -173,6 +192,7 @@ impl CaptureManager {
         }
         close_capture_overlay_window(app);
         restore_island_after_capture(app, overlay_state);
+        crate::window::trim_process_working_set();
     }
 
     /// Runs built-in offline Windows OCR on a selected region of the frozen monitor snapshot.
@@ -614,27 +634,32 @@ fn restore_island_after_capture(app: &AppHandle, overlay_state: &SharedOverlaySt
     }
 }
 
-fn encode_bgra_to_fast_png_data_url(
+/// Encodes top-down 32-bit BGRA pixels into a fast PNG byte buffer with zero intermediate
+/// RGBA copy by swizzling R/B channels in-place for the duration of encoding.
+fn encode_bgra_to_fast_png_bytes(
     width: u32,
     height: u32,
-    bgra: &[u8],
-) -> Result<String, String> {
-    let mut rgba = Vec::with_capacity(bgra.len());
-    for px in bgra.chunks_exact(4) {
-        rgba.push(px[2]);
-        rgba.push(px[1]);
-        rgba.push(px[0]);
-        rgba.push(255);
+    bgra: &mut [u8],
+) -> Result<Vec<u8>, String> {
+    for px in bgra.chunks_exact_mut(4) {
+        px.swap(0, 2);
+        px[3] = 255;
     }
 
     let mut png_buf = Cursor::new(Vec::with_capacity(bgra.len() / 6));
-    let encoder =
-        PngEncoder::new_with_quality(&mut png_buf, CompressionType::Fast, FilterType::Sub);
-    encoder
-        .write_image(&rgba, width, height, ColorType::Rgba8.into())
-        .map_err(|e| format!("PNG encoding failed: {e}"))?;
-    let b64 = BASE64.encode(png_buf.into_inner());
-    Ok(format!("data:image/png;base64,{b64}"))
+    let encode_res = {
+        let encoder =
+            PngEncoder::new_with_quality(&mut png_buf, CompressionType::Fast, FilterType::Sub);
+        encoder.write_image(bgra, width, height, ColorType::Rgba8.into())
+    };
+
+    // Restore original BGRA channel order for downstream OCR, QR, and color picker reads.
+    for px in bgra.chunks_exact_mut(4) {
+        px.swap(0, 2);
+    }
+
+    encode_res.map_err(|e| format!("PNG encoding failed: {e}"))?;
+    Ok(png_buf.into_inner())
 }
 
 fn decode_png_data_url(data_url: &str) -> Result<(Vec<u8>, u32, u32, Vec<u8>), String> {

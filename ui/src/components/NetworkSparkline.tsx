@@ -48,7 +48,7 @@ function buildSeriesPaths(
 
 /**
  * Pure SVG dual-channel hardware oscilloscope trace for real-time Download (sky) and Upload (emerald).
- * Zero canvas loop — re-renders strictly on 1 Hz telemetry ticks.
+ * Uses theme-aware CSS tokens so it remains crisp across OLED Black, Liquid Glass, and Daylight.
  */
 export const NetworkSparkline = memo(function NetworkSparkline({
   downHistory,
@@ -83,12 +83,12 @@ export const NetworkSparkline = memo(function NetworkSparkline({
     >
       <defs>
         <linearGradient id={downGradId} x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor="#38bdf8" stopOpacity="0.34" />
-          <stop offset="100%" stopColor="#38bdf8" stopOpacity="0.02" />
+          <stop offset="0%" stopColor="var(--island-accent-sky)" stopOpacity="0.34" />
+          <stop offset="100%" stopColor="var(--island-accent-sky)" stopOpacity="0.02" />
         </linearGradient>
         <linearGradient id={upGradId} x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor="#34d399" stopOpacity="0.28" />
-          <stop offset="100%" stopColor="#34d399" stopOpacity="0.01" />
+          <stop offset="0%" stopColor="var(--island-accent-emerald)" stopOpacity="0.28" />
+          <stop offset="100%" stopColor="var(--island-accent-emerald)" stopOpacity="0.01" />
         </linearGradient>
       </defs>
 
@@ -98,7 +98,7 @@ export const NetworkSparkline = memo(function NetworkSparkline({
         y1={(height * 0.5).toFixed(1)}
         x2={width}
         y2={(height * 0.5).toFixed(1)}
-        stroke="rgba(255,255,255,0.06)"
+        stroke="var(--island-hairline)"
         strokeWidth="0.75"
         strokeDasharray="2 3"
       />
@@ -109,16 +109,16 @@ export const NetworkSparkline = memo(function NetworkSparkline({
       <path
         d={up.line}
         fill="none"
-        stroke="#34d399"
+        stroke="var(--island-accent-emerald)"
         strokeWidth="1.25"
         strokeLinecap="round"
         strokeLinejoin="round"
-        opacity="0.88"
+        opacity="0.9"
       />
       <path
         d={down.line}
         fill="none"
-        stroke="#38bdf8"
+        stroke="var(--island-accent-sky)"
         strokeWidth="1.5"
         strokeLinecap="round"
         strokeLinejoin="round"

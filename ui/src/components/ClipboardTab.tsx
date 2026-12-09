@@ -135,11 +135,21 @@ export function ClipboardTab({
                       <img
                         src={item.imageDataUrl}
                         alt={item.contentText}
-                        className="h-11 w-[74px] shrink-0 rounded-[8px] border border-white/12 bg-black/40 object-cover"
+                        className="h-11 w-[74px] shrink-0 rounded-[8px] object-cover"
+                        style={{
+                          border: "1px solid var(--island-hairline)",
+                          backgroundColor: "var(--island-trough)",
+                        }}
                         draggable={false}
                       />
                       <div className="min-w-0 flex-1">
-                        <div className="inline-flex items-center gap-1 rounded bg-emerald-500/15 px-1.5 py-[1px] text-[9.5px] font-bold text-emerald-300 uppercase">
+                        <div
+                          className="inline-flex items-center gap-1 rounded px-1.5 py-[1px] text-[10.5px] font-bold uppercase"
+                          style={{
+                            backgroundColor: "var(--island-badge-ok-bg)",
+                            color: "var(--island-badge-ok-fg)",
+                          }}
+                        >
                           <ImageIcon className="h-2.5 w-2.5" />
                           Image
                         </div>
@@ -151,10 +161,18 @@ export function ClipboardTab({
                   ) : (
                     <>
                       {tag === "url" && (
-                        <Link2 className="h-3.5 w-3.5 shrink-0 text-sky-400" strokeWidth={1.85} />
+                        <Link2
+                          className="h-3.5 w-3.5 shrink-0"
+                          style={{ color: "var(--island-accent-sky)" }}
+                          strokeWidth={1.85}
+                        />
                       )}
                       {tag === "code" && (
-                        <Code2 className="h-3.5 w-3.5 shrink-0 text-violet-400" strokeWidth={1.85} />
+                        <Code2
+                          className="h-3.5 w-3.5 shrink-0"
+                          style={{ color: "var(--island-accent-violet)" }}
+                          strokeWidth={1.85}
+                        />
                       )}
                       <div
                         className={`line-clamp-2 min-w-0 break-words text-[12px] leading-snug text-[var(--island-text-primary)] ${
@@ -174,21 +192,23 @@ export function ClipboardTab({
                   <button
                     type="button"
                     onClick={() => onTogglePin(item.id)}
-                    className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-md transition-all hover:bg-[var(--island-surface-active)]"
+                    className="island-focus-ring flex h-6 w-6 cursor-pointer items-center justify-center rounded-md transition-all hover:bg-[var(--island-surface-active)]"
                     style={{
                       color: item.pinned
                         ? "var(--island-warn)"
                         : "var(--island-text-muted)",
                     }}
                     title={item.pinned ? "Unpin" : "Pin"}
+                    aria-label={item.pinned ? "Unpin clipboard entry" : "Pin clipboard entry"}
                   >
                     <Pin className="h-3.5 w-3.5" strokeWidth={1.85} />
                   </button>
                   <button
                     type="button"
                     onClick={() => onDelete(item.id)}
-                    className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-md text-[var(--island-text-muted)] opacity-55 transition-all hover:bg-[var(--island-surface-active)] hover:text-[var(--island-danger)] hover:opacity-100"
+                    className="island-focus-ring flex h-6 w-6 cursor-pointer items-center justify-center rounded-md text-[var(--island-text-muted)] opacity-65 transition-all hover:bg-[var(--island-surface-active)] hover:text-[var(--island-danger)] hover:opacity-100"
                     title="Delete"
+                    aria-label="Delete clipboard entry"
                   >
                     <Trash2 className="h-3.5 w-3.5" strokeWidth={1.85} />
                   </button>

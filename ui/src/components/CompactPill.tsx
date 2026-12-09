@@ -10,9 +10,12 @@ import {
   Disc3,
   Inbox,
   Mic,
+  Pause,
+  Play,
   ShieldCheck,
   Square,
 } from "lucide-react";
+import { memo } from "react";
 import type {
   Activity,
   CharacterStyle,
@@ -34,8 +37,10 @@ interface CompactPillProps {
   shelfCount: number;
   showNetworkSpeed: boolean;
   oledDimmed: boolean;
+  paused?: boolean;
   pixelShift: { x: number; y: number };
   onStopRecording: () => void;
+  onTogglePlayPause?: () => void;
 }
 
 function formatPillClock(secs: number): string {
@@ -53,7 +58,7 @@ function formatCompactNet(bps: number): string {
   return bps > 0 ? `${bps}B` : "0K";
 }
 
-export function CompactPill({
+export const CompactPill = memo(function CompactPill({
   activity,
   media,
   telemetry,
@@ -65,8 +70,10 @@ export function CompactPill({
   shelfCount,
   showNetworkSpeed,
   oledDimmed,
+  paused = false,
   pixelShift,
   onStopRecording,
+  onTogglePlayPause,
 }: CompactPillProps) {
   const shiftStyle: React.CSSProperties = {
     transform: `translate3d(${pixelShift.x}px, ${pixelShift.y}px, 0)`,
@@ -78,15 +85,31 @@ export function CompactPill({
   if (activity.kind === "screenRecording") {
     return (
       <div
-        className="flex h-full w-full items-center justify-between gap-2.5 px-3.5"
+        key="pill-recording"
+        className="pill-swap-enter flex h-full w-full items-center justify-between gap-2.5 px-3.5"
         style={shiftStyle}
       >
         <div className="flex items-center gap-2">
-          <span className="h-2.5 w-2.5 animate-pulse rounded-full bg-rose-500 shadow-[0_0_8px_#f43f5e]" />
-          <span className="font-mono-tabular text-[12.5px] font-bold text-rose-300">
+          <span
+            className="h-2.5 w-2.5 animate-pulse rounded-full"
+            style={{
+              backgroundColor: "var(--island-danger)",
+              boxShadow: "0 0 8px var(--island-danger)",
+            }}
+          />
+          <span
+            className="font-mono-tabular text-[12.5px] font-bold"
+            style={{ color: "var(--island-badge-danger-fg)" }}
+          >
             {formatPillClock(activity.elapsedSecs)}
           </span>
-          <span className="rounded bg-white/10 px-1.5 py-[1px] text-[9.5px] font-bold text-white/80">
+          <span
+            className="rounded px-1.5 py-[1px] text-[10.5px] font-bold"
+            style={{
+              backgroundColor: "var(--island-surface-active)",
+              color: "var(--island-text-primary)",
+            }}
+          >
             {activity.format}
           </span>
         </div>
@@ -96,7 +119,13 @@ export function CompactPill({
             e.stopPropagation();
             onStopRecording();
           }}
-          className="inline-flex cursor-pointer items-center gap-1 rounded-full bg-rose-500/25 px-2.5 py-0.5 text-[10.5px] font-bold text-rose-200 transition-colors hover:bg-rose-500/40"
+          className="island-focus-ring inline-flex cursor-pointer items-center gap-1 rounded-full px-2.5 py-0.5 text-[10.5px] font-bold transition-opacity hover:opacity-85"
+          style={{
+            backgroundColor: "var(--island-badge-danger-bg)",
+            border: "1px solid var(--island-badge-danger-border)",
+            color: "var(--island-badge-danger-fg)",
+          }}
+          aria-label="Stop screen recording"
         >
           <Square className="h-2.5 w-2.5 fill-current" />
           Stop
@@ -109,18 +138,34 @@ export function CompactPill({
   if (activity.kind === "timerAlert") {
     return (
       <div
-        className="flex h-full w-full items-center justify-between gap-2.5 px-3.5"
+        key="pill-alert"
+        className="pill-swap-enter flex h-full w-full items-center justify-between gap-2.5 px-3.5"
         style={shiftStyle}
       >
         <div className="flex min-w-0 items-center gap-2">
-          <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-amber-400/20 text-amber-400">
+          <span
+            className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full"
+            style={{
+              backgroundColor: "var(--island-badge-warn-bg)",
+              color: "var(--island-warn)",
+            }}
+          >
             <BellRing className="h-3 w-3" strokeWidth={2.2} />
           </span>
-          <span className="truncate text-[12px] font-semibold text-amber-300">
+          <span
+            className="truncate text-[12px] font-semibold"
+            style={{ color: "var(--island-badge-warn-fg)" }}
+          >
             {activity.label}
           </span>
         </div>
-        <span className="shrink-0 rounded-full bg-amber-400/18 px-2 py-0.5 text-[10px] font-semibold text-amber-300">
+        <span
+          className="shrink-0 rounded-full px-2 py-0.5 text-[10.5px] font-semibold"
+          style={{
+            backgroundColor: "var(--island-badge-warn-bg)",
+            color: "var(--island-badge-warn-fg)",
+          }}
+        >
           Due
         </span>
       </div>
@@ -137,7 +182,8 @@ export function CompactPill({
         : 0;
     return (
       <div
-        className="flex h-full w-full items-center justify-between gap-2.5 px-3.5"
+        key="pill-timer"
+        className="pill-swap-enter flex h-full w-full items-center justify-between gap-2.5 px-3.5"
         style={shiftStyle}
       >
         <div className="flex items-center gap-2">
@@ -147,7 +193,7 @@ export function CompactPill({
               cy="8"
               r={r}
               fill="none"
-              stroke="rgba(255,255,255,0.16)"
+              stroke="var(--island-track)"
               strokeWidth="2"
             />
             <circle
@@ -162,7 +208,10 @@ export function CompactPill({
               strokeDashoffset={circ * (1 - frac)}
             />
           </svg>
-          <span className="font-mono-tabular text-[12.5px] font-bold text-amber-300">
+          <span
+            className="font-mono-tabular text-[12.5px] font-bold"
+            style={{ color: "var(--island-badge-warn-fg)" }}
+          >
             {formatPillClock(activity.remainingSecs)}
           </span>
         </div>
@@ -177,11 +226,18 @@ export function CompactPill({
   if (activity.kind === "download") {
     return (
       <div
-        className="flex h-full w-full items-center justify-between gap-2.5 px-3.5"
+        key="pill-download"
+        className="pill-swap-enter flex h-full w-full items-center justify-between gap-2.5 px-3.5"
         style={shiftStyle}
       >
         <div className="flex min-w-0 items-center gap-2">
-          <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-sky-500/20 text-sky-400">
+          <span
+            className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full"
+            style={{
+              backgroundColor: "var(--island-badge-info-bg)",
+              color: "var(--island-accent-sky)",
+            }}
+          >
             <ArrowDownToLine className="h-3 w-3" strokeWidth={2.2} />
           </span>
           <span className="truncate text-[12px] font-semibold text-[var(--island-text-primary)]">
@@ -200,7 +256,8 @@ export function CompactPill({
   if (activity.kind === "agentAttention") {
     return (
       <div
-        className="flex h-full w-full items-center justify-between gap-2.5 px-3.5"
+        key="pill-agent"
+        className="pill-swap-enter flex h-full w-full items-center justify-between gap-2.5 px-3.5"
         style={shiftStyle}
       >
         <div className="flex min-w-0 items-center gap-2">
@@ -208,8 +265,8 @@ export function CompactPill({
             className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full"
             style={{
               backgroundColor: activity.waitingApproval
-                ? "rgba(251, 191, 36, 0.22)"
-                : "rgba(52, 211, 153, 0.2)",
+                ? "var(--island-badge-warn-bg)"
+                : "var(--island-badge-ok-bg)",
               color: activity.waitingApproval ? "var(--island-warn)" : "var(--island-ok)",
             }}
           >
@@ -223,7 +280,7 @@ export function CompactPill({
           className="truncate text-[11px] font-medium"
           style={{
             color: activity.waitingApproval
-              ? "var(--island-warn)"
+              ? "var(--island-badge-warn-fg)"
               : "var(--island-text-secondary)",
           }}
         >
@@ -239,7 +296,8 @@ export function CompactPill({
     const isBoth = activity.source === "both";
     return (
       <div
-        className="flex h-full w-full items-center justify-between gap-2.5 px-3.5"
+        key="pill-privacy"
+        className="pill-swap-enter flex h-full w-full items-center justify-between gap-2.5 px-3.5"
         style={shiftStyle}
       >
         <div className="flex min-w-0 items-center gap-2">
@@ -247,9 +305,9 @@ export function CompactPill({
             className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full"
             style={{
               backgroundColor: isCam
-                ? "rgba(52, 211, 153, 0.2)"
-                : "rgba(251, 146, 60, 0.22)",
-              color: isCam ? "#34d399" : "#fb923c",
+                ? "var(--island-badge-ok-bg)"
+                : "color-mix(in srgb, var(--island-accent-orange) 18%, transparent)",
+              color: isCam ? "var(--island-ok)" : "var(--island-accent-orange)",
             }}
           >
             {isCam ? (
@@ -269,36 +327,62 @@ export function CompactPill({
     );
   }
 
-  // 4. Music playing (with optional synced lyric line)
+  // 4. Music playing (with optional synced lyric line + quick hover pause toggle)
   const isPlaying = media.status === "playing";
   const hasMedia = isPlaying && (media.title.length > 0 || media.artist.length > 0);
   if (hasMedia) {
+    const labelText = activeLyric ?? (media.title || media.artist);
     return (
       <div
-        className="flex h-full w-full items-center justify-between gap-2.5 px-3.5"
+        key="pill-media"
+        className="pill-swap-enter group flex h-full w-full items-center justify-between gap-2.5 px-3.5"
         style={shiftStyle}
       >
-        <div className="flex min-w-0 items-center gap-2">
+        <div className="flex min-w-0 flex-1 items-center gap-2">
           {media.artworkDataUrl ? (
             <img
               src={media.artworkDataUrl}
               alt=""
-              className="h-5 w-5 shrink-0 rounded-[5px] object-cover ring-1 ring-white/15"
+              className="h-5 w-5 shrink-0 rounded-[5px] object-cover"
+              style={{ border: "1px solid var(--island-hairline)" }}
             />
           ) : (
             <div
               className="flex h-5 w-5 shrink-0 items-center justify-center rounded-[5px]"
-              style={{ backgroundColor: `${accentHex}28`, color: accentHex }}
+              style={{ backgroundColor: `${accentHex}26`, color: accentHex }}
             >
               <Disc3 className="h-3.5 w-3.5" strokeWidth={2} />
             </div>
           )}
-          <span className="truncate text-[12px] font-semibold tracking-[-0.01em] text-[var(--island-text-primary)]">
-            {activeLyric ?? (media.title || media.artist)}
+          <span
+            className={`min-w-0 flex-1 truncate text-[12px] font-semibold tracking-[-0.01em] text-[var(--island-text-primary)] ${
+              labelText.length > 22 ? "pill-fade-mask" : ""
+            }`}
+          >
+            {labelText}
           </span>
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
+          {media.canPlayPause && onTogglePlayPause && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onTogglePlayPause();
+              }}
+              className="island-focus-ring flex h-5 w-5 cursor-pointer items-center justify-center rounded-full opacity-0 transition-opacity duration-150 group-hover:opacity-100 hover:bg-[var(--island-surface-hover)]"
+              style={{ color: "var(--island-text-primary)" }}
+              title={isPlaying ? "Pause" : "Play"}
+              aria-label={isPlaying ? "Pause playback" : "Resume playback"}
+            >
+              {isPlaying ? (
+                <Pause className="h-3 w-3 fill-current" />
+              ) : (
+                <Play className="h-3 w-3 translate-x-[0.5px] fill-current" />
+              )}
+            </button>
+          )}
           <span className="font-mono-tabular text-[11px] text-[var(--island-text-secondary)]">
             {telemetry.timeShort}
           </span>
@@ -311,10 +395,10 @@ export function CompactPill({
             ].map((bar, idx) => (
               <span
                 key={idx}
-                className="eq-bar-anim w-[2.5px] rounded-full"
+                className={paused ? "w-[2.5px] rounded-full" : "eq-bar-anim w-[2.5px] rounded-full"}
                 style={
                   {
-                    height: "12px",
+                    height: paused ? "7px" : "12px",
                     backgroundColor: accentHex,
                     "--eq-dur": bar.dur,
                     "--eq-delay": bar.delay,
@@ -331,12 +415,13 @@ export function CompactPill({
   // 5. Idle / Time & Charge (+ optional VPN badge or Cat companion)
   return (
     <div
-      className="flex h-full w-full items-center justify-between gap-3 px-4"
+      key="pill-idle"
+      className="pill-swap-enter flex h-full w-full items-center justify-between gap-3 px-4"
       style={shiftStyle}
     >
       <div className="flex shrink-0 items-center gap-2 whitespace-nowrap">
         {character === "cat" ? (
-          <PillCharacter isPlaying={false} hovered={hovered} />
+          <PillCharacter isPlaying={false} hovered={hovered} paused={paused} />
         ) : activity.kind === "vpn" ? (
           <ShieldCheck className="h-3.5 w-3.5 text-[var(--island-ok)]" strokeWidth={2} />
         ) : (
@@ -358,11 +443,17 @@ export function CompactPill({
       <div className="flex shrink-0 items-center gap-2 whitespace-nowrap text-[11px] text-[var(--island-text-secondary)]">
         {showNetworkSpeed && (
           <span className="font-mono-tabular inline-flex items-center gap-1.5 text-[10.5px]">
-            <span className="inline-flex items-center gap-0.5 text-sky-400">
+            <span
+              className="inline-flex items-center gap-0.5"
+              style={{ color: "var(--island-accent-sky)" }}
+            >
               <ArrowDown className="h-2.5 w-2.5" strokeWidth={2.4} />
               {formatCompactNet(telemetry.netDownBps)}
             </span>
-            <span className="inline-flex items-center gap-0.5 text-emerald-400">
+            <span
+              className="inline-flex items-center gap-0.5"
+              style={{ color: "var(--island-accent-emerald)" }}
+            >
               <ArrowUp className="h-2.5 w-2.5" strokeWidth={2.4} />
               {formatCompactNet(telemetry.netUpBps)}
             </span>
@@ -370,7 +461,7 @@ export function CompactPill({
         )}
         {shelfCount > 0 && (
           <span
-            className="font-mono-tabular inline-flex items-center gap-1 rounded-full px-1.5 py-[1px] text-[10px] font-semibold text-[var(--island-text-primary)]"
+            className="font-mono-tabular inline-flex items-center gap-1 rounded-full px-1.5 py-[1px] text-[10.5px] font-semibold text-[var(--island-text-primary)]"
             style={{ backgroundColor: "var(--island-surface-active)" }}
           >
             <Inbox className="h-2.5 w-2.5" strokeWidth={2.2} />
@@ -378,7 +469,13 @@ export function CompactPill({
           </span>
         )}
         {activity.kind === "vpn" && (
-          <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-400">
+          <span
+            className="rounded px-1.5 py-0.5 text-[10.5px] font-semibold"
+            style={{
+              backgroundColor: "var(--island-badge-ok-bg)",
+              color: "var(--island-badge-ok-fg)",
+            }}
+          >
             VPN
           </span>
         )}
@@ -402,4 +499,4 @@ export function CompactPill({
       </div>
     </div>
   );
-}
+});

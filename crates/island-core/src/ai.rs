@@ -8,6 +8,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{IslandError, Result};
+use crate::http::shared_http_client;
 
 /// Public provider configuration safe to serialize to the UI (never includes raw API key).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -182,17 +183,78 @@ pub fn provider_requires_api_key(base_url: &str) -> bool {
         || lower.contains("api.anthropic.com")
 }
 
+/// Returns `true` strictly when `url` is an `http://` URL pointing to local loopback
+/// (`localhost`, `127.0.0.1`, or `[::1]`) so local Ollama / LM Studio work without TLS while
+/// preventing cleartext API key transmission to remote hosts.
+#[must_use]
+pub fn is_loopback_http_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    let Some(rest) = trimmed
+        .strip_prefix("http://")
+        .or_else(|| trimmed.strip_prefix("HTTP://"))
+    else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.contains('@') {
+        return false;
+    }
+    let lower = authority.to_ascii_lowercase();
+    lower == "localhost"
+        || lower == "127.0.0.1"
+        || lower == "[::1]"
+        || lower.starts_with("localhost:")
+        || lower.starts_with("127.0.0.1:")
+        || lower.starts_with("[::1]:")
+}
+
+/// Extracts normalized `scheme://host[:port]` origin for verifying that a stored DPAPI key is
+/// only reused against the exact saved provider origin.
+#[must_use]
+pub fn extract_url_origin(url: &str) -> Option<String> {
+    let trimmed = url.trim();
+    let (scheme, rest) = trimmed.split_once("://")?;
+    let scheme_lower = scheme.to_ascii_lowercase();
+    if scheme_lower != "http" && scheme_lower != "https" {
+        return None;
+    }
+    let authority = rest.split(['/', '?', '#']).next()?;
+    if authority.is_empty() || authority.contains('@') {
+        return None;
+    }
+    Some(format!(
+        "{scheme_lower}://{}",
+        authority.to_ascii_lowercase()
+    ))
+}
+
 /// Normalizes a user-provided provider base URL into a `/chat/completions` URL.
+///
+/// Enforces `https://` for all non-loopback endpoints so API keys are never transmitted in cleartext.
 ///
 /// # Errors
 ///
-/// Returns [`IslandError::InvalidInput`] if the URL scheme is not `http://` or `https://`.
+/// Returns [`IslandError::InvalidInput`] if the URL scheme is invalid or uses cleartext `http://`
+/// for a remote host.
 pub fn resolve_chat_completions_url(base_url: &str) -> Result<String> {
     let trimmed = base_url.trim().trim_end_matches('/');
     let lower = trimmed.to_ascii_lowercase();
-    if !(lower.starts_with("https://") || lower.starts_with("http://")) {
+    if trimmed.chars().any(char::is_control) {
         return Err(IslandError::InvalidInput(
-            "AI base URL must start with http:// or https://".into(),
+            "AI base URL contains invalid control characters".into(),
+        ));
+    }
+    if lower.starts_with("https://") {
+        // Valid TLS remote or local endpoint.
+    } else if lower.starts_with("http://") {
+        if !is_loopback_http_url(trimmed) {
+            return Err(IslandError::InvalidInput(
+                "Remote AI endpoints must use https:// (http:// is allowed only for localhost / 127.0.0.1)".into(),
+            ));
+        }
+    } else {
+        return Err(IslandError::InvalidInput(
+            "AI base URL must start with https:// (or http://localhost for local models)".into(),
         ));
     }
     if lower.ends_with("/chat/completions") {
@@ -200,15 +262,6 @@ pub fn resolve_chat_completions_url(base_url: &str) -> Result<String> {
     } else {
         Ok(format!("{trimmed}/chat/completions"))
     }
-}
-
-fn build_ai_client(total_timeout_secs: u64) -> Result<reqwest::Client> {
-    reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(10))
-        .timeout(Duration::from_secs(total_timeout_secs))
-        .user_agent("WindowsDynamicIsland/1.0")
-        .build()
-        .map_err(|e| IslandError::Network(e.to_string()))
 }
 
 fn format_friendly_connect_error(base_url: &str, err: &reqwest::Error) -> String {
@@ -279,7 +332,7 @@ pub async fn test_openai_connection(
         ));
     }
 
-    let client = build_ai_client(20)?;
+    let client = shared_http_client()?;
     let body = serde_json::json!({
         "model": clean_model,
         "messages": [{ "role": "user", "content": "Reply with OK" }],
@@ -287,7 +340,10 @@ pub async fn test_openai_connection(
         "stream": false
     });
 
-    let mut req = client.post(&endpoint).json(&body);
+    let mut req = client
+        .post(&endpoint)
+        .timeout(Duration::from_secs(20))
+        .json(&body);
     if let Some(key) = clean_key {
         req = req.bearer_auth(key);
     }
@@ -353,7 +409,7 @@ where
         ));
     }
 
-    let client = build_ai_client(120)?;
+    let client = shared_http_client()?;
     let body = serde_json::json!({
         "model": clean_model,
         "messages": messages,
@@ -362,6 +418,7 @@ where
 
     let mut req = client
         .post(&endpoint)
+        .timeout(Duration::from_secs(120))
         .header("Accept", "text/event-stream, application/json")
         .json(&body);
     if let Some(key) = clean_key {
@@ -528,7 +585,21 @@ mod tests {
             resolve_chat_completions_url("http://localhost:11434/v1/")?,
             "http://localhost:11434/v1/chat/completions"
         );
+        assert_eq!(
+            resolve_chat_completions_url("http://127.0.0.1:1234/v1")?,
+            "http://127.0.0.1:1234/v1/chat/completions"
+        );
         assert!(resolve_chat_completions_url("file:///etc/passwd").is_err());
+        assert!(resolve_chat_completions_url("http://api.openai.com/v1").is_err());
+        assert!(resolve_chat_completions_url("http://localhost.evil.example/v1").is_err());
+        assert_eq!(
+            extract_url_origin("https://API.OpenAI.com/v1/chat"),
+            Some("https://api.openai.com".into())
+        );
+        assert_ne!(
+            extract_url_origin("https://api.openai.com/v1"),
+            extract_url_origin("https://evil.example/v1")
+        );
 
         let stored = StoredAiConfig {
             base_url: "https://api.openai.com/v1".into(),

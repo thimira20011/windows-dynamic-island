@@ -96,10 +96,10 @@ export function TogglesTab({ onNotice }: TogglesTabProps) {
           className="flex h-[74px] cursor-pointer items-center justify-between rounded-[16px] px-3.5 text-left transition-all hover:bg-[var(--island-surface-hover)] active:scale-[0.98] disabled:cursor-default disabled:opacity-45"
           style={{
             backgroundColor: state?.wifiEnabled
-              ? "rgba(56, 189, 248, 0.13)"
+              ? "var(--island-badge-info-bg)"
               : "var(--island-surface)",
             border: state?.wifiEnabled
-              ? "1px solid rgba(56, 189, 248, 0.4)"
+              ? "1px solid var(--island-badge-info-border)"
               : "1px solid var(--island-hairline)",
           }}
         >
@@ -108,9 +108,11 @@ export function TogglesTab({ onNotice }: TogglesTabProps) {
               className="flex h-9 w-9 items-center justify-center rounded-[11px]"
               style={{
                 backgroundColor: state?.wifiEnabled
-                  ? "rgba(56, 189, 248, 0.22)"
-                  : "rgba(255,255,255,0.05)",
-                color: state?.wifiEnabled ? "#38bdf8" : "var(--island-text-secondary)",
+                  ? "var(--island-badge-info-bg)"
+                  : "var(--island-surface-active)",
+                color: state?.wifiEnabled
+                  ? "var(--island-accent-sky)"
+                  : "var(--island-text-secondary)",
               }}
             >
               {state?.wifiEnabled ? <Wifi className="h-4 w-4" /> : <WifiOff className="h-4 w-4" />}
@@ -133,7 +135,9 @@ export function TogglesTab({ onNotice }: TogglesTabProps) {
           <span
             className="h-2 w-2 rounded-full"
             style={{
-              backgroundColor: state?.wifiEnabled ? "#38bdf8" : "rgba(255,255,255,0.18)",
+              backgroundColor: state?.wifiEnabled
+                ? "var(--island-accent-sky)"
+                : "var(--island-track)",
             }}
           />
         </button>
@@ -143,13 +147,13 @@ export function TogglesTab({ onNotice }: TogglesTabProps) {
           type="button"
           disabled={!state?.bluetoothAvailable || busy !== null}
           onClick={() => state && toggleRadio("bluetooth", !state.bluetoothEnabled)}
-          className="flex h-[74px] cursor-pointer items-center justify-between rounded-[16px] px-3.5 text-left transition-all hover:bg-[var(--island-surface-hover)] active:scale-[0.98] disabled:cursor-default disabled:opacity-45"
+          className="island-focus-ring flex h-[74px] cursor-pointer items-center justify-between rounded-[16px] px-3.5 text-left transition-all hover:bg-[var(--island-surface-hover)] active:scale-[0.98] disabled:cursor-default disabled:opacity-45"
           style={{
             backgroundColor: state?.bluetoothEnabled
-              ? "rgba(129, 140, 248, 0.14)"
+              ? "color-mix(in srgb, var(--island-accent-indigo) 13%, transparent)"
               : "var(--island-surface)",
             border: state?.bluetoothEnabled
-              ? "1px solid rgba(129, 140, 248, 0.42)"
+              ? "1px solid color-mix(in srgb, var(--island-accent-indigo) 38%, transparent)"
               : "1px solid var(--island-hairline)",
           }}
         >
@@ -158,9 +162,11 @@ export function TogglesTab({ onNotice }: TogglesTabProps) {
               className="flex h-9 w-9 items-center justify-center rounded-[11px]"
               style={{
                 backgroundColor: state?.bluetoothEnabled
-                  ? "rgba(129, 140, 248, 0.22)"
-                  : "rgba(255,255,255,0.05)",
-                color: state?.bluetoothEnabled ? "#818cf8" : "var(--island-text-secondary)",
+                  ? "color-mix(in srgb, var(--island-accent-indigo) 20%, transparent)"
+                  : "var(--island-surface-active)",
+                color: state?.bluetoothEnabled
+                  ? "var(--island-accent-indigo)"
+                  : "var(--island-text-secondary)",
               }}
             >
               {state?.bluetoothEnabled ? (
@@ -187,7 +193,9 @@ export function TogglesTab({ onNotice }: TogglesTabProps) {
           <span
             className="h-2 w-2 rounded-full"
             style={{
-              backgroundColor: state?.bluetoothEnabled ? "#818cf8" : "rgba(255,255,255,0.18)",
+              backgroundColor: state?.bluetoothEnabled
+                ? "var(--island-accent-indigo)"
+                : "var(--island-track)",
             }}
           />
         </button>
@@ -197,14 +205,14 @@ export function TogglesTab({ onNotice }: TogglesTabProps) {
           type="button"
           disabled={!state || busy !== null}
           onClick={() => state && toggleTheme(!state.windowsDarkMode)}
-          className="flex h-[74px] cursor-pointer items-center justify-between rounded-[16px] px-3.5 text-left transition-all hover:bg-[var(--island-surface-hover)] active:scale-[0.98] disabled:opacity-45"
+          className="island-focus-ring flex h-[74px] cursor-pointer items-center justify-between rounded-[16px] px-3.5 text-left transition-all hover:bg-[var(--island-surface-hover)] active:scale-[0.98] disabled:opacity-45"
           style={{
             backgroundColor: state?.windowsDarkMode
-              ? "rgba(167, 139, 250, 0.12)"
-              : "rgba(251, 191, 36, 0.12)",
+              ? "color-mix(in srgb, var(--island-accent-violet) 12%, transparent)"
+              : "var(--island-badge-warn-bg)",
             border: state?.windowsDarkMode
-              ? "1px solid rgba(167, 139, 250, 0.36)"
-              : "1px solid rgba(251, 191, 36, 0.36)",
+              ? "1px solid color-mix(in srgb, var(--island-accent-violet) 36%, transparent)"
+              : "1px solid var(--island-badge-warn-border)",
           }}
         >
           <div className="flex items-center gap-3">
@@ -212,9 +220,11 @@ export function TogglesTab({ onNotice }: TogglesTabProps) {
               className="flex h-9 w-9 items-center justify-center rounded-[11px]"
               style={{
                 backgroundColor: state?.windowsDarkMode
-                  ? "rgba(167, 139, 250, 0.2)"
-                  : "rgba(251, 191, 36, 0.2)",
-                color: state?.windowsDarkMode ? "#c4b5fd" : "#fbbf24",
+                  ? "color-mix(in srgb, var(--island-accent-violet) 18%, transparent)"
+                  : "var(--island-badge-warn-bg)",
+                color: state?.windowsDarkMode
+                  ? "var(--island-accent-violet)"
+                  : "var(--island-accent-amber)",
               }}
             >
               {state?.windowsDarkMode ? <Moon className="h-4 w-4" /> : <Sun className="h-4 w-4" />}
@@ -228,7 +238,10 @@ export function TogglesTab({ onNotice }: TogglesTabProps) {
               </div>
             </div>
           </div>
-          <span className="rounded-md bg-white/8 px-2 py-0.5 text-[10px] font-semibold text-[var(--island-text-secondary)]">
+          <span
+            className="rounded-md px-2 py-0.5 text-[10.5px] font-semibold text-[var(--island-text-secondary)]"
+            style={{ backgroundColor: "var(--island-surface-active)" }}
+          >
             Switch
           </span>
         </button>
@@ -237,13 +250,13 @@ export function TogglesTab({ onNotice }: TogglesTabProps) {
         <button
           type="button"
           onClick={() => void openVpnSettings().catch((e) => onNotice(String(e)))}
-          className="flex h-[74px] cursor-pointer items-center justify-between rounded-[16px] px-3.5 text-left transition-all hover:bg-[var(--island-surface-hover)] active:scale-[0.98]"
+          className="island-focus-ring flex h-[74px] cursor-pointer items-center justify-between rounded-[16px] px-3.5 text-left transition-all hover:bg-[var(--island-surface-hover)] active:scale-[0.98]"
           style={{
             backgroundColor: state?.vpnName
-              ? "rgba(52, 211, 153, 0.13)"
+              ? "var(--island-badge-ok-bg)"
               : "var(--island-surface)",
             border: state?.vpnName
-              ? "1px solid rgba(52, 211, 153, 0.4)"
+              ? "1px solid var(--island-badge-ok-border)"
               : "1px solid var(--island-hairline)",
           }}
         >
@@ -252,9 +265,9 @@ export function TogglesTab({ onNotice }: TogglesTabProps) {
               className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[11px]"
               style={{
                 backgroundColor: state?.vpnName
-                  ? "rgba(52, 211, 153, 0.22)"
-                  : "rgba(255,255,255,0.05)",
-                color: state?.vpnName ? "#34d399" : "var(--island-text-secondary)",
+                  ? "var(--island-badge-ok-bg)"
+                  : "var(--island-surface-active)",
+                color: state?.vpnName ? "var(--island-ok)" : "var(--island-text-secondary)",
               }}
             >
               {state?.vpnName ? (
@@ -284,7 +297,11 @@ export function TogglesTab({ onNotice }: TogglesTabProps) {
           border: "1px solid var(--island-hairline)",
         }}
       >
-        <SunMedium className="h-4 w-4 shrink-0 text-amber-400" strokeWidth={1.9} />
+        <SunMedium
+          className="h-4 w-4 shrink-0"
+          style={{ color: "var(--island-accent-amber)" }}
+          strokeWidth={1.9}
+        />
         <span className="shrink-0 text-[12px] font-semibold text-[var(--island-text-primary)]">
           Brightness
         </span>
@@ -295,7 +312,7 @@ export function TogglesTab({ onNotice }: TogglesTabProps) {
             max={100}
             step={1}
             ariaLabel="Display Brightness"
-            accentColor="#fbbf24"
+            accentColor="var(--island-accent-amber)"
             onChange={(val) => setBrightnessDraft(val)}
             onCommit={(val) => {
               void setDisplayBrightness(val)

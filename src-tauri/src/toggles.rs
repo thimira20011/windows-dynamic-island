@@ -61,6 +61,19 @@ pub fn set_radio_state(kind: &str, enabled: bool) -> Result<(), String> {
     }
 }
 
+/// Reads whether Windows Apps currently use Dark Mode (`AppsUseLightTheme == 0`).
+#[must_use]
+pub fn is_windows_dark_mode() -> bool {
+    #[cfg(windows)]
+    {
+        win32::query_dark_mode()
+    }
+    #[cfg(not(windows))]
+    {
+        true
+    }
+}
+
 /// Switches Windows Apps & System Dark/Light theme and notifies the desktop shell immediately.
 pub fn set_windows_dark_mode(dark: bool) -> Result<(), String> {
     #[cfg(windows)]
@@ -246,7 +259,7 @@ mod win32 {
         Ok(())
     }
 
-    fn query_dark_mode() -> bool {
+    pub fn query_dark_mode() -> bool {
         let wide_sub = to_wide(PERSONALIZE_SUBKEY);
         let wide_val = to_wide("AppsUseLightTheme");
         let mut hkey = HKEY::default();

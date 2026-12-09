@@ -15,7 +15,8 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { copyPlainText } from "../lib/bridge";
 import type { NoteFolder, NoteItem, ReminderItem, TimerSnapshot } from "../types";
 
 interface NoteTabProps {
@@ -80,7 +81,11 @@ function formatDueLabel(dueAtSecs: number): { label: string; overdue: boolean } 
   if (isTmr) {
     return { label: `tomorrow ${hh}:${mm}`, overdue: false };
   }
-  const day = dueDate.toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" });
+  const day = dueDate.toLocaleDateString("en-US", {
+    weekday: "short",
+    month: "short",
+    day: "numeric",
+  });
   return { label: `${day} ${hh}:${mm}`, overdue: false };
 }
 
@@ -115,15 +120,32 @@ export function NoteTab({
   const reminderInputRef = useRef<HTMLInputElement | null>(null);
   const saveTimerRef = useRef<number | null>(null);
   const noteIdRef = useRef<number | null>(activeNote?.id ?? null);
+  const dirtyNoteRef = useRef<{ id: number; title: string; content: string } | null>(null);
+  const onSaveNoteRef = useRef(onSaveNote);
+  onSaveNoteRef.current = onSaveNote;
+
+  const flushPendingSave = useCallback(() => {
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    const dirty = dirtyNoteRef.current;
+    if (dirty) {
+      dirtyNoteRef.current = null;
+      onSaveNoteRef.current(dirty.id, dirty.title, dirty.content);
+    }
+  }, []);
 
   // Sync editor whenever user switches folders.
   useEffect(() => {
     if (activeNote && activeNote.id !== noteIdRef.current) {
       noteIdRef.current = activeNote.id;
+      dirtyNoteRef.current = null;
       setTitle(activeNote.title);
       setContent(activeNote.content);
     } else if (activeNote && noteIdRef.current === null) {
       noteIdRef.current = activeNote.id;
+      dirtyNoteRef.current = null;
       setTitle(activeNote.title);
       setContent(activeNote.content);
     }
@@ -132,21 +154,23 @@ export function NoteTab({
   const scheduleSave = (nextTitle: string, nextContent: string) => {
     if (!activeNote) return;
     const targetId = activeNote.id;
+    dirtyNoteRef.current = { id: targetId, title: nextTitle, content: nextContent };
     if (saveTimerRef.current !== null) {
       window.clearTimeout(saveTimerRef.current);
     }
     saveTimerRef.current = window.setTimeout(() => {
-      onSaveNote(targetId, nextTitle, nextContent);
+      saveTimerRef.current = null;
+      dirtyNoteRef.current = null;
+      onSaveNoteRef.current(targetId, nextTitle, nextContent);
     }, 320);
   };
 
+  // Flush any unsaved edits immediately when NoteTab unmounts (e.g. closing island quickly).
   useEffect(() => {
     return () => {
-      if (saveTimerRef.current !== null) {
-        window.clearTimeout(saveTimerRef.current);
-      }
+      flushPendingSave();
     };
-  }, []);
+  }, [flushPendingSave]);
 
   const wrapSelection = (before: string, after: string) => {
     const ta = textareaRef.current;
@@ -243,15 +267,21 @@ export function NoteTab({
               <button
                 key={folder.id}
                 type="button"
-                onClick={() => onSelectFolder(folder.id)}
+                onClick={() => {
+                  flushPendingSave();
+                  onSelectFolder(folder.id);
+                }}
                 onContextMenu={(e) => {
                   e.preventDefault();
                   if (folders.length > 1) {
+                    flushPendingSave();
                     onDeleteFolder(folder.id);
                   }
                 }}
-                title={folders.length > 1 ? "Click to open · Right-click to delete folder" : folder.name}
-                className="shrink-0 cursor-pointer rounded-full px-3 py-1 text-[11.5px] font-semibold transition-all duration-150"
+                title={
+                  folders.length > 1 ? "Click to open · Right-click to delete folder" : folder.name
+                }
+                className="island-focus-ring shrink-0 cursor-pointer rounded-full px-3 py-1 text-[11.5px] font-semibold transition-all duration-150"
                 style={{
                   backgroundColor: isActive
                     ? "var(--island-surface-active)"
@@ -272,6 +302,7 @@ export function NoteTab({
               onSubmit={(e) => {
                 e.preventDefault();
                 if (newFolderName.trim()) {
+                  flushPendingSave();
                   onCreateFolder(newFolderName.trim());
                 }
                 setNewFolderName("");
@@ -290,7 +321,7 @@ export function NoteTab({
                 }}
                 placeholder="Folder…"
                 maxLength={20}
-                className="h-6 w-20 rounded-full px-2 text-[11px] text-[var(--island-text-primary)] outline-none select-text"
+                className="h-6 w-20 rounded-full px-2 text-[11px] text-[var(--island-text-primary)] placeholder:text-[var(--island-text-muted)] outline-none select-text"
                 style={{
                   backgroundColor: "var(--island-surface)",
                   border: "1px solid var(--island-accent-dynamic)",
@@ -301,8 +332,9 @@ export function NoteTab({
             <button
               type="button"
               onClick={() => setAddingFolder(true)}
-              className="flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-full text-[var(--island-text-secondary)] transition-colors hover:bg-[var(--island-surface-hover)] hover:text-[var(--island-text-primary)]"
+              className="island-focus-ring flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-full text-[var(--island-text-secondary)] transition-colors hover:bg-[var(--island-surface-hover)] hover:text-[var(--island-text-primary)]"
               title="New folder"
+              aria-label="New note folder"
             >
               <Plus className="h-3.5 w-3.5" strokeWidth={2} />
             </button>
@@ -331,7 +363,7 @@ export function NoteTab({
             <button
               type="button"
               onClick={() => setPreviewMode((p) => !p)}
-              className="shrink-0 cursor-pointer rounded-md px-1.5 py-0.5 text-[10px] font-semibold text-[var(--island-text-secondary)] hover:bg-[var(--island-surface-hover)] hover:text-[var(--island-text-primary)]"
+              className="island-focus-ring shrink-0 cursor-pointer rounded-md px-1.5 py-0.5 text-[10.5px] font-semibold text-[var(--island-text-secondary)] hover:bg-[var(--island-surface-hover)] hover:text-[var(--island-text-primary)]"
             >
               {previewMode ? "Edit" : "Checklist"}
             </button>
@@ -357,7 +389,7 @@ export function NoteTab({
                           border: isChecked
                             ? "1px solid var(--island-warn)"
                             : "1.5px solid var(--island-text-muted)",
-                          color: "#090b10",
+                          color: "#ffffff",
                         }}
                       >
                         {isChecked && <Check className="h-2.5 w-2.5" strokeWidth={3} />}
@@ -442,7 +474,7 @@ export function NoteTab({
               <button
                 type="button"
                 onClick={handleRemindFromNote}
-                className="flex h-6 cursor-pointer items-center gap-1 rounded-md px-1.5 text-[10.5px] font-medium text-[var(--island-text-secondary)] hover:bg-[var(--island-surface-hover)] hover:text-[var(--island-text-primary)]"
+                className="island-focus-ring flex h-6 cursor-pointer items-center gap-1 rounded-md px-1.5 text-[10.5px] font-medium text-[var(--island-text-secondary)] hover:bg-[var(--island-surface-hover)] hover:text-[var(--island-text-primary)]"
                 title="Create reminder from note"
               >
                 <Bell className="h-3 w-3" strokeWidth={1.9} />
@@ -453,8 +485,9 @@ export function NoteTab({
                 onClick={() => {
                   const full = [title, content].filter(Boolean).join("\n");
                   if (full) {
-                    void navigator.clipboard.writeText(full);
-                    onNotice("Note copied to clipboard");
+                    void copyPlainText(full)
+                      .then(() => onNotice("Note copied to clipboard"))
+                      .catch((err) => onNotice(String(err)));
                   }
                 }}
               >
@@ -493,7 +526,7 @@ export function NoteTab({
                   cy="31"
                   r={ringR}
                   fill="none"
-                  stroke="var(--island-surface-active)"
+                  stroke="var(--island-track)"
                   strokeWidth="4.5"
                 />
                 <circle
@@ -518,7 +551,7 @@ export function NoteTab({
               <button
                 type="button"
                 onClick={timer.running ? onTimerPause : onTimerStart}
-                className="flex h-7 w-full cursor-pointer items-center justify-center gap-1.5 rounded-full text-[11.5px] font-semibold transition-all hover:opacity-90 active:scale-[0.97]"
+                className="island-focus-ring flex h-7 w-full cursor-pointer items-center justify-center gap-1.5 rounded-full text-[11.5px] font-semibold transition-all hover:opacity-90 active:scale-[0.97]"
                 style={{
                   backgroundColor: timer.running
                     ? "var(--island-surface-active)"
@@ -543,7 +576,7 @@ export function NoteTab({
                 <button
                   type="button"
                   onClick={() => onTimerAddMinute(1)}
-                  className="h-6 cursor-pointer rounded-full text-[10.5px] font-semibold text-[var(--island-text-secondary)] transition-colors hover:bg-[var(--island-surface-hover)] hover:text-[var(--island-text-primary)]"
+                  className="island-focus-ring h-6 cursor-pointer rounded-full text-[10.5px] font-semibold text-[var(--island-text-secondary)] transition-colors hover:bg-[var(--island-surface-hover)] hover:text-[var(--island-text-primary)]"
                   style={{ backgroundColor: "var(--island-surface-active)" }}
                 >
                   +1 min
@@ -551,7 +584,7 @@ export function NoteTab({
                 <button
                   type="button"
                   onClick={onTimerReset}
-                  className="flex h-6 cursor-pointer items-center justify-center gap-1 rounded-full text-[10.5px] font-semibold text-[var(--island-text-secondary)] transition-colors hover:bg-[var(--island-surface-hover)] hover:text-[var(--island-text-primary)]"
+                  className="island-focus-ring flex h-6 cursor-pointer items-center justify-center gap-1 rounded-full text-[10.5px] font-semibold text-[var(--island-text-secondary)] transition-colors hover:bg-[var(--island-surface-hover)] hover:text-[var(--island-text-primary)]"
                   style={{ backgroundColor: "var(--island-surface-active)" }}
                 >
                   <RotateCcw className="h-2.5 w-2.5" strokeWidth={2.2} />
@@ -562,7 +595,7 @@ export function NoteTab({
           </div>
 
           <div className="flex items-center justify-between gap-1">
-            <span className="font-mono-tabular truncate text-[10px] text-[var(--island-text-muted)]">
+            <span className="font-mono-tabular truncate text-[10.5px] text-[var(--island-text-muted)]">
               {finishCaption}
             </span>
             <div className="flex shrink-0 items-center gap-0.5">
@@ -571,7 +604,7 @@ export function NoteTab({
                   key={m}
                   type="button"
                   onClick={() => onTimerSetPreset(m)}
-                  className="font-mono-tabular cursor-pointer rounded px-1 py-0.5 text-[9.5px] font-semibold transition-colors hover:bg-[var(--island-surface-hover)]"
+                  className="island-focus-ring font-mono-tabular cursor-pointer rounded px-1 py-0.5 text-[10.5px] font-semibold transition-colors hover:bg-[var(--island-surface-hover)]"
                   style={{
                     color:
                       Math.round(timer.totalSecs / 60) === m
@@ -595,7 +628,7 @@ export function NoteTab({
             <Bell className="h-3 w-3 text-[var(--island-text-secondary)]" strokeWidth={1.9} />
             <span>Reminders</span>
             <span
-              className="font-mono-tabular rounded-full px-1.5 py-[1px] text-[9.5px] text-[var(--island-text-secondary)]"
+              className="font-mono-tabular rounded-full px-1.5 py-[1px] text-[10.5px] text-[var(--island-text-secondary)]"
               style={{ backgroundColor: "var(--island-surface-active)" }}
             >
               {activeReminders.length}
@@ -642,7 +675,7 @@ export function NoteTab({
                           {rem.title}
                         </div>
                         <div
-                          className="font-mono-tabular text-[9.5px]"
+                          className="font-mono-tabular text-[10.5px]"
                           style={{
                             color:
                               !rem.completed && due.overdue
@@ -660,7 +693,7 @@ export function NoteTab({
                         <button
                           type="button"
                           onClick={() => onSnoozeReminder(rem.id, 5)}
-                          className="font-mono-tabular cursor-pointer rounded px-1 py-0.5 text-[9.5px] font-semibold text-[var(--island-text-secondary)] hover:bg-[var(--island-surface-active)] hover:text-[var(--island-text-primary)]"
+                          className="font-mono-tabular cursor-pointer rounded px-1 py-0.5 text-[10.5px] font-semibold text-[var(--island-text-secondary)] hover:bg-[var(--island-surface-active)] hover:text-[var(--island-text-primary)]"
                           title="Snooze 5 minutes"
                         >
                           +5m
@@ -671,6 +704,7 @@ export function NoteTab({
                         onClick={() => onDeleteReminder(rem.id)}
                         className="flex h-5 w-5 cursor-pointer items-center justify-center rounded text-[var(--island-text-muted)] hover:bg-[var(--island-surface-active)] hover:text-[var(--island-danger)]"
                         title="Delete reminder"
+                        aria-label="Delete reminder"
                       >
                         <X className="h-3 w-3" strokeWidth={2} />
                       </button>
@@ -690,7 +724,7 @@ export function NoteTab({
               placeholder="Call mum tomorrow at 9"
               className="h-7 w-full rounded-[9px] px-2.5 text-[11px] text-[var(--island-text-primary)] placeholder:text-[var(--island-text-muted)] outline-none select-text"
               style={{
-                backgroundColor: "rgba(0, 0, 0, 0.28)",
+                backgroundColor: "var(--island-input-bg)",
                 border: "1px solid var(--island-hairline)",
               }}
             />
@@ -715,7 +749,8 @@ function ToolbarBtn({
       type="button"
       onClick={onClick}
       title={title}
-      className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-md text-[var(--island-text-secondary)] transition-colors hover:bg-[var(--island-surface-hover)] hover:text-[var(--island-text-primary)]"
+      aria-label={title}
+      className="island-focus-ring flex h-6 w-6 cursor-pointer items-center justify-center rounded-md text-[var(--island-text-secondary)] transition-colors hover:bg-[var(--island-surface-hover)] hover:text-[var(--island-text-primary)]"
     >
       {children}
     </button>
@@ -738,7 +773,7 @@ function renderInlineFormatting(line: string): React.ReactNode {
         <mark
           key={idx}
           className="rounded px-1 text-[var(--island-text-primary)]"
-          style={{ backgroundColor: "rgba(251, 191, 36, 0.28)" }}
+          style={{ backgroundColor: "var(--island-badge-warn-bg)" }}
         >
           {part.slice(2, -2)}
         </mark>

@@ -6,12 +6,14 @@ import {
   Loader2,
   Monitor,
   Music,
+  Palette,
   Power,
   RefreshCw,
   ShieldCheck,
   Sparkles,
   Waves,
 } from "lucide-react";
+import { useEffect, useState } from "react";
 import type {
   IslandSettings,
   MonitorDescriptor,
@@ -47,7 +49,7 @@ const SURFACES: ReadonlyArray<{
   {
     id: "frostedLight",
     label: "Daylight",
-    swatch: "linear-gradient(135deg, #ffffff, #d9e0ec)",
+    swatch: "linear-gradient(135deg, #ffffff, #cbd5e1)",
   },
 ];
 
@@ -68,6 +70,17 @@ export function SettingsTab({
   onInstallUpdate,
   onQuit,
 }: SettingsTabProps) {
+  const [opacityDraft, setOpacityDraft] = useState(settings.glassOpacity);
+  const [scaleDraft, setScaleDraft] = useState(settings.scale);
+
+  useEffect(() => {
+    setOpacityDraft(settings.glassOpacity);
+  }, [settings.glassOpacity]);
+
+  useEffect(() => {
+    setScaleDraft(settings.scale);
+  }, [settings.scale]);
+
   const patch = (partial: Partial<IslandSettings>) => {
     onChange({ ...settings, ...partial });
   };
@@ -94,14 +107,23 @@ export function SettingsTab({
             Surface & OLED Care
           </span>
           {settings.oledCare.enabled && (
-            <span className="rounded-full bg-emerald-500/15 px-2 py-[1px] text-[10px] font-semibold text-emerald-400">
+            <span
+              className="rounded-full px-2 py-[1px] text-[10.5px] font-semibold"
+              style={{
+                backgroundColor: "var(--island-badge-ok-bg)",
+                color: "var(--island-badge-ok-fg)",
+              }}
+            >
               OLED Safe
             </span>
           )}
         </div>
 
         {/* Surface Material Picker with live preview swatches */}
-        <div className="grid grid-cols-3 gap-1.5 rounded-[11px] bg-black/25 p-1">
+        <div
+          className="grid grid-cols-3 gap-1.5 rounded-[11px] p-1"
+          style={{ backgroundColor: "var(--island-trough)" }}
+        >
           {SURFACES.map(({ id, label, swatch }) => {
             const active = settings.surface === id;
             return (
@@ -112,9 +134,10 @@ export function SettingsTab({
                   patch({
                     surface: id,
                     theme: id === "frostedLight" ? "light" : "dark",
+                    followSystemTheme: false,
                   })
                 }
-                className="flex cursor-pointer items-center justify-center gap-1.5 rounded-[8px] py-1.5 text-[10.5px] font-semibold transition-all duration-150"
+                className="island-focus-ring flex cursor-pointer items-center justify-center gap-1.5 rounded-[8px] py-1.5 text-[10.5px] font-semibold transition-all duration-150"
                 style={{
                   backgroundColor: active
                     ? "var(--island-surface-active)"
@@ -125,8 +148,11 @@ export function SettingsTab({
                 }}
               >
                 <span
-                  className="h-2.5 w-2.5 shrink-0 rounded-full ring-1 ring-white/25"
-                  style={{ background: swatch }}
+                  className="h-2.5 w-2.5 shrink-0 rounded-full"
+                  style={{
+                    background: swatch,
+                    border: "1px solid var(--island-hairline)",
+                  }}
                 />
                 {label}
               </button>
@@ -134,21 +160,38 @@ export function SettingsTab({
           })}
         </div>
 
-        {/* Manual Liquid Glass Transparency Slider (auto-switches from OLED Black if dragged) */}
+        <ToggleRow
+          icon={<Palette className="h-3.5 w-3.5" strokeWidth={1.75} />}
+          label="Follow Windows Theme"
+          checked={settings.followSystemTheme}
+          onToggle={(v) => patch({ followSystemTheme: v })}
+        />
+
+        {/* Manual Liquid Glass Transparency Slider (live CSS preview, commit-only SQLite write) */}
         <div className="flex items-center gap-2.5">
           <span className="shrink-0 text-[11.5px] font-medium text-[var(--island-text-primary)]">
             Glass Opacity
           </span>
           <FluidSlider
-            value={settings.surface === "oledBlack" ? 1 : settings.glassOpacity}
+            value={settings.surface === "oledBlack" ? 1 : opacityDraft}
             min={0.25}
             max={0.96}
             step={0.01}
             ariaLabel="Liquid Glass Opacity"
             accentColor="var(--island-accent-dynamic)"
-            onChange={(nextOpacity) =>
+            onChange={(nextOpacity) => {
+              setOpacityDraft(nextOpacity);
+              document.documentElement.style.setProperty(
+                "--island-glass-opacity",
+                String(nextOpacity)
+              );
+              if (settings.surface === "oledBlack") {
+                document.documentElement.setAttribute("data-surface", "liquidGlassDark");
+              }
+            }}
+            onCommit={(finalOpacity) =>
               patch({
-                glassOpacity: nextOpacity,
+                glassOpacity: finalOpacity,
                 ...(settings.surface === "oledBlack"
                   ? { surface: "liquidGlassDark", theme: "dark" }
                   : {}),
@@ -156,14 +199,20 @@ export function SettingsTab({
             }
           />
           <span className="font-mono-tabular w-11 text-right text-[10.5px] text-[var(--island-text-secondary)]">
-            {settings.surface === "oledBlack"
+            {settings.surface === "oledBlack" && opacityDraft === settings.glassOpacity
               ? "OLED"
-              : `${Math.round(settings.glassOpacity * 100)}%`}
+              : `${Math.round(opacityDraft * 100)}%`}
           </span>
         </div>
 
         <ToggleRow
-          icon={<ShieldCheck className="h-3.5 w-3.5 text-emerald-400" strokeWidth={1.85} />}
+          icon={
+            <ShieldCheck
+              className="h-3.5 w-3.5"
+              style={{ color: "var(--island-ok)" }}
+              strokeWidth={1.85}
+            />
+          }
           label="OLED Burn-In Care"
           checked={settings.oledCare.enabled}
           onToggle={(v) => patchOled({ enabled: v })}
@@ -180,13 +229,16 @@ export function SettingsTab({
 
             <div className="flex items-center justify-between gap-2">
               <span className="text-[12px] font-medium">Idle Mode</span>
-              <div className="flex rounded-full bg-black/25 p-0.5">
+              <div
+                className="flex rounded-full p-0.5"
+                style={{ backgroundColor: "var(--island-trough)" }}
+              >
                 {IDLE_MODES.map(({ id, label }) => (
                   <button
                     key={id}
                     type="button"
                     onClick={() => patchOled({ idleBehavior: id })}
-                    className="cursor-pointer rounded-full px-2 py-0.5 text-[11px] font-semibold transition-colors"
+                    className="island-focus-ring cursor-pointer rounded-full px-2 py-0.5 text-[11px] font-semibold transition-colors"
                     style={{
                       backgroundColor:
                         settings.oledCare.idleBehavior === id
@@ -215,7 +267,7 @@ export function SettingsTab({
                       key={secs}
                       type="button"
                       onClick={() => patchOled({ idleTimeoutSecs: secs })}
-                      className="font-mono-tabular cursor-pointer rounded-md px-2 py-0.5 text-[11px] font-semibold"
+                      className="island-focus-ring font-mono-tabular cursor-pointer rounded-md px-2 py-0.5 text-[11px] font-semibold"
                       style={{
                         backgroundColor:
                           settings.oledCare.idleTimeoutSecs === secs
@@ -236,20 +288,21 @@ export function SettingsTab({
           </>
         )}
 
-        {/* Custom Non-Focus-Stealing Scale Slider */}
+        {/* Custom Non-Focus-Stealing Scale Slider (commit-only SQLite persistence) */}
         <div className="flex items-center gap-2.5 pt-0.5">
           <span className="shrink-0 text-[12px] font-medium">Scale</span>
           <FluidSlider
-            value={settings.scale}
+            value={scaleDraft}
             min={0.85}
             max={1.15}
             step={0.05}
             ariaLabel="Island Scale"
             accentColor="var(--island-accent-dynamic)"
-            onChange={(nextScale) => patch({ scale: nextScale })}
+            onChange={(nextScale) => setScaleDraft(nextScale)}
+            onCommit={(finalScale) => patch({ scale: finalScale })}
           />
           <span className="font-mono-tabular w-9 text-right text-[11px] text-[var(--island-text-secondary)]">
-            {Math.round(settings.scale * 100)}%
+            {Math.round(scaleDraft * 100)}%
           </span>
         </div>
       </div>
@@ -284,7 +337,7 @@ export function SettingsTab({
               onChange={(e) =>
                 patch({ preferredMonitor: e.target.value === "" ? null : e.target.value })
               }
-              className="h-7 max-w-[175px] cursor-pointer rounded-[8px] px-2 text-[11.5px] outline-none"
+              className="island-focus-ring h-7 max-w-[175px] cursor-pointer rounded-[8px] px-2 text-[11.5px] outline-none"
               style={{
                 backgroundColor: "var(--island-popover)",
                 color: "var(--island-text-primary)",
@@ -305,13 +358,16 @@ export function SettingsTab({
               <Cat className="h-3.5 w-3.5 text-[var(--island-text-secondary)]" strokeWidth={1.75} />
               Pill Character
             </span>
-            <div className="flex rounded-full bg-black/25 p-0.5">
+            <div
+              className="flex rounded-full p-0.5"
+              style={{ backgroundColor: "var(--island-trough)" }}
+            >
               {(["none", "cat"] as const).map((mode) => (
                 <button
                   key={mode}
                   type="button"
                   onClick={() => patch({ character: mode })}
-                  className="cursor-pointer rounded-full px-2.5 py-0.5 text-[11px] font-semibold"
+                  className="island-focus-ring cursor-pointer rounded-full px-2.5 py-0.5 text-[11px] font-semibold"
                   style={{
                     backgroundColor:
                       settings.character === mode
@@ -372,7 +428,7 @@ export function SettingsTab({
               id="shortcut-select"
               value={settings.commandShortcut}
               onChange={(e) => patch({ commandShortcut: e.target.value })}
-              className="h-7 max-w-[140px] cursor-pointer rounded-[8px] px-2 text-[11.5px] outline-none"
+              className="island-focus-ring h-7 max-w-[140px] cursor-pointer rounded-[8px] px-2 text-[11.5px] outline-none"
               style={{
                 backgroundColor: "var(--island-popover)",
                 color: "var(--island-text-primary)",
@@ -394,15 +450,22 @@ export function SettingsTab({
             onToggle={(v) => patch({ launchAtLogin: v })}
           />
 
-          {/* Built-in GitHub Releases Updater */}
+          <ToggleRow
+            icon={<RefreshCw className="h-3.5 w-3.5" strokeWidth={1.75} />}
+            label="Auto-Check Updates"
+            checked={settings.autoCheckUpdates}
+            onToggle={(v) => patch({ autoCheckUpdates: v })}
+          />
+
+          {/* Built-in SHA-256 Verified GitHub Releases Updater */}
           <div
             className="mt-0.5 flex flex-col gap-1.5 rounded-[11px] p-2"
             style={{
               backgroundColor: updateInfo?.updateAvailable
-                ? "rgba(52, 211, 153, 0.1)"
-                : "rgba(255, 255, 255, 0.03)",
+                ? "var(--island-badge-ok-bg)"
+                : "var(--island-card-subtle)",
               border: updateInfo?.updateAvailable
-                ? "1px solid rgba(52, 211, 153, 0.35)"
+                ? "1px solid var(--island-badge-ok-border)"
                 : "1px solid var(--island-hairline)",
             }}
           >
@@ -411,10 +474,10 @@ export function SettingsTab({
                 <div className="font-mono-tabular text-[11px] font-semibold text-[var(--island-text-primary)]">
                   {updateInfo?.updateAvailable
                     ? `Update v${updateInfo.latestVersion} ready`
-                    : `v${updateInfo?.currentVersion ?? "1.0.0"} · Up to date`}
+                    : `v${updateInfo?.currentVersion ?? "1.1.0"} · Up to date`}
                 </div>
                 {updateInfo?.updateAvailable && updateInfo.notesSummary && (
-                  <div className="truncate text-[10px] text-[var(--island-text-muted)]">
+                  <div className="truncate text-[10.5px] text-[var(--island-text-muted)]">
                     {updateInfo.notesSummary}
                   </div>
                 )}
@@ -425,7 +488,8 @@ export function SettingsTab({
                   type="button"
                   disabled={updateProgress !== null}
                   onClick={onInstallUpdate}
-                  className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-lg bg-emerald-500 px-2.5 py-1 text-[10.5px] font-bold text-black hover:bg-emerald-400 disabled:opacity-50"
+                  className="island-focus-ring inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-lg px-2.5 py-1 text-[10.5px] font-bold text-white transition-opacity hover:opacity-90 disabled:opacity-50"
+                  style={{ backgroundColor: "var(--island-ok)" }}
                 >
                   {updateProgress !== null ? (
                     <>
@@ -444,7 +508,7 @@ export function SettingsTab({
                   type="button"
                   disabled={checkingUpdate}
                   onClick={onCheckUpdate}
-                  className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-lg border border-[var(--island-hairline)] bg-[var(--island-surface-active)] px-2 py-1 text-[10.5px] font-semibold text-[var(--island-text-primary)] hover:opacity-90 disabled:opacity-45"
+                  className="island-focus-ring inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-lg border border-[var(--island-hairline)] bg-[var(--island-surface-active)] px-2 py-1 text-[10.5px] font-semibold text-[var(--island-text-primary)] hover:opacity-90 disabled:opacity-45"
                 >
                   <RefreshCw className={`h-3 w-3 ${checkingUpdate ? "animate-spin" : ""}`} />
                   Check
@@ -453,10 +517,16 @@ export function SettingsTab({
             </div>
 
             {updateProgress !== null && (
-              <div className="h-1 overflow-hidden rounded-full bg-white/10">
+              <div
+                className="h-1 overflow-hidden rounded-full"
+                style={{ backgroundColor: "var(--island-track)" }}
+              >
                 <div
-                  className="h-full rounded-full bg-emerald-400 transition-all duration-150"
-                  style={{ width: `${Math.max(4, updateProgress)}%` }}
+                  className="h-full rounded-full transition-all duration-150"
+                  style={{
+                    width: `${Math.max(4, updateProgress)}%`,
+                    backgroundColor: "var(--island-ok)",
+                  }}
                 />
               </div>
             )}
@@ -466,11 +536,11 @@ export function SettingsTab({
         <button
           type="button"
           onClick={onQuit}
-          className="flex h-8 w-full shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-[10px] text-[11.5px] font-semibold transition-all hover:opacity-90 active:scale-[0.98]"
+          className="island-focus-ring flex h-8 w-full shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-[10px] text-[11.5px] font-semibold transition-all hover:opacity-90 active:scale-[0.98]"
           style={{
-            backgroundColor: "color-mix(in srgb, var(--island-danger) 15%, transparent)",
-            color: "var(--island-danger)",
-            border: "1px solid color-mix(in srgb, var(--island-danger) 28%, transparent)",
+            backgroundColor: "var(--island-badge-danger-bg)",
+            color: "var(--island-badge-danger-fg)",
+            border: "1px solid var(--island-badge-danger-border)",
           }}
         >
           <Power className="h-3.5 w-3.5" strokeWidth={1.85} />
@@ -495,8 +565,10 @@ function ToggleRow({
   return (
     <button
       type="button"
+      role="switch"
+      aria-checked={checked}
       onClick={() => onToggle(!checked)}
-      className="flex w-full cursor-pointer items-center justify-between gap-2 text-left"
+      className="island-focus-ring flex w-full cursor-pointer items-center justify-between gap-2 rounded-md text-left"
     >
       <span className="inline-flex items-center gap-1.5 text-[12px] font-medium text-[var(--island-text-primary)]">
         <span className="text-[var(--island-text-secondary)]">{icon}</span>
