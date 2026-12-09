@@ -196,6 +196,7 @@ pub async fn download_and_install_update(
     launch_update_handover(&dest_path, is_installer)?;
 
     cancel.cancel();
+    crate::window::cleanup_appbar();
     app.exit(0);
     Ok(())
 }

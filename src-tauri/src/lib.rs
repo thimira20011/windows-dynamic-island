@@ -37,7 +37,7 @@ use crate::monitors::{ActivityHub, spawn_all_monitors};
 use crate::scheduler::SchedulerHandle;
 use crate::state::{AppState, RuntimeFlags};
 use crate::stats::spawn_telemetry_worker;
-use crate::window::{OverlayState, init_overlay};
+use crate::window::{OverlayState, cleanup_appbar, init_overlay};
 
 fn database_path(app: &AppHandle) -> Result<PathBuf, std::io::Error> {
     if let Ok(dir) = app.path().app_local_data_dir() {
@@ -87,6 +87,7 @@ fn setup_tray(app: &AppHandle, cancel: CancellationToken) -> tauri::Result<()> {
             }
             "quit" => {
                 cancel.cancel();
+                cleanup_appbar();
                 app_handle.exit(0);
             }
             _ => {}
@@ -142,6 +143,8 @@ pub fn run() {
             let flags = RuntimeFlags::from_settings(&initial_settings);
             let overlay = Arc::new(Mutex::new(OverlayState {
                 auto_hide_fullscreen: initial_settings.auto_hide_fullscreen,
+                tab_bar_protection: initial_settings.tab_bar_protection,
+                scale: initial_settings.scale,
                 preferred_monitor: initial_settings.preferred_monitor,
                 ..Default::default()
             }));
@@ -190,7 +193,7 @@ pub fn run() {
                     &island_win,
                     Arc::clone(&overlay),
                     Arc::clone(&last_external_hwnd),
-                    Arc::clone(&flags.island_hidden),
+                    Arc::clone(&flags),
                     cancel.clone(),
                 );
 
@@ -337,7 +340,20 @@ pub fn run() {
             commands::quit_app,
         ]);
 
-    if let Err(err) = builder.run(tauri::generate_context!()) {
-        tracing::error!(error = %err, "fatal error while running tauri application");
+    match builder.build(tauri::generate_context!()) {
+        Ok(app) => {
+            app.run(|_, event| {
+                if matches!(
+                    event,
+                    tauri::RunEvent::Exit | tauri::RunEvent::ExitRequested { .. }
+                ) {
+                    cleanup_appbar();
+                }
+            });
+        }
+        Err(err) => {
+            cleanup_appbar();
+            tracing::error!(error = %err, "fatal error while running tauri application");
+        }
     }
 }

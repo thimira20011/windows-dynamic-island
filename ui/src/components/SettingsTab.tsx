@@ -7,6 +7,7 @@ import {
   Monitor,
   Music,
   Palette,
+  PanelTop,
   Power,
   RefreshCw,
   ShieldCheck,
@@ -19,6 +20,7 @@ import type {
   MonitorDescriptor,
   OledIdleBehavior,
   SurfaceMaterial,
+  TabBarProtection,
   UpdateInfo,
 } from "../types";
 import { FluidSlider } from "./FluidSlider";
@@ -57,6 +59,33 @@ const IDLE_MODES: ReadonlyArray<{ id: OledIdleBehavior; label: string }> = [
   { id: "off", label: "Off" },
   { id: "dim", label: "Dim" },
   { id: "stealthCollapse", label: "Stealth" },
+];
+
+const TAB_PROTECTION_MODES: ReadonlyArray<{
+  id: TabBarProtection;
+  label: string;
+  hint: string;
+}> = [
+  {
+    id: "smartDodge",
+    label: "Dodge",
+    hint: "Retracts when cursor nears browser tabs; bump top 4px edge to open.",
+  },
+  {
+    id: "reserveTopSpace",
+    label: "Reserve",
+    hint: "Reserves a top screen margin so maximized windows sit below the pill.",
+  },
+  {
+    id: "autoTuckBrowsers",
+    label: "Tuck",
+    hint: "Stays a 4px top sliver while a maximized browser is focused.",
+  },
+  {
+    id: "off",
+    label: "Off",
+    hint: "Always keep compact pill visible (hold Alt anytime to click through).",
+  },
 ];
 
 export function SettingsTab({
@@ -353,6 +382,53 @@ export function SettingsTab({
             </select>
           </div>
 
+          {/* Browser Tab Bar Protection */}
+          <div className="flex flex-col gap-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 text-[12px] font-medium">
+                <PanelTop
+                  className="h-3.5 w-3.5 text-[var(--island-text-secondary)]"
+                  strokeWidth={1.75}
+                />
+                Browser Tabs
+              </span>
+              <div
+                className="flex rounded-full p-0.5"
+                style={{ backgroundColor: "var(--island-trough)" }}
+              >
+                {TAB_PROTECTION_MODES.map(({ id, label }) => {
+                  const active = settings.tabBarProtection === id;
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => patch({ tabBarProtection: id })}
+                      className="island-focus-ring cursor-pointer rounded-full px-2 py-0.5 text-[10.5px] font-semibold transition-colors"
+                      style={{
+                        backgroundColor: active
+                          ? "var(--island-surface-active)"
+                          : "transparent",
+                        color: active
+                          ? "var(--island-text-primary)"
+                          : "var(--island-text-secondary)",
+                      }}
+                    >
+                      {label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+            <p className="text-[10.5px] leading-[1.35] text-[var(--island-text-muted)]">
+              {
+                (
+                  TAB_PROTECTION_MODES.find((m) => m.id === settings.tabBarProtection) ??
+                  TAB_PROTECTION_MODES[0]
+                ).hint
+              }
+            </p>
+          </div>
+
           <div className="flex items-center justify-between gap-2">
             <span className="inline-flex items-center gap-1.5 text-[12px] font-medium">
               <Cat className="h-3.5 w-3.5 text-[var(--island-text-secondary)]" strokeWidth={1.75} />
@@ -474,7 +550,7 @@ export function SettingsTab({
                 <div className="font-mono-tabular text-[11px] font-semibold text-[var(--island-text-primary)]">
                   {updateInfo?.updateAvailable
                     ? `Update v${updateInfo.latestVersion} ready`
-                    : `v${updateInfo?.currentVersion ?? "1.1.0"} · Up to date`}
+                    : `v${updateInfo?.currentVersion ?? "1.2.0"} · Up to date`}
                 </div>
                 {updateInfo?.updateAvailable && updateInfo.notesSummary && (
                   <div className="truncate text-[10.5px] text-[var(--island-text-muted)]">

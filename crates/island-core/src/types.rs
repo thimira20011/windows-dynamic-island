@@ -88,6 +88,21 @@ impl Default for OledCareSettings {
     }
 }
 
+/// Strategy for preventing the top-center pill from covering or intercepting browser tabs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TabBarProtection {
+    /// Retracts into a 4px click-through bezel sliver when the cursor nears top tabs; bump top edge to open.
+    #[default]
+    SmartDodge,
+    /// Reserves top screen margin via Windows `SHAppBarMessage` so maximized windows sit below the pill.
+    ReserveTopSpace,
+    /// Automatically stays tucked as a 4px top sliver whenever a maximized browser window is focused.
+    AutoTuckBrowsers,
+    /// Classic behavior (always show compact pill; hold Alt anytime for instant click-through).
+    Off,
+}
+
 /// Optional animated character living inside the compact pill.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -151,6 +166,9 @@ pub struct IslandSettings {
     /// Check GitHub Releases once on startup for new versions (can be disabled for strict offline use).
     #[serde(default = "default_true")]
     pub auto_check_updates: bool,
+    /// Strategy for preventing the top-center pill from covering or intercepting browser tabs.
+    #[serde(default)]
+    pub tab_bar_protection: TabBarProtection,
 }
 
 const fn default_scale() -> f32 {
@@ -191,6 +209,7 @@ impl Default for IslandSettings {
             command_shortcut: default_command_shortcut(),
             follow_system_theme: false,
             auto_check_updates: true,
+            tab_bar_protection: TabBarProtection::SmartDodge,
         }
     }
 }
@@ -518,6 +537,7 @@ mod tests {
         assert!(parsed.oled_care.enabled);
         assert!(parsed.oled_care.pixel_shift);
         assert_eq!(parsed.character, CharacterStyle::Cat);
+        assert_eq!(parsed.tab_bar_protection, TabBarProtection::SmartDodge);
         Ok(())
     }
 }

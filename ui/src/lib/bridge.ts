@@ -623,8 +623,8 @@ export async function testAiConnection(params: {
 export async function checkForUpdates(): Promise<UpdateInfo> {
   if (!isTauriRuntime()) {
     return {
-      currentVersion: "1.1.0",
-      latestVersion: "1.1.0",
+      currentVersion: "1.2.0",
+      latestVersion: "1.2.0",
       updateAvailable: false,
       releaseUrl: "https://github.com/thimira20011/windows-dynamic-island/releases",
       assetName: null,
@@ -659,6 +659,7 @@ export function quitApp(): void {
 
 export interface IslandEventHandlers {
   onHoverChange: (hovered: boolean) => void;
+  onTabDodgeChange: (dodged: boolean) => void;
   onMediaUpdate: (media: MediaSnapshot) => void;
   onAudioUpdate: (audio: AudioState) => void;
   onActivityUpdate: (activity: Activity) => void;
@@ -692,6 +693,7 @@ export async function subscribeIslandEvents(
 
   const unlisteners = await Promise.all([
     listen<boolean>("island://cursor-hover", (e) => handlers.onHoverChange(e.payload)),
+    listen<boolean>("island://tab-dodge", (e) => handlers.onTabDodgeChange(e.payload)),
     listen<MediaSnapshot>("island://media-update", (e) => handlers.onMediaUpdate(e.payload)),
     listen<AudioState>("island://audio-update", (e) => handlers.onAudioUpdate(e.payload)),
     listen<Activity>("island://activity-update", (e) => handlers.onActivityUpdate(e.payload)),
