@@ -3,13 +3,14 @@
 //! Runs on a dedicated MTA COM thread that sleeps cleanly when idle and refreshes immediately
 //! upon UI expand or command dispatch to keep background CPU usage near 0%.
 
-use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 
 use island_core::AudioState;
 use tauri::AppHandle;
 use tokio_util::sync::CancellationToken;
+
+use crate::state::RuntimeFlags;
 
 pub type SharedAudioState = Arc<Mutex<AudioState>>;
 
@@ -42,26 +43,18 @@ impl AudioBridge {
 
 pub fn spawn_audio_worker(
     app: AppHandle,
-    media_playing: Arc<AtomicBool>,
-    island_hidden: Arc<AtomicBool>,
+    flags: Arc<RuntimeFlags>,
     cancel: CancellationToken,
 ) -> AudioBridge {
     let state = Arc::new(Mutex::new(AudioState::default()));
     let (tx, rx) = mpsc::channel::<AudioCommand>();
 
     #[cfg(windows)]
-    win32::spawn(
-        app,
-        Arc::clone(&state),
-        media_playing,
-        island_hidden,
-        rx,
-        cancel,
-    );
+    win32::spawn(app, Arc::clone(&state), flags, rx, cancel);
 
     #[cfg(not(windows))]
     {
-        let _ = (app, media_playing, island_hidden, rx, cancel);
+        let _ = (app, flags, rx, cancel);
     }
 
     AudioBridge { state, tx }
@@ -71,7 +64,6 @@ pub fn spawn_audio_worker(
 mod win32 {
     use std::ffi::c_void;
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc::{Receiver, RecvTimeoutError};
     use std::time::{Duration, Instant};
 
@@ -92,6 +84,7 @@ mod win32 {
     use windows::core::{GUID, HRESULT, Interface, PCWSTR, PWSTR};
 
     use super::{AudioCommand, SharedAudioState};
+    use crate::state::RuntimeFlags;
 
     // shortcut: uses Windows undocumented `CPolicyConfigClient` COM interface for default audio
     // output switching (standard approach used by EarTrumpet/SoundSwitch); upgrade if Microsoft
@@ -141,15 +134,14 @@ mod win32 {
     pub fn spawn(
         app: AppHandle,
         shared: SharedAudioState,
-        media_playing: Arc<AtomicBool>,
-        island_hidden: Arc<AtomicBool>,
+        flags: Arc<RuntimeFlags>,
         rx: Receiver<AudioCommand>,
         cancel: CancellationToken,
     ) {
         let res = std::thread::Builder::new()
             .name("island-wasapi-audio".into())
             .spawn(move || {
-                run_worker(&app, &shared, &media_playing, &island_hidden, &rx, &cancel);
+                run_worker(&app, &shared, &flags, &rx, &cancel);
             });
 
         if let Err(err) = res {
@@ -160,8 +152,7 @@ mod win32 {
     fn run_worker(
         app: &AppHandle,
         shared: &SharedAudioState,
-        media_playing: &AtomicBool,
-        island_hidden: &AtomicBool,
+        flags: &RuntimeFlags,
         rx: &Receiver<AudioCommand>,
         cancel: &CancellationToken,
     ) {
@@ -178,25 +169,28 @@ mod win32 {
         };
 
         // Initial snapshot on startup.
-        publish_if_changed(app, shared, read_audio_state(&enumerator));
+        publish_if_changed(app, shared, read_audio_state(&enumerator, true, &[]));
         let mut last_state_poll = Instant::now();
+        let mut last_device_enum = Instant::now();
         let mut cached_meter: Option<IAudioMeterInformation> = activate_peak_meter(&enumerator);
         let mut last_peak_emitted: f32 = 0.0;
 
         while !cancel.is_cancelled() {
-            let meter_active =
-                media_playing.load(Ordering::Acquire) && !island_hidden.load(Ordering::Acquire);
+            let meter_active = flags.is_wave_meter_needed();
             let wait = if meter_active {
                 Duration::from_millis(55)
             } else {
-                Duration::from_millis(2500)
+                Duration::from_millis(3000)
             };
 
             match rx.recv_timeout(wait) {
                 Ok(cmd) => {
                     let mut device_changed = false;
+                    let mut enum_devices = false;
                     match cmd {
-                        AudioCommand::Refresh => {}
+                        AudioCommand::Refresh => {
+                            enum_devices = true;
+                        }
                         AudioCommand::SetVolume(pct) => {
                             let _ = set_master_volume(&enumerator, pct);
                         }
@@ -216,25 +210,49 @@ mod win32 {
                                 tracing::warn!(error = %err, "failed to switch default audio output");
                             } else {
                                 device_changed = true;
+                                enum_devices = true;
                             }
                         }
                     }
-                    publish_if_changed(app, shared, read_audio_state(&enumerator));
+                    let cached_devs = shared.lock().map(|g| g.devices.clone()).unwrap_or_default();
+                    publish_if_changed(
+                        app,
+                        shared,
+                        read_audio_state(&enumerator, enum_devices, &cached_devs),
+                    );
                     last_state_poll = Instant::now();
+                    if enum_devices {
+                        last_device_enum = Instant::now();
+                    }
                     if device_changed {
                         cached_meter = activate_peak_meter(&enumerator);
                     }
                 }
                 Err(RecvTimeoutError::Timeout) => {
-                    if last_state_poll.elapsed() >= Duration::from_millis(2500) {
-                        let prev_id = shared.lock().ok().and_then(|g| g.default_device_id.clone());
-                        let next_state = read_audio_state(&enumerator);
-                        let changed_dev = prev_id != next_state.default_device_id;
-                        publish_if_changed(app, shared, next_state);
-                        last_state_poll = Instant::now();
-                        if changed_dev || cached_meter.is_none() {
-                            cached_meter = activate_peak_meter(&enumerator);
+                    if last_state_poll.elapsed() >= Duration::from_millis(3000) {
+                        if !flags.is_hidden() {
+                            let (prev_id, cached_devs) = shared
+                                .lock()
+                                .map(|g| (g.default_device_id.clone(), g.devices.clone()))
+                                .unwrap_or((None, Vec::new()));
+                            let need_enum = last_device_enum.elapsed() >= Duration::from_secs(12);
+                            let next_state = read_audio_state(&enumerator, need_enum, &cached_devs);
+                            let changed_dev = prev_id != next_state.default_device_id;
+                            let final_state = if changed_dev && !need_enum {
+                                last_device_enum = Instant::now();
+                                read_audio_state(&enumerator, true, &cached_devs)
+                            } else {
+                                if need_enum {
+                                    last_device_enum = Instant::now();
+                                }
+                                next_state
+                            };
+                            publish_if_changed(app, shared, final_state);
+                            if changed_dev || cached_meter.is_none() {
+                                cached_meter = activate_peak_meter(&enumerator);
+                            }
                         }
+                        last_state_poll = Instant::now();
                     }
 
                     if meter_active {
@@ -289,7 +307,11 @@ mod win32 {
         }
     }
 
-    fn read_audio_state(enumerator: &IMMDeviceEnumerator) -> AudioState {
+    fn read_audio_state(
+        enumerator: &IMMDeviceEnumerator,
+        enum_devices: bool,
+        cached_devices: &[AudioDevice],
+    ) -> AudioState {
         let mut state = AudioState::default();
 
         // SAFETY: `enumerator` is a valid COM object on this MTA thread.
@@ -323,33 +345,45 @@ mod win32 {
             }
         }
 
-        // SAFETY: `EnumAudioEndpoints` returns active render devices on this MTA thread.
-        let collection_opt =
-            unsafe { enumerator.EnumAudioEndpoints(EDataFlow(eRender.0), DEVICE_STATE_ACTIVE) }
-                .ok();
-        if let Some(collection) = collection_opt {
-            // SAFETY: `collection` is a valid `IMMDeviceCollection` on this MTA thread.
-            let count = unsafe { collection.GetCount() }.unwrap_or(0);
-            state.devices.reserve(count as usize);
-            for i in 0..count {
-                // SAFETY: `i < count` bounds-checked against `collection.GetCount()`.
-                let Ok(dev) = (unsafe { collection.Item(i) }) else {
-                    continue;
-                };
-                // SAFETY: `dev` is a valid `IMMDevice` from `collection.Item(i)`.
-                let Ok(raw_id) = (unsafe { dev.GetId() }) else {
-                    continue;
-                };
-                let id_guard = CoTaskMemStr(raw_id);
-                // SAFETY: `id_guard.0` is null-terminated UTF-16 from `IMMDevice::GetId`.
-                let id = unsafe { id_guard.0.to_string() }.unwrap_or_default();
-                let full_name = read_friendly_name(&dev).unwrap_or_else(|| "Audio Output".into());
-                let is_default = state.default_device_id.as_deref() == Some(id.as_str());
-                state.devices.push(AudioDevice {
-                    id,
-                    name: shorten_device_name(&full_name),
-                    is_default,
-                });
+        if !enum_devices && !cached_devices.is_empty() {
+            state.devices = cached_devices
+                .iter()
+                .map(|d| AudioDevice {
+                    id: d.id.clone(),
+                    name: d.name.clone(),
+                    is_default: state.default_device_id.as_deref() == Some(d.id.as_str()),
+                })
+                .collect();
+        } else {
+            // SAFETY: `EnumAudioEndpoints` returns active render devices on this MTA thread.
+            let collection_opt =
+                unsafe { enumerator.EnumAudioEndpoints(EDataFlow(eRender.0), DEVICE_STATE_ACTIVE) }
+                    .ok();
+            if let Some(collection) = collection_opt {
+                // SAFETY: `collection` is a valid `IMMDeviceCollection` on this MTA thread.
+                let count = unsafe { collection.GetCount() }.unwrap_or(0);
+                state.devices.reserve(count as usize);
+                for i in 0..count {
+                    // SAFETY: `i < count` bounds-checked against `collection.GetCount()`.
+                    let Ok(dev) = (unsafe { collection.Item(i) }) else {
+                        continue;
+                    };
+                    // SAFETY: `dev` is a valid `IMMDevice` from `collection.Item(i)`.
+                    let Ok(raw_id) = (unsafe { dev.GetId() }) else {
+                        continue;
+                    };
+                    let id_guard = CoTaskMemStr(raw_id);
+                    // SAFETY: `id_guard.0` is null-terminated UTF-16 from `IMMDevice::GetId`.
+                    let id = unsafe { id_guard.0.to_string() }.unwrap_or_default();
+                    let full_name =
+                        read_friendly_name(&dev).unwrap_or_else(|| "Audio Output".into());
+                    let is_default = state.default_device_id.as_deref() == Some(id.as_str());
+                    state.devices.push(AudioDevice {
+                        id,
+                        name: shorten_device_name(&full_name),
+                        is_default,
+                    });
+                }
             }
         }
 

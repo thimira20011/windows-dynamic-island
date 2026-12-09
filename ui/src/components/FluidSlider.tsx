@@ -8,13 +8,13 @@ interface FluidSliderProps {
   ariaLabel: string;
   accentColor?: string;
   onChange: (next: number) => void;
-  /** Optional callback fired once when pointer drag/click completes (avoids IPC spam on seek). */
+  /** Optional callback fired once when pointer drag/click or keyboard adjustment completes. */
   onCommit?: (finalValue: number) => void;
 }
 
 /**
  * Custom pointer-captured hardware pill slider (no native `<input type="range">` focus theft
- * or clunky browser chrome). Supports smooth drag, click-to-jump, and optional release commit.
+ * on mouse click, while supporting full WAI-ARIA keyboard navigation via Tab + Arrow/Home/End).
  */
 export function FluidSlider({
   value,
@@ -32,6 +32,14 @@ export function FluidSlider({
 
   const ratio = max > min ? Math.max(0, Math.min(1, (value - min) / (max - min))) : 0;
 
+  const snapValue = useCallback(
+    (raw: number): number => {
+      const snapped = Math.round((raw - min) / step) * step + min;
+      return Math.max(min, Math.min(max, Number(snapped.toFixed(4))));
+    },
+    [min, max, step]
+  );
+
   const computeFromClientX = useCallback(
     (clientX: number): number | null => {
       const el = trackRef.current;
@@ -39,23 +47,56 @@ export function FluidSlider({
       const rect = el.getBoundingClientRect();
       if (rect.width <= 0) return null;
       const frac = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
-      const raw = min + frac * (max - min);
-      const snapped = Math.round((raw - min) / step) * step + min;
-      return Math.max(min, Math.min(max, Number(snapped.toFixed(4))));
+      return snapValue(min + frac * (max - min));
     },
-    [min, max, step]
+    [min, max, snapValue]
   );
+
+  const handleKeyDown = (e: React.KeyboardEvent) => {
+    const pageStep = Math.max(step, (max - min) / 10);
+    let next: number | null = null;
+    switch (e.key) {
+      case "ArrowRight":
+      case "ArrowUp":
+        next = snapValue(value + step);
+        break;
+      case "ArrowLeft":
+      case "ArrowDown":
+        next = snapValue(value - step);
+        break;
+      case "PageUp":
+        next = snapValue(value + pageStep);
+        break;
+      case "PageDown":
+        next = snapValue(value - pageStep);
+        break;
+      case "Home":
+        next = min;
+        break;
+      case "End":
+        next = max;
+        break;
+      default:
+        return;
+    }
+    e.preventDefault();
+    lastValueRef.current = next;
+    onChange(next);
+    onCommit?.(next);
+  };
 
   return (
     <div
       ref={trackRef}
       role="slider"
-      tabIndex={-1}
+      tabIndex={0}
       aria-label={ariaLabel}
       aria-valuemin={min}
       aria-valuemax={max}
       aria-valuenow={value}
+      onKeyDown={handleKeyDown}
       onPointerDown={(e) => {
+        // Keep mouse pointer interactions non-activating so Windows foreground focus is never stolen.
         e.preventDefault();
         e.currentTarget.setPointerCapture(e.pointerId);
         setDragging(true);
@@ -82,12 +123,12 @@ export function FluidSlider({
         onCommit?.(finalVal);
       }}
       onPointerCancel={() => setDragging(false)}
-      className="group relative flex h-5 flex-1 cursor-pointer touch-none items-center"
+      className="island-focus-ring group relative flex h-5 flex-1 cursor-pointer touch-none items-center rounded-full"
     >
       {/* Background rail */}
       <div
         className="relative h-[5px] w-full overflow-hidden rounded-full transition-[height] duration-150 group-hover:h-[6px]"
-        style={{ backgroundColor: "var(--island-surface-active)" }}
+        style={{ backgroundColor: "var(--island-track)" }}
       >
         {/* Active fill */}
         <div
@@ -107,8 +148,8 @@ export function FluidSlider({
         style={{
           left: `${ratio * 100}%`,
           backgroundColor: "#ffffff",
-          border: "1px solid rgba(0, 0, 0, 0.22)",
-          boxShadow: "0 1px 4px rgba(0, 0, 0, 0.45)",
+          border: "1px solid rgba(15, 23, 42, 0.25)",
+          boxShadow: "0 1px 4px rgba(0, 0, 0, 0.35)",
           transform: dragging
             ? "translate(-50%, -50%) scale(1.18)"
             : "translate(-50%, -50%) scale(0.96)",

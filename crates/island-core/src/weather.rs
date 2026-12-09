@@ -5,6 +5,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{IslandError, Result};
+use crate::http::shared_http_client;
 
 /// Geographic coordinates and human label for a weather city.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -71,13 +72,7 @@ pub const fn wmo_code_to_meta(code: u16) -> (&'static str, &'static str) {
     }
 }
 
-fn build_http_client() -> Result<reqwest::Client> {
-    reqwest::Client::builder()
-        .timeout(Duration::from_secs(8))
-        .user_agent("WindowsDynamicIsland/0.5")
-        .build()
-        .map_err(|e| IslandError::Network(e.to_string()))
-}
+const WEATHER_TIMEOUT: Duration = Duration::from_secs(8);
 
 #[derive(Deserialize)]
 struct GeoResponse {
@@ -103,9 +98,10 @@ pub async fn search_weather_cities(query: &str) -> Result<Vec<WeatherLocation>> 
     if trimmed.len() < 2 {
         return Ok(Vec::new());
     }
-    let client = build_http_client()?;
+    let client = shared_http_client()?;
     let resp: GeoResponse = client
         .get("https://geocoding-api.open-meteo.com/v1/search")
+        .timeout(WEATHER_TIMEOUT)
         .query(&[
             ("name", trimmed),
             ("count", "6"),
@@ -145,9 +141,10 @@ struct IpGeoResponse {
 
 /// Resolves an approximate city from public IP (no API key) when no city is saved yet.
 pub async fn geolocate_city_by_ip() -> Option<WeatherLocation> {
-    let client = build_http_client().ok()?;
+    let client = shared_http_client().ok()?;
     let resp: IpGeoResponse = client
         .get("https://ipwho.is/")
+        .timeout(WEATHER_TIMEOUT)
         .send()
         .await
         .ok()?
@@ -207,12 +204,13 @@ struct DailyBlock {
 ///
 /// Returns [`IslandError::Network`] if the request or JSON parse fails.
 pub async fn fetch_open_meteo_weather(location: &WeatherLocation) -> Result<WeatherSnapshot> {
-    let client = build_http_client()?;
+    let client = shared_http_client()?;
     let lat = format!("{:.4}", location.latitude);
     let lon = format!("{:.4}", location.longitude);
 
     let raw = client
         .get("https://api.open-meteo.com/v1/forecast")
+        .timeout(WEATHER_TIMEOUT)
         .query(&[
             ("latitude", lat.as_str()),
             ("longitude", lon.as_str()),

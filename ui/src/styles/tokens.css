@@ -1,32 +1,139 @@
 @import "tailwindcss";
-@import "@fontsource/plus-jakarta-sans/500.css";
-@import "@fontsource/plus-jakarta-sans/600.css";
-@import "@fontsource/plus-jakarta-sans/700.css";
-@import "@fontsource/jetbrains-mono/500.css";
-@import "@fontsource/jetbrains-mono/600.css";
 
-/* 1. True OLED Pixel-Off Black (0% background subpixel wear) */
+/* Explicit WOFF2-only Latin/Latin-Ext font subsets (~250 KB smaller embedded binary than full @fontsource CSS) */
+@font-face {
+  font-family: "Plus Jakarta Sans";
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+  src: url("@fontsource/plus-jakarta-sans/files/plus-jakarta-sans-latin-ext-500-normal.woff2") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+  font-family: "Plus Jakarta Sans";
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+  src: url("@fontsource/plus-jakarta-sans/files/plus-jakarta-sans-latin-500-normal.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "Plus Jakarta Sans";
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src: url("@fontsource/plus-jakarta-sans/files/plus-jakarta-sans-latin-ext-600-normal.woff2") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+  font-family: "Plus Jakarta Sans";
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src: url("@fontsource/plus-jakarta-sans/files/plus-jakarta-sans-latin-600-normal.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "Plus Jakarta Sans";
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url("@fontsource/plus-jakarta-sans/files/plus-jakarta-sans-latin-ext-700-normal.woff2") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+  font-family: "Plus Jakarta Sans";
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url("@fontsource/plus-jakarta-sans/files/plus-jakarta-sans-latin-700-normal.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "JetBrains Mono";
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+  src: url("@fontsource/jetbrains-mono/files/jetbrains-mono-latin-ext-500-normal.woff2") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+  font-family: "JetBrains Mono";
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+  src: url("@fontsource/jetbrains-mono/files/jetbrains-mono-latin-500-normal.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "JetBrains Mono";
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src: url("@fontsource/jetbrains-mono/files/jetbrains-mono-latin-ext-600-normal.woff2") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+  font-family: "JetBrains Mono";
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src: url("@fontsource/jetbrains-mono/files/jetbrains-mono-latin-600-normal.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+/* 1. True OLED Pixel-Off Black (0% background subpixel wear, WCAG AA contrast) */
 :root,
 :root[data-surface="oledBlack"] {
   --island-glass-opacity: 0.74;
   --island-shell: #000000;
   --island-popover: #0b0d12;
-  --island-shell-rim: rgba(255, 255, 255, 0.08);
-  --island-shell-specular: rgba(255, 255, 255, 0.03);
+  --island-shell-rim: rgba(255, 255, 255, 0.085);
+  --island-shell-specular: rgba(255, 255, 255, 0.035);
   --island-surface: #0e1015;
   --island-surface-hover: #171a22;
   --island-surface-active: #222633;
-  --island-hairline: rgba(255, 255, 255, 0.075);
+  --island-trough: rgba(0, 0, 0, 0.42);
+  --island-track: rgba(255, 255, 255, 0.11);
+  --island-card-subtle: rgba(255, 255, 255, 0.032);
+  --island-inset-rim: rgba(255, 255, 255, 0.055);
+  --island-input-bg: rgba(0, 0, 0, 0.32);
+  --island-code-bg: rgba(0, 0, 0, 0.58);
+  --island-code-fg: #e0f2fe;
+  --island-code-border: rgba(255, 255, 255, 0.1);
+  --island-inline-code-bg: rgba(255, 255, 255, 0.1);
+  --island-inline-code-fg: #7dd3fc;
+  --island-hairline: rgba(255, 255, 255, 0.08);
   --island-text-primary: #f2f4f8;
-  --island-text-secondary: #929bab;
-  --island-text-muted: #5a6171;
+  --island-text-secondary: #a1abbc;
+  --island-text-muted: #7c8598;
   --island-accent-dynamic: #e85d75;
+  --island-accent-sky: #38bdf8;
+  --island-accent-emerald: #34d399;
+  --island-accent-amber: #fbbf24;
+  --island-accent-rose: #fb7185;
+  --island-accent-violet: #a78bfa;
+  --island-accent-indigo: #818cf8;
+  --island-accent-cyan: #22d3ee;
+  --island-accent-pink: #f472b6;
+  --island-accent-orange: #fb923c;
   --island-ok: #34d399;
   --island-warn: #fbbf24;
   --island-danger: #f87171;
+  --island-badge-warn-bg: rgba(251, 191, 36, 0.16);
+  --island-badge-warn-border: rgba(251, 191, 36, 0.36);
+  --island-badge-warn-fg: #fcd34d;
+  --island-badge-info-bg: rgba(56, 189, 248, 0.14);
+  --island-badge-info-border: rgba(56, 189, 248, 0.36);
+  --island-badge-info-fg: #7dd3fc;
+  --island-badge-ok-bg: rgba(52, 211, 153, 0.14);
+  --island-badge-ok-border: rgba(52, 211, 153, 0.36);
+  --island-badge-ok-fg: #6ee7b7;
+  --island-badge-danger-bg: rgba(248, 113, 113, 0.15);
+  --island-badge-danger-border: rgba(248, 113, 113, 0.38);
+  --island-badge-danger-fg: #fda4af;
   --island-play-bg: #f5f7fa;
   --island-play-fg: #000000;
-  --island-backdrop: none;
 }
 
 /* 2. Liquid Glass Dark (Smoked translucent obsidian glass with user-adjustable opacity) */
@@ -38,39 +145,99 @@
   --island-surface: rgba(255, 255, 255, 0.075);
   --island-surface-hover: rgba(255, 255, 255, 0.13);
   --island-surface-active: rgba(255, 255, 255, 0.19);
+  --island-trough: rgba(0, 0, 0, 0.32);
+  --island-track: rgba(255, 255, 255, 0.14);
+  --island-card-subtle: rgba(255, 255, 255, 0.045);
+  --island-inset-rim: rgba(255, 255, 255, 0.1);
+  --island-input-bg: rgba(0, 0, 0, 0.28);
+  --island-code-bg: rgba(0, 0, 0, 0.54);
+  --island-code-fg: #e0f2fe;
+  --island-code-border: rgba(255, 255, 255, 0.12);
+  --island-inline-code-bg: rgba(255, 255, 255, 0.12);
+  --island-inline-code-fg: #7dd3fc;
   --island-hairline: rgba(255, 255, 255, 0.13);
   --island-text-primary: #f8fafc;
-  --island-text-secondary: #b6bfcf;
-  --island-text-muted: #7a8499;
+  --island-text-secondary: #bcc6d6;
+  --island-text-muted: #8b96ab;
   --island-accent-dynamic: #f472b6;
+  --island-accent-sky: #38bdf8;
+  --island-accent-emerald: #34d399;
+  --island-accent-amber: #fbbf24;
+  --island-accent-rose: #fb7185;
+  --island-accent-violet: #a78bfa;
+  --island-accent-indigo: #818cf8;
+  --island-accent-cyan: #22d3ee;
+  --island-accent-pink: #f472b6;
+  --island-accent-orange: #fb923c;
   --island-ok: #34d399;
   --island-warn: #fbbf24;
   --island-danger: #f87171;
+  --island-badge-warn-bg: rgba(251, 191, 36, 0.17);
+  --island-badge-warn-border: rgba(251, 191, 36, 0.38);
+  --island-badge-warn-fg: #fcd34d;
+  --island-badge-info-bg: rgba(56, 189, 248, 0.15);
+  --island-badge-info-border: rgba(56, 189, 248, 0.38);
+  --island-badge-info-fg: #7dd3fc;
+  --island-badge-ok-bg: rgba(52, 211, 153, 0.15);
+  --island-badge-ok-border: rgba(52, 211, 153, 0.38);
+  --island-badge-ok-fg: #6ee7b7;
+  --island-badge-danger-bg: rgba(248, 113, 113, 0.16);
+  --island-badge-danger-border: rgba(248, 113, 113, 0.4);
+  --island-badge-danger-fg: #fda4af;
   --island-play-bg: rgba(255, 255, 255, 0.94);
   --island-play-fg: #090b10;
-  --island-backdrop: blur(22px) saturate(160%);
 }
 
-/* 3. Frosted Daylight Liquid Glass */
+/* 3. Frosted Daylight Liquid Glass (High-contrast daylight tokens >= 4.5:1 WCAG AA) */
 :root[data-surface="frostedLight"] {
-  --island-shell: rgba(246, 248, 252, var(--island-glass-opacity, 0.84));
-  --island-popover: rgba(246, 248, 252, 0.96);
-  --island-shell-rim: rgba(255, 255, 255, calc(0.55 + var(--island-glass-opacity, 0.84) * 0.35));
-  --island-shell-specular: rgba(255, 255, 255, calc(0.38 + (1 - var(--island-glass-opacity, 0.84)) * 0.35));
+  --island-shell: rgba(246, 248, 252, var(--island-glass-opacity, 0.86));
+  --island-popover: rgba(248, 250, 253, 0.98);
+  --island-shell-rim: rgba(15, 23, 42, 0.14);
+  --island-shell-specular: rgba(255, 255, 255, calc(0.45 + (1 - var(--island-glass-opacity, 0.86)) * 0.35));
   --island-surface: rgba(15, 23, 42, 0.055);
   --island-surface-hover: rgba(15, 23, 42, 0.095);
   --island-surface-active: rgba(15, 23, 42, 0.14);
-  --island-hairline: rgba(15, 23, 42, 0.1);
-  --island-text-primary: #101319;
-  --island-text-secondary: #515b6d;
-  --island-text-muted: #828ca0;
-  --island-accent-dynamic: #d94660;
-  --island-ok: #059669;
-  --island-warn: #d97706;
-  --island-danger: #dc2626;
-  --island-play-bg: #101319;
-  --island-play-fg: #f8f9fb;
-  --island-backdrop: blur(22px) saturate(170%);
+  --island-trough: rgba(15, 23, 42, 0.075);
+  --island-track: rgba(15, 23, 42, 0.13);
+  --island-card-subtle: rgba(15, 23, 42, 0.038);
+  --island-inset-rim: rgba(255, 255, 255, 0.72);
+  --island-input-bg: rgba(255, 255, 255, 0.72);
+  --island-code-bg: rgba(15, 23, 42, 0.065);
+  --island-code-fg: #0f172a;
+  --island-code-border: rgba(15, 23, 42, 0.13);
+  --island-inline-code-bg: rgba(15, 23, 42, 0.085);
+  --island-inline-code-fg: #0369a1;
+  --island-hairline: rgba(15, 23, 42, 0.11);
+  --island-text-primary: #0f172a;
+  --island-text-secondary: #3f4a5c;
+  --island-text-muted: #5b667a;
+  --island-accent-dynamic: #be123c;
+  --island-accent-sky: #0284c7;
+  --island-accent-emerald: #047857;
+  --island-accent-amber: #b45309;
+  --island-accent-rose: #be123c;
+  --island-accent-violet: #6d28d9;
+  --island-accent-indigo: #4338ca;
+  --island-accent-cyan: #0e7490;
+  --island-accent-pink: #be185d;
+  --island-accent-orange: #c2410c;
+  --island-ok: #047857;
+  --island-warn: #b45309;
+  --island-danger: #b91c1c;
+  --island-badge-warn-bg: rgba(217, 119, 6, 0.13);
+  --island-badge-warn-border: rgba(180, 83, 9, 0.32);
+  --island-badge-warn-fg: #92400e;
+  --island-badge-info-bg: rgba(2, 132, 199, 0.12);
+  --island-badge-info-border: rgba(2, 132, 199, 0.32);
+  --island-badge-info-fg: #0369a1;
+  --island-badge-ok-bg: rgba(5, 150, 105, 0.12);
+  --island-badge-ok-border: rgba(5, 150, 105, 0.32);
+  --island-badge-ok-fg: #065f46;
+  --island-badge-danger-bg: rgba(220, 38, 38, 0.11);
+  --island-badge-danger-border: rgba(220, 38, 38, 0.3);
+  --island-badge-danger-fg: #991b1b;
+  --island-play-bg: #0f172a;
+  --island-play-fg: #f8fafc;
 }
 
 *,
@@ -99,18 +266,14 @@ body,
   font-variant-numeric: tabular-nums;
 }
 
-.island-spring {
-  transition:
-    width 360ms cubic-bezier(0.22, 1.22, 0.36, 1),
-    height 360ms cubic-bezier(0.22, 1.22, 0.36, 1),
-    opacity 260ms ease-out;
+.island-focus-ring:focus-visible {
+  outline: 2px solid var(--island-accent-sky);
+  outline-offset: 2px;
 }
 
-.island-spring-closing {
-  transition:
-    width 250ms cubic-bezier(0.32, 0.94, 0.56, 1),
-    height 250ms cubic-bezier(0.32, 0.94, 0.56, 1),
-    opacity 320ms ease-out;
+.pill-fade-mask {
+  mask-image: linear-gradient(to right, #000 84%, transparent 100%);
+  -webkit-mask-image: linear-gradient(to right, #000 84%, transparent 100%);
 }
 
 .island-scroll::-webkit-scrollbar {
@@ -162,13 +325,24 @@ body,
   animation: tab-enter 170ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .island-spring,
-  .island-spring-closing {
-    transition-duration: 120ms;
-    transition-timing-function: ease-out;
+@keyframes pill-swap-enter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 3px, 0) scale(0.985);
   }
-  .tab-enter {
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.pill-swap-enter {
+  animation: pill-swap-enter 190ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tab-enter,
+  .pill-swap-enter {
     animation: none;
   }
   .eq-bar-anim {

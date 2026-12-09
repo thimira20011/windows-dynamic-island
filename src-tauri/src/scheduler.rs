@@ -1,9 +1,12 @@
-//! Low-overhead background Pomodoro timer & natural-language reminder scheduler.
+//! Zero-idle-SQL background Pomodoro timer & natural-language reminder scheduler.
 //!
-//! Sleeps at 0.5 Hz when idle (no active timer) and ticks cleanly at 1 Hz only while a countdown
-//! is running, driving `ActivityKey::TimerRunning` and `ActivityKey::TimerAlert` on the compact pill.
+//! Caches the next pending reminder timestamp in memory (`next_due_secs`) and parks on an `mpsc`
+//! wakeup channel for up to 30 seconds when idle, performing **0 SQLite queries** until a reminder
+//! is actually due or mutated, while ticking cleanly at 1 Hz only during active Pomodoro sessions.
 
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -38,12 +41,14 @@ impl Default for TimerRuntime {
 #[derive(Debug, Clone)]
 pub struct SchedulerHandle {
     state: Arc<Mutex<TimerRuntime>>,
+    next_due_secs: Arc<AtomicI64>,
+    wake_tx: Sender<()>,
     hub: Arc<ActivityHub>,
     app: AppHandle,
 }
 
 impl SchedulerHandle {
-    /// Spawns the lightweight background timer & reminder scheduler.
+    /// Spawns the lightweight event-woken timer & reminder scheduler.
     pub fn spawn(
         app: AppHandle,
         store: Arc<Mutex<IslandStore>>,
@@ -51,17 +56,55 @@ impl SchedulerHandle {
         cancel: CancellationToken,
     ) -> Self {
         let state = Arc::new(Mutex::new(TimerRuntime::default()));
+        let initial_due = store
+            .lock()
+            .ok()
+            .and_then(|s| s.next_pending_reminder_due_at().ok().flatten())
+            .unwrap_or(i64::MAX);
+        let next_due_secs = Arc::new(AtomicI64::new(initial_due));
+        let (wake_tx, wake_rx) = mpsc::channel::<()>();
+
         let handle = Self {
             state: Arc::clone(&state),
+            next_due_secs: Arc::clone(&next_due_secs),
+            wake_tx: wake_tx.clone(),
             hub: Arc::clone(&hub),
             app: app.clone(),
         };
 
+        let cancel_waker = cancel.clone();
+        let shutdown_tx = wake_tx;
+        tauri::async_runtime::spawn(async move {
+            cancel_waker.cancelled().await;
+            let _ = shutdown_tx.send(());
+        });
+
         let _ = std::thread::Builder::new()
             .name("island-timer-reminders".into())
-            .spawn(move || run_scheduler_loop(&app, &store, &hub, &state, &cancel));
+            .spawn(move || {
+                run_scheduler_loop(
+                    &app,
+                    &store,
+                    &hub,
+                    &state,
+                    &next_due_secs,
+                    &wake_rx,
+                    &cancel,
+                );
+            });
 
         handle
+    }
+
+    /// Re-reads the earliest pending reminder timestamp after any reminder mutation.
+    pub fn refresh_next_due(&self, store: &Arc<Mutex<IslandStore>>) {
+        let next = store
+            .lock()
+            .ok()
+            .and_then(|s| s.next_pending_reminder_due_at().ok().flatten())
+            .unwrap_or(i64::MAX);
+        self.next_due_secs.store(next, Ordering::Release);
+        let _ = self.wake_tx.send(());
     }
 
     #[must_use]
@@ -88,6 +131,7 @@ impl SchedulerHandle {
             TimerSnapshot::default()
         };
         self.sync_timer_activity(&snap);
+        let _ = self.wake_tx.send(());
         let _ = self.app.emit("island://timer-update", &snap);
         snap
     }
@@ -105,6 +149,7 @@ impl SchedulerHandle {
             TimerSnapshot::default()
         };
         self.hub.remove(ActivityKey::TimerRunning);
+        let _ = self.wake_tx.send(());
         let _ = self.app.emit("island://timer-update", &snap);
         snap
     }
@@ -128,6 +173,7 @@ impl SchedulerHandle {
             TimerSnapshot::default()
         };
         self.sync_timer_activity(&snap);
+        let _ = self.wake_tx.send(());
         let _ = self.app.emit("island://timer-update", &snap);
         snap
     }
@@ -144,6 +190,7 @@ impl SchedulerHandle {
         };
         self.hub.remove(ActivityKey::TimerRunning);
         self.hub.remove(ActivityKey::TimerAlert);
+        let _ = self.wake_tx.send(());
         let _ = self.app.emit("island://timer-update", &snap);
         snap
     }
@@ -162,6 +209,7 @@ impl SchedulerHandle {
         };
         self.hub.remove(ActivityKey::TimerRunning);
         self.hub.remove(ActivityKey::TimerAlert);
+        let _ = self.wake_tx.send(());
         let _ = self.app.emit("island://timer-update", &snap);
         snap
     }
@@ -217,6 +265,8 @@ fn run_scheduler_loop(
     store: &Arc<Mutex<IslandStore>>,
     hub: &Arc<ActivityHub>,
     state: &Arc<Mutex<TimerRuntime>>,
+    next_due_secs: &AtomicI64,
+    wake_rx: &Receiver<()>,
     cancel: &CancellationToken,
 ) {
     let mut last_published_rem: Option<u64> = None;
@@ -271,30 +321,69 @@ fn run_scheduler_loop(
             let _ = app.emit("island://timer-update", snap);
         }
 
-        // 2. Check due SQLite reminders (indexed lightweight query).
-        let due_items = store
-            .lock()
-            .ok()
-            .and_then(|s| s.list_due_reminders(now_secs).ok())
-            .unwrap_or_default();
-
-        for item in due_items {
-            let newly_alerted = state
+        // 2. Check due SQLite reminders ONLY when `now_secs >= cached next_due_secs` (0 idle SQL!).
+        let cached_due = next_due_secs.load(Ordering::Acquire);
+        if cached_due != i64::MAX && now_secs >= cached_due {
+            let due_items = store
                 .lock()
-                .map(|mut rt| rt.alerted_reminders.insert(item.id.0))
-                .unwrap_or(false);
-            if newly_alerted {
-                hub.upsert(
-                    ActivityKey::TimerAlert,
-                    Activity::TimerAlert {
-                        label: item.title.clone(),
-                    },
-                );
-                let _ = app.emit("island://reminder-due", item);
+                .ok()
+                .and_then(|s| s.list_due_reminders(now_secs).ok())
+                .unwrap_or_default();
+
+            let mut all_already_alerted = true;
+            for item in due_items {
+                let newly_alerted = state
+                    .lock()
+                    .map(|mut rt| rt.alerted_reminders.insert(item.id.0))
+                    .unwrap_or(false);
+                if newly_alerted {
+                    all_already_alerted = false;
+                    hub.upsert(
+                        ActivityKey::TimerAlert,
+                        Activity::TimerAlert {
+                            label: item.title.clone(),
+                        },
+                    );
+                    let _ = app.emit("island://reminder-due", item);
+                }
+            }
+            if all_already_alerted {
+                // Avoid re-querying every wake while an overdue reminder remains un-dismissed;
+                // mutations (`add`/`snooze`/`toggle`/`delete`) refresh `next_due_secs` immediately.
+                let next_unalerted = store
+                    .lock()
+                    .ok()
+                    .and_then(|s| s.list_reminders().ok())
+                    .and_then(|all| {
+                        let alerted = state
+                            .lock()
+                            .map(|rt| rt.alerted_reminders.clone())
+                            .unwrap_or_default();
+                        all.into_iter()
+                            .filter(|r| !r.completed && !alerted.contains(&r.id.0))
+                            .map(|r| r.due_at)
+                            .min()
+                    })
+                    .unwrap_or(i64::MAX);
+                next_due_secs.store(next_unalerted, Ordering::Release);
             }
         }
 
-        // Sleep 1s while actively counting down, or 2s when idle to minimize background wakeups.
-        std::thread::sleep(Duration::from_secs(if timer_running { 1 } else { 2 }));
+        // Compute exact sleep duration: 1s while Pomodoro runs, else sleep up to 30s until next due reminder.
+        let next_due = next_due_secs.load(Ordering::Acquire);
+        let sleep_dur = if timer_running {
+            Duration::from_secs(1)
+        } else if next_due == i64::MAX {
+            Duration::from_secs(30)
+        } else {
+            let secs_left = next_due.saturating_sub(now_secs).clamp(1, 30) as u64;
+            Duration::from_secs(secs_left)
+        };
+
+        match wake_rx.recv_timeout(sleep_dur) {
+            Ok(()) => while wake_rx.try_recv().is_ok() {},
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
     }
 }

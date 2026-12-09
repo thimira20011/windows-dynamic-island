@@ -10,6 +10,7 @@ import {
   SlidersHorizontal,
   Type,
 } from "lucide-react";
+import { memo, useRef } from "react";
 import type { TabId } from "../types";
 
 interface HeaderNavProps {
@@ -38,7 +39,7 @@ const NAV_ITEMS: ReadonlyArray<{
   { id: "toggles", label: "Toggles", Icon: SlidersHorizontal },
 ];
 
-export function HeaderNav({
+export const HeaderNav = memo(function HeaderNav({
   activeTab,
   pinned,
   clipboardCount,
@@ -48,33 +49,60 @@ export function HeaderNav({
   onSelectTab,
   onTogglePin,
 }: HeaderNavProps) {
+  const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
+
+  const handleTabKeyDown = (e: React.KeyboardEvent, idx: number) => {
+    let nextIdx: number | null = null;
+    if (e.key === "ArrowRight") nextIdx = (idx + 1) % NAV_ITEMS.length;
+    else if (e.key === "ArrowLeft") nextIdx = (idx - 1 + NAV_ITEMS.length) % NAV_ITEMS.length;
+    else if (e.key === "Home") nextIdx = 0;
+    else if (e.key === "End") nextIdx = NAV_ITEMS.length - 1;
+    if (nextIdx !== null) {
+      e.preventDefault();
+      onSelectTab(NAV_ITEMS[nextIdx].id);
+      tabRefs.current[nextIdx]?.focus();
+    }
+  };
+
   return (
     <header className="flex items-center justify-between gap-2 pb-2.5">
-      <nav className="flex items-center gap-1" aria-label="Island sections">
-        {NAV_ITEMS.map(({ id, label, Icon }) => {
+      <nav
+        role="tablist"
+        aria-label="Island sections"
+        className="flex items-center gap-1"
+      >
+        {NAV_ITEMS.map(({ id, label, Icon }, idx) => {
           const isActive = activeTab === id;
           const badgeColor =
             !isActive && id === "clipboard" && clipboardCount > 0
               ? "var(--island-accent-dynamic)"
               : !isActive && id === "shelf" && shelfCount > 0
-                ? "#38bdf8"
+                ? "var(--island-accent-sky)"
                 : !isActive && id === "note" && timerActive
                   ? "var(--island-warn)"
                   : null;
           return (
             <button
               key={id}
+              ref={(el) => {
+                tabRefs.current[idx] = el;
+              }}
               type="button"
+              role="tab"
+              aria-selected={isActive}
+              aria-label={label}
+              tabIndex={isActive || (activeTab === "settings" && idx === 0) ? 0 : -1}
               onClick={() => onSelectTab(id)}
+              onKeyDown={(e) => handleTabKeyDown(e, idx)}
               title={label}
-              className="relative flex h-8 cursor-pointer items-center gap-1.5 rounded-full transition-all duration-200 hover:bg-[var(--island-surface-hover)] active:scale-95"
+              className="island-focus-ring relative flex h-8 cursor-pointer items-center gap-1.5 rounded-full transition-colors duration-150 hover:bg-[var(--island-surface-hover)] active:scale-95"
               style={{
                 paddingInline: isActive ? "12px" : "9px",
                 backgroundColor: isActive ? "var(--island-surface-active)" : undefined,
                 color: isActive
                   ? "var(--island-text-primary)"
                   : "var(--island-text-secondary)",
-                boxShadow: isActive ? "inset 0 1px 0 var(--island-shell-specular)" : "none",
+                boxShadow: isActive ? "inset 0 1px 0 var(--island-inset-rim)" : "none",
               }}
             >
               <Icon className="h-[15px] w-[15px] shrink-0" strokeWidth={1.8} />
@@ -92,7 +120,7 @@ export function HeaderNav({
         })}
       </nav>
 
-      {/* Right utility cluster: Pin + Settings (Voice-to-Text intentionally omitted) */}
+      {/* Right utility cluster: Pin + Settings */}
       <div className="flex items-center gap-1">
         <span
           className="mr-1 h-4 w-[1px]"
@@ -103,7 +131,9 @@ export function HeaderNav({
           type="button"
           onClick={onTogglePin}
           title={pinned ? "Unpin island" : "Pin island open"}
-          className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full transition-all duration-200 hover:bg-[var(--island-surface-hover)] active:scale-90"
+          aria-label={pinned ? "Unpin island" : "Pin island open"}
+          aria-pressed={pinned}
+          className="island-focus-ring flex h-8 w-8 cursor-pointer items-center justify-center rounded-full transition-all duration-150 hover:bg-[var(--island-surface-hover)] active:scale-90"
           style={{
             backgroundColor: pinned ? "var(--island-surface-active)" : undefined,
             color: pinned ? "var(--island-text-primary)" : "var(--island-text-secondary)",
@@ -120,7 +150,9 @@ export function HeaderNav({
           type="button"
           onClick={() => onSelectTab(activeTab === "settings" ? "home" : "settings")}
           title={updateAvailable ? "Settings (Update available!)" : "Settings"}
-          className="relative flex h-8 w-8 cursor-pointer items-center justify-center rounded-full transition-all duration-200 hover:bg-[var(--island-surface-hover)] active:scale-90"
+          aria-label={updateAvailable ? "Settings, update available" : "Settings"}
+          aria-pressed={activeTab === "settings"}
+          className="island-focus-ring relative flex h-8 w-8 cursor-pointer items-center justify-center rounded-full transition-all duration-150 hover:bg-[var(--island-surface-hover)] active:scale-90"
           style={{
             backgroundColor:
               activeTab === "settings" ? "var(--island-surface-active)" : undefined,
@@ -144,4 +176,4 @@ export function HeaderNav({
       </div>
     </header>
   );
-}
+});

@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -95,13 +96,22 @@ pub fn active_vpn_name() -> Option<String> {
 }
 
 /// Spawns all low-overhead desktop activity watchers.
-pub fn spawn_all_monitors(hub: Arc<ActivityHub>, cancel: CancellationToken) {
+pub fn spawn_all_monitors(
+    hub: Arc<ActivityHub>,
+    island_hidden: Arc<AtomicBool>,
+    cancel: CancellationToken,
+) {
     spawn_downloads_watcher(Arc::clone(&hub), cancel.clone());
     spawn_agent_fs_watcher(Arc::clone(&hub), cancel.clone());
     spawn_agent_loopback_webhook(Arc::clone(&hub), cancel.clone());
 
     #[cfg(windows)]
-    win32::spawn_privacy_and_vpn_monitor(hub, cancel);
+    win32::spawn_privacy_and_vpn_monitor(hub, island_hidden, cancel);
+
+    #[cfg(not(windows))]
+    {
+        let _ = island_hidden;
+    }
 }
 
 fn spawn_downloads_watcher(hub: Arc<ActivityHub>, cancel: CancellationToken) {
@@ -281,16 +291,37 @@ fn spawn_agent_loopback_webhook(hub: Arc<ActivityHub>, cancel: CancellationToken
                     tokio::spawn(async move {
                         let _permit = permit;
                         use tokio::io::{AsyncReadExt, AsyncWriteExt};
-                        let mut buf = [0u8; 4096];
-                        let read_res =
-                            tokio::time::timeout(WEBHOOK_READ_TIMEOUT, stream.read(&mut buf)).await;
-                        let Ok(Ok(n)) = read_res else {
-                            return;
-                        };
-                        if n == 0 {
+                        let mut buf = Vec::with_capacity(1024);
+                        let mut chunk = [0u8; 1024];
+                        let deadline = tokio::time::Instant::now() + WEBHOOK_READ_TIMEOUT;
+
+                        // Read until full HTTP headers + `Content-Length` bytes arrive (bounded to 4 KB),
+                        // handling split TCP writes from PowerShell / Python / curl cleanly.
+                        loop {
+                            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+                            if remaining.is_zero() || buf.len() >= 4096 {
+                                break;
+                            }
+                            let cap = (4096 - buf.len()).min(chunk.len());
+                            let read_res =
+                                tokio::time::timeout(remaining, stream.read(&mut chunk[..cap]))
+                                    .await;
+                            match read_res {
+                                Ok(Ok(0)) | Err(_) => break,
+                                Ok(Ok(n)) => {
+                                    buf.extend_from_slice(&chunk[..n]);
+                                    if webhook_request_complete(&buf) {
+                                        break;
+                                    }
+                                }
+                                Ok(Err(_)) => return,
+                            }
+                        }
+
+                        if buf.is_empty() {
                             return;
                         }
-                        let req = String::from_utf8_lossy(&buf[..n]);
+                        let req = String::from_utf8_lossy(&buf);
                         let response: &[u8] = match parse_webhook_request(&req) {
                             Ok(ev) => {
                                 apply_agent_event(&hub_ref, &ev);
@@ -321,6 +352,34 @@ enum WebhookReject {
     BadPayload,
 }
 
+fn webhook_request_complete(buf: &[u8]) -> bool {
+    let Some(header_end) = buf.windows(4).position(|w| w == b"\r\n\r\n") else {
+        return false;
+    };
+    let body_start = header_end + 4;
+    let headers = String::from_utf8_lossy(&buf[..header_end]);
+    let content_len = headers
+        .lines()
+        .skip(1)
+        .find_map(|line| {
+            let (name, val) = line.split_once(':')?;
+            name.trim()
+                .eq_ignore_ascii_case("content-length")
+                .then(|| val.trim().parse::<usize>().ok())
+                .flatten()
+        })
+        .unwrap_or(0);
+    buf.len().saturating_sub(body_start) >= content_len
+}
+
+fn is_allowed_loopback_host(val: &str) -> bool {
+    let lower = val.trim().to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "127.0.0.1:47821" | "localhost:47821" | "[::1]:47821" | "127.0.0.1" | "localhost"
+    )
+}
+
 fn parse_webhook_request(raw: &str) -> Result<AgentEvent, WebhookReject> {
     let (head, body) = raw
         .split_once("\r\n\r\n")
@@ -334,12 +393,18 @@ fn parse_webhook_request(raw: &str) -> Result<AgentEvent, WebhookReject> {
         return Err(WebhookReject::InvalidRoute);
     }
 
-    // Reject browser cross-origin / `no-cors` fetch requests to prevent web-page pill spoofing.
+    // Reject browser cross-origin / `no-cors` / DNS-rebinding requests to prevent web-page pill spoofing.
     for header in lines {
-        if let Some((name, _)) = header.split_once(':')
-            && name.trim().eq_ignore_ascii_case("origin")
-        {
-            return Err(WebhookReject::ForbiddenOrigin);
+        if let Some((name, val)) = header.split_once(':') {
+            let clean_name = name.trim();
+            if clean_name.eq_ignore_ascii_case("origin")
+                || clean_name.eq_ignore_ascii_case("sec-fetch-site")
+            {
+                return Err(WebhookReject::ForbiddenOrigin);
+            }
+            if clean_name.eq_ignore_ascii_case("host") && !is_allowed_loopback_host(val) {
+                return Err(WebhookReject::ForbiddenOrigin);
+            }
         }
     }
 
@@ -432,6 +497,7 @@ fn user_profile_dir() -> Option<PathBuf> {
 #[cfg(windows)]
 mod win32 {
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::{Duration, Instant};
 
     use island_core::{Activity, ActivityKey, PrivacySource};
@@ -462,15 +528,26 @@ mod win32 {
         }
     }
 
-    pub fn spawn_privacy_and_vpn_monitor(hub: Arc<ActivityHub>, cancel: CancellationToken) {
+    pub fn spawn_privacy_and_vpn_monitor(
+        hub: Arc<ActivityHub>,
+        island_hidden: Arc<AtomicBool>,
+        cancel: CancellationToken,
+    ) {
         let _ = std::thread::Builder::new()
             .name("island-privacy-vpn".into())
             .spawn(move || {
                 let mut last_vpn_check = Instant::now()
-                    .checked_sub(Duration::from_secs(10))
+                    .checked_sub(Duration::from_secs(15))
                     .unwrap_or_else(Instant::now);
+                // Reuse a single adapter buffer across ticks (zero per-poll 16 KB allocations).
+                let mut adapter_buf = vec![0u8; 16 * 1024];
 
                 while !cancel.is_cancelled() {
+                    if island_hidden.load(Ordering::Acquire) {
+                        std::thread::sleep(Duration::from_secs(4));
+                        continue;
+                    }
+
                     // 1. Check active Microphone / Camera via Windows ConsentStore registry (~microseconds).
                     let mic_app = active_capability_app(
                         r"SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone",
@@ -504,9 +581,9 @@ mod win32 {
                         (None, None) => hub.remove(ActivityKey::Privacy),
                     }
 
-                    // 2. Check VPN adapters every 6 seconds.
-                    if last_vpn_check.elapsed() >= Duration::from_secs(6) {
-                        if let Some(vpn_name) = detect_active_vpn() {
+                    // 2. Check VPN adapters every 10 seconds reusing `adapter_buf`.
+                    if last_vpn_check.elapsed() >= Duration::from_secs(10) {
+                        if let Some(vpn_name) = detect_active_vpn_with_buf(&mut adapter_buf) {
                             hub.upsert(
                                 ActivityKey::Vpn,
                                 Activity::Vpn {
@@ -651,9 +728,16 @@ mod win32 {
     }
 
     pub fn detect_active_vpn() -> Option<String> {
+        let mut buf = vec![0u8; 16 * 1024];
+        detect_active_vpn_with_buf(&mut buf)
+    }
+
+    fn detect_active_vpn_with_buf(buf: &mut Vec<u8>) -> Option<String> {
         let flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
-        let mut buf_len = 16 * 1024_u32;
-        let mut buf = vec![0u8; buf_len as usize];
+        if buf.len() < 16 * 1024 {
+            buf.resize(16 * 1024, 0);
+        }
+        let mut buf_len = buf.len() as u32;
 
         // SAFETY: `GetAdaptersAddresses` writes linked `IP_ADAPTER_ADDRESSES_LH` records into `buf`.
         let mut status = unsafe {
@@ -739,6 +823,25 @@ mod tests {
             parse_webhook_request(with_origin),
             Err(WebhookReject::ForbiddenOrigin)
         );
+
+        let dns_rebind = "POST /agent HTTP/1.1\r\nHost: evil.example:47821\r\n\r\n{\"agentName\":\"Spoof\",\"summary\":\"Fake\"}";
+        assert_eq!(
+            parse_webhook_request(dns_rebind),
+            Err(WebhookReject::ForbiddenOrigin)
+        );
+
+        let sec_fetch = "POST /agent HTTP/1.1\r\nHost: 127.0.0.1:47821\r\nSec-Fetch-Site: cross-site\r\n\r\n{\"agentName\":\"Spoof\",\"summary\":\"Fake\"}";
+        assert_eq!(
+            parse_webhook_request(sec_fetch),
+            Err(WebhookReject::ForbiddenOrigin)
+        );
+
+        assert!(!webhook_request_complete(
+            b"POST /agent HTTP/1.1\r\nContent-Length: 10\r\n\r\n{\"a\":1"
+        ));
+        assert!(webhook_request_complete(
+            b"POST /agent HTTP/1.1\r\nContent-Length: 7\r\n\r\n{\"a\":1}"
+        ));
 
         let wrong_method = "GET /agent HTTP/1.1\r\nHost: 127.0.0.1:47821\r\n\r\n{}";
         assert_eq!(

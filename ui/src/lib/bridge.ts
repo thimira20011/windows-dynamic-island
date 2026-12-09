@@ -154,6 +154,7 @@ function browserPreviewBootstrap(): BootstrapPayload {
         isPrimary: true,
       },
     ],
+    windowsDarkMode: true,
   };
 }
 
@@ -175,6 +176,11 @@ export function setHitRegion(rect: HitRect): void {
 export function setTypingFocus(active: boolean): void {
   if (!isTauriRuntime()) return;
   void invoke("set_typing_focus", { active });
+}
+
+export function setIslandVisibility(expanded: boolean, stealth: boolean): void {
+  if (!isTauriRuntime()) return;
+  void invoke("set_island_visibility", { expanded, stealth });
 }
 
 export function sendMediaCommand(command: MediaCommand): void {
@@ -418,6 +424,10 @@ export async function getCaptureSession(): Promise<CaptureSession> {
   return invoke<CaptureSession>("get_capture_session");
 }
 
+export async function getCaptureImage(): Promise<ArrayBuffer> {
+  return invoke<ArrayBuffer>("get_capture_image");
+}
+
 export async function cancelCaptureOverlay(): Promise<void> {
   if (!isTauriRuntime()) return;
   return invoke("cancel_capture_overlay");
@@ -510,6 +520,11 @@ export async function openVpnSettings(): Promise<void> {
 export async function searchWeatherLocations(query: string): Promise<WeatherLocation[]> {
   if (!isTauriRuntime()) return [];
   return invoke<WeatherLocation[]>("search_weather_locations", { query });
+}
+
+export async function getCachedWeather(): Promise<WeatherSnapshot | null> {
+  if (!isTauriRuntime()) return null;
+  return invoke<WeatherSnapshot | null>("get_cached_weather");
 }
 
 export async function getWeatherForecast(forceRefresh = false): Promise<WeatherSnapshot> {
@@ -608,12 +623,13 @@ export async function testAiConnection(params: {
 export async function checkForUpdates(): Promise<UpdateInfo> {
   if (!isTauriRuntime()) {
     return {
-      currentVersion: "1.0.0",
-      latestVersion: "1.0.0",
+      currentVersion: "1.1.0",
+      latestVersion: "1.1.0",
       updateAvailable: false,
       releaseUrl: "https://github.com/thimira20011/windows-dynamic-island/releases",
       assetName: null,
       downloadUrl: null,
+      sha256Url: null,
       isInstaller: false,
       notesSummary: "",
       publishedAt: "",
@@ -625,6 +641,7 @@ export async function checkForUpdates(): Promise<UpdateInfo> {
 export async function installAppUpdate(params: {
   downloadUrl: string;
   assetName: string;
+  sha256Url: string | null;
   isInstaller: boolean;
 }): Promise<void> {
   return invoke("install_app_update", params);
@@ -662,6 +679,8 @@ export interface IslandEventHandlers {
   onAiStream: (event: AiStreamEvent) => void;
   onAudioPeak: (peak: number) => void;
   onUpdateProgress: (percent: number) => void;
+  onFullscreenHidden: (hidden: boolean) => void;
+  onSystemTheme: (dark: boolean) => void;
 }
 
 export async function subscribeIslandEvents(
@@ -703,6 +722,8 @@ export async function subscribeIslandEvents(
     listen<AiStreamEvent>("island://ai-stream", (e) => handlers.onAiStream(e.payload)),
     listen<number>("island://audio-peak", (e) => handlers.onAudioPeak(e.payload)),
     listen<number>("island://update-progress", (e) => handlers.onUpdateProgress(e.payload)),
+    listen<boolean>("island://fullscreen-hidden", (e) => handlers.onFullscreenHidden(e.payload)),
+    listen<boolean>("island://system-theme", (e) => handlers.onSystemTheme(e.payload)),
   ]);
 
   return () => {

@@ -32,29 +32,49 @@ function formatFileSize(bytes: number, isDir: boolean): string {
 }
 
 function badgeTint(ext: string, isDir: boolean): { bg: string; fg: string } {
-  if (isDir) return { bg: "rgba(251, 191, 36, 0.18)", fg: "#fbbf24" };
+  if (isDir) {
+    return {
+      bg: "var(--island-badge-warn-bg)",
+      fg: "var(--island-accent-amber)",
+    };
+  }
   switch (ext) {
     case "PDF":
-      return { bg: "rgba(248, 113, 113, 0.18)", fg: "#f87171" };
+      return {
+        bg: "var(--island-badge-danger-bg)",
+        fg: "var(--island-accent-rose)",
+      };
     case "PNG":
     case "JPG":
     case "JPEG":
     case "WEBP":
     case "SVG":
     case "GIF":
-      return { bg: "rgba(56, 189, 248, 0.18)", fg: "#38bdf8" };
+      return {
+        bg: "var(--island-badge-info-bg)",
+        fg: "var(--island-accent-sky)",
+      };
     case "ZIP":
     case "RAR":
     case "7Z":
     case "TAR":
-      return { bg: "rgba(167, 139, 250, 0.18)", fg: "#a78bfa" };
+      return {
+        bg: "color-mix(in srgb, var(--island-accent-violet) 16%, transparent)",
+        fg: "var(--island-accent-violet)",
+      };
     case "MP4":
     case "MKV":
     case "MP3":
     case "WAV":
-      return { bg: "rgba(244, 114, 182, 0.18)", fg: "#f472b6" };
+      return {
+        bg: "color-mix(in srgb, var(--island-accent-pink) 16%, transparent)",
+        fg: "var(--island-accent-pink)",
+      };
     default:
-      return { bg: "rgba(52, 211, 153, 0.15)", fg: "#34d399" };
+      return {
+        bg: "var(--island-badge-ok-bg)",
+        fg: "var(--island-accent-emerald)",
+      };
   }
 }
 
@@ -190,7 +210,7 @@ export function ShelfTab({
                   }}
                   className="group flex min-w-0 cursor-grab items-center gap-2 rounded-[12px] px-2.5 py-2 transition-colors hover:bg-[var(--island-surface-hover)] active:cursor-grabbing"
                   style={{
-                    backgroundColor: "rgba(255, 255, 255, 0.03)",
+                    backgroundColor: "var(--island-card-subtle)",
                     border: "1px solid var(--island-hairline)",
                   }}
                   title={`Drag out to another app · ${item.filePath}`}
@@ -207,7 +227,7 @@ export function ShelfTab({
                     {item.isDir ? (
                       <Folder className="h-4 w-4" strokeWidth={1.85} />
                     ) : item.extension ? (
-                      <span className="font-mono-tabular text-[9px] font-bold">
+                      <span className="font-mono-tabular text-[10px] font-bold">
                         {item.extension.slice(0, 4)}
                       </span>
                     ) : (
@@ -219,7 +239,7 @@ export function ShelfTab({
                     <div className="truncate text-[12px] font-semibold text-[var(--island-text-primary)]">
                       {item.displayName}
                     </div>
-                    <div className="font-mono-tabular truncate text-[10px] text-[var(--island-text-muted)]">
+                    <div className="font-mono-tabular truncate text-[10.5px] text-[var(--island-text-muted)]">
                       {formatFileSize(item.sizeBytes, item.isDir)}
                     </div>
                   </div>
@@ -228,24 +248,27 @@ export function ShelfTab({
                     <button
                       type="button"
                       onClick={() => onReveal(item.id)}
-                      className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-md text-[var(--island-text-secondary)] hover:bg-[var(--island-surface-active)] hover:text-[var(--island-text-primary)]"
+                      className="island-focus-ring flex h-6 w-6 cursor-pointer items-center justify-center rounded-md text-[var(--island-text-secondary)] hover:bg-[var(--island-surface-active)] hover:text-[var(--island-text-primary)]"
                       title="Reveal in Explorer"
+                      aria-label={`Reveal ${item.displayName} in Explorer`}
                     >
                       <FolderOpen className="h-3.5 w-3.5" strokeWidth={1.8} />
                     </button>
                     <button
                       type="button"
                       onClick={() => onCopyPath(item.filePath)}
-                      className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-md text-[var(--island-text-secondary)] hover:bg-[var(--island-surface-active)] hover:text-[var(--island-text-primary)]"
+                      className="island-focus-ring flex h-6 w-6 cursor-pointer items-center justify-center rounded-md text-[var(--island-text-secondary)] hover:bg-[var(--island-surface-active)] hover:text-[var(--island-text-primary)]"
                       title="Copy full path"
+                      aria-label={`Copy path for ${item.displayName}`}
                     >
                       <Copy className="h-3 w-3" strokeWidth={1.8} />
                     </button>
                     <button
                       type="button"
                       onClick={() => onRemove(item.id)}
-                      className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-md text-[var(--island-text-muted)] hover:bg-[var(--island-surface-active)] hover:text-[var(--island-danger)]"
+                      className="island-focus-ring flex h-6 w-6 cursor-pointer items-center justify-center rounded-md text-[var(--island-text-muted)] hover:bg-[var(--island-surface-active)] hover:text-[var(--island-danger)]"
                       title="Remove from shelf"
+                      aria-label={`Remove ${item.displayName} from shelf`}
                     >
                       <X className="h-3.5 w-3.5" strokeWidth={1.9} />
                     </button>

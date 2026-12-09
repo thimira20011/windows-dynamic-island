@@ -72,14 +72,14 @@ const QUICK_ACTIONS: ReadonlyArray<{
   Icon: typeof Crop;
   tint: string;
 }> = [
-  { id: "area", label: "Area", Icon: Crop, tint: "#38bdf8" },
-  { id: "fullscreen", label: "Full screen", Icon: Monitor, tint: "#60a5fa" },
-  { id: "ocr", label: "Screen text", Icon: ScanText, tint: "#a78bfa" },
-  { id: "qr", label: "QR code", Icon: QrCode, tint: "#34d399" },
-  { id: "color", label: "Color picker", Icon: Pipette, tint: "#f472b6" },
-  { id: "plain", label: "Plain text", Icon: Eraser, tint: "#fbbf24" },
-  { id: "record", label: "Record screen", Icon: Video, tint: "#f87171" },
-  { id: "command", label: "Command", Icon: Search, tint: "#22d3ee" },
+  { id: "area", label: "Area", Icon: Crop, tint: "var(--island-accent-sky)" },
+  { id: "fullscreen", label: "Full screen", Icon: Monitor, tint: "var(--island-accent-indigo)" },
+  { id: "ocr", label: "Screen text", Icon: ScanText, tint: "var(--island-accent-violet)" },
+  { id: "qr", label: "QR code", Icon: QrCode, tint: "var(--island-accent-emerald)" },
+  { id: "color", label: "Color picker", Icon: Pipette, tint: "var(--island-accent-pink)" },
+  { id: "plain", label: "Plain text", Icon: Eraser, tint: "var(--island-accent-amber)" },
+  { id: "record", label: "Record screen", Icon: Video, tint: "var(--island-accent-rose)" },
+  { id: "command", label: "Command", Icon: Search, tint: "var(--island-accent-cyan)" },
 ];
 
 function formatClock(secs: number): string {
@@ -156,9 +156,9 @@ export function HomeTab({
               className="relative flex min-w-0 flex-1 flex-col justify-between overflow-hidden rounded-[18px] p-3.5"
               style={{
                 backgroundColor: "var(--island-surface)",
-                backgroundImage: `radial-gradient(circle at 16% 24%, ${accentHex}34, transparent 62%)`,
+                backgroundImage: `radial-gradient(circle at 16% 24%, ${accentHex}30, transparent 62%)`,
                 border: "1px solid var(--island-hairline)",
-                boxShadow: "inset 0 1px 0 rgba(255, 255, 255, 0.06)",
+                boxShadow: "inset 0 1px 0 var(--island-inset-rim)",
               }}
             >
               <div className="flex min-w-0 items-center gap-3.5">
@@ -166,8 +166,11 @@ export function HomeTab({
                   <img
                     src={media.artworkDataUrl}
                     alt={media.album || media.title}
-                    className="h-[68px] w-[68px] shrink-0 rounded-[14px] object-cover ring-1 ring-white/15"
-                    style={{ boxShadow: `0 8px 22px -6px ${accentHex}66` }}
+                    className="h-[68px] w-[68px] shrink-0 rounded-[14px] object-cover"
+                    style={{
+                      border: "1px solid var(--island-hairline)",
+                      boxShadow: `0 8px 22px -6px ${accentHex}66`,
+                    }}
                   />
                 ) : (
                   <div
@@ -183,13 +186,16 @@ export function HomeTab({
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-1.5">
                     <span
-                      className="text-[10px] font-bold tracking-[0.09em] uppercase"
+                      className="text-[10.5px] font-bold tracking-[0.09em] uppercase"
                       style={{ color: accentHex }}
                     >
                       {media.sourceApp || "MEDIA"}
                     </span>
                     {!isPlaying && (
-                      <span className="rounded bg-white/8 px-1.5 py-[1px] text-[9px] font-semibold tracking-wide text-[var(--island-text-muted)] uppercase">
+                      <span
+                        className="rounded px-1.5 py-[1px] text-[10.5px] font-semibold tracking-wide text-[var(--island-text-muted)] uppercase"
+                        style={{ backgroundColor: "var(--island-surface-active)" }}
+                      >
                         Paused
                       </span>
                     )}
@@ -220,7 +226,7 @@ export function HomeTab({
                       onSeekMedia(target);
                     }}
                   />
-                  <div className="font-mono-tabular -mt-0.5 flex justify-between text-[10px] text-[var(--island-text-muted)]">
+                  <div className="font-mono-tabular -mt-0.5 flex justify-between text-[10.5px] text-[var(--island-text-muted)]">
                     <span>{formatClock(displayPos)}</span>
                     <span>-{formatClock(Math.max(0, duration - displayPos))}</span>
                   </div>
@@ -232,7 +238,7 @@ export function HomeTab({
                   type="button"
                   disabled={!media.canPrevious}
                   onClick={() => onMediaCommand({ action: "previous" })}
-                  className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full text-[var(--island-text-primary)] transition-all duration-150 hover:bg-[var(--island-surface-hover)] active:scale-90 disabled:cursor-default disabled:opacity-35"
+                  className="island-focus-ring flex h-8 w-8 cursor-pointer items-center justify-center rounded-full text-[var(--island-text-primary)] transition-all duration-150 hover:bg-[var(--island-surface-hover)] active:scale-90 disabled:cursor-default disabled:opacity-35"
                   aria-label="Previous track"
                 >
                   <SkipBack className="h-4 w-4" strokeWidth={2} />
@@ -242,7 +248,7 @@ export function HomeTab({
                   type="button"
                   disabled={!media.canPlayPause}
                   onClick={() => onMediaCommand({ action: "togglePlayPause" })}
-                  className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-full shadow-md transition-transform duration-150 hover:scale-105 active:scale-92 disabled:cursor-default disabled:opacity-40"
+                  className="island-focus-ring flex h-9 w-9 cursor-pointer items-center justify-center rounded-full shadow-md transition-transform duration-150 hover:scale-105 active:scale-92 disabled:cursor-default disabled:opacity-40"
                   style={{
                     backgroundColor: "var(--island-play-bg)",
                     color: "var(--island-play-fg)",
@@ -260,7 +266,7 @@ export function HomeTab({
                   type="button"
                   disabled={!media.canNext}
                   onClick={() => onMediaCommand({ action: "next" })}
-                  className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full text-[var(--island-text-primary)] transition-all duration-150 hover:bg-[var(--island-surface-hover)] active:scale-90 disabled:cursor-default disabled:opacity-35"
+                  className="island-focus-ring flex h-8 w-8 cursor-pointer items-center justify-center rounded-full text-[var(--island-text-primary)] transition-all duration-150 hover:bg-[var(--island-surface-hover)] active:scale-90 disabled:cursor-default disabled:opacity-35"
                   aria-label="Next track"
                 >
                   <SkipForward className="h-4 w-4" strokeWidth={2} />
@@ -273,7 +279,7 @@ export function HomeTab({
               style={{
                 backgroundColor: "var(--island-surface)",
                 border: "1px solid var(--island-hairline)",
-                boxShadow: "inset 0 1px 0 rgba(255, 255, 255, 0.06)",
+                boxShadow: "inset 0 1px 0 var(--island-inset-rim)",
               }}
             >
               <div className="flex items-baseline justify-between gap-2">
@@ -284,7 +290,7 @@ export function HomeTab({
                   <button
                     type="button"
                     onClick={() => setPeekTelemetry(false)}
-                    className="inline-flex cursor-pointer items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold text-[var(--island-text-primary)] transition-colors hover:bg-[var(--island-surface-hover)]"
+                    className="island-focus-ring inline-flex cursor-pointer items-center gap-1 rounded-full px-2 py-0.5 text-[10.5px] font-semibold text-[var(--island-text-primary)] transition-colors hover:bg-[var(--island-surface-hover)]"
                     style={{
                       backgroundColor: "var(--island-surface-active)",
                       border: "1px solid var(--island-hairline)",
@@ -306,7 +312,7 @@ export function HomeTab({
                   label="CPU"
                   value={`${Math.round(telemetry.cpuPercent)}%`}
                   fraction={telemetry.cpuPercent / 100}
-                  color="#38bdf8"
+                  color="var(--island-accent-sky)"
                 />
                 <MetricMeter
                   label="RAM"
@@ -316,7 +322,7 @@ export function HomeTab({
                       : `${Math.round(telemetry.ramPercent)}%`
                   }
                   fraction={telemetry.ramPercent / 100}
-                  color="#a78bfa"
+                  color="var(--island-accent-violet)"
                 />
               </div>
 
@@ -324,7 +330,7 @@ export function HomeTab({
                 <div
                   className="mt-2 flex flex-col gap-1 rounded-[11px] px-2.5 py-1.5"
                   style={{
-                    backgroundColor: "rgba(255, 255, 255, 0.028)",
+                    backgroundColor: "var(--island-card-subtle)",
                     border: "1px solid var(--island-hairline)",
                   }}
                   title={`24s peak download: ${formatNetSpeed(peakDownBps)}`}
@@ -334,18 +340,26 @@ export function HomeTab({
                       <span
                         className="h-1.5 w-1.5 rounded-full transition-colors"
                         style={{
-                          backgroundColor: netActive ? "#38bdf8" : "rgba(255,255,255,0.22)",
-                          boxShadow: netActive ? "0 0 8px #38bdf8" : "none",
+                          backgroundColor: netActive
+                            ? "var(--island-accent-sky)"
+                            : "var(--island-track)",
+                          boxShadow: netActive ? "0 0 8px var(--island-accent-sky)" : "none",
                         }}
                       />
                       NET
                     </span>
                     <div className="font-mono-tabular flex items-center gap-2.5 font-medium">
-                      <span className="inline-flex items-center gap-0.5 text-sky-400">
+                      <span
+                        className="inline-flex items-center gap-0.5"
+                        style={{ color: "var(--island-accent-sky)" }}
+                      >
                         <ArrowDown className="h-2.5 w-2.5 shrink-0" strokeWidth={2.4} />
                         {formatNetSpeed(telemetry.netDownBps)}
                       </span>
-                      <span className="inline-flex items-center gap-0.5 text-emerald-400">
+                      <span
+                        className="inline-flex items-center gap-0.5"
+                        style={{ color: "var(--island-accent-emerald)" }}
+                      >
                         <ArrowUp className="h-2.5 w-2.5 shrink-0" strokeWidth={2.4} />
                         {formatNetSpeed(telemetry.netUpBps)}
                       </span>
@@ -378,8 +392,9 @@ export function HomeTab({
             <button
               type="button"
               onClick={onToggleMute}
-              className="flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-[var(--island-text-secondary)] transition-colors hover:text-[var(--island-text-primary)] active:scale-90"
+              className="island-focus-ring flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-[var(--island-text-secondary)] transition-colors hover:text-[var(--island-text-primary)] active:scale-90"
               title={audio.muted ? "Unmute" : "Mute"}
+              aria-label={audio.muted ? "Unmute audio" : "Mute audio"}
             >
               {audio.muted || audio.volumePercent === 0 ? (
                 <VolumeX className="h-4 w-4 text-[var(--island-danger)]" strokeWidth={1.85} />
@@ -406,7 +421,9 @@ export function HomeTab({
               <button
                 type="button"
                 onClick={() => setDeviceMenuOpen((v) => !v)}
-                className="flex h-[26px] max-w-[116px] cursor-pointer items-center gap-1 rounded-[8px] px-2 text-[11px] font-medium text-[var(--island-text-primary)] transition-colors hover:bg-[var(--island-surface-hover)]"
+                aria-label="Select audio output device"
+                aria-expanded={deviceMenuOpen}
+                className="island-focus-ring flex h-[26px] max-w-[116px] cursor-pointer items-center gap-1 rounded-[8px] px-2 text-[11px] font-medium text-[var(--island-text-primary)] transition-colors hover:bg-[var(--island-surface-hover)]"
                 style={{
                   backgroundColor: "var(--island-surface-active)",
                   border: "1px solid var(--island-hairline)",
@@ -468,24 +485,24 @@ export function HomeTab({
                 key={id}
                 type="button"
                 onClick={() => onQuickAction(id)}
-                className="group flex h-[48px] cursor-pointer items-center gap-2 rounded-[13px] px-2 text-left transition-all duration-150 hover:-translate-y-[0.5px] hover:bg-[var(--island-surface-hover)] active:scale-[0.97]"
+                className="island-focus-ring group flex h-[48px] cursor-pointer items-center gap-2 rounded-[13px] px-2 text-left transition-all duration-150 hover:-translate-y-[0.5px] hover:bg-[var(--island-surface-hover)] active:scale-[0.97]"
                 style={{
                   backgroundColor: activeRecord
-                    ? "rgba(248, 113, 113, 0.14)"
+                    ? "var(--island-badge-danger-bg)"
                     : "var(--island-surface)",
                   border: activeRecord
-                    ? "1px solid rgba(248, 113, 113, 0.45)"
+                    ? "1px solid var(--island-badge-danger-border)"
                     : "1px solid var(--island-hairline)",
-                  boxShadow: "inset 0 1px 0 rgba(255, 255, 255, 0.045)",
+                  boxShadow: "inset 0 1px 0 var(--island-inset-rim)",
                 }}
               >
                 <span
                   className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[8px] transition-transform duration-150 group-hover:scale-105"
                   style={{
                     backgroundColor: activeRecord
-                      ? "rgba(248, 113, 113, 0.22)"
-                      : `${tint}1a`,
-                    color: activeRecord ? "#f87171" : tint,
+                      ? "var(--island-badge-danger-bg)"
+                      : `color-mix(in srgb, ${tint} 15%, transparent)`,
+                    color: activeRecord ? "var(--island-danger)" : tint,
                   }}
                 >
                   {activeRecord ? (
@@ -498,7 +515,10 @@ export function HomeTab({
                   {activeRecord ? "Stop rec" : label}
                 </span>
                 {activeRecord && (
-                  <span className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-rose-400" />
+                  <span
+                    className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full"
+                    style={{ backgroundColor: "var(--island-danger)" }}
+                  />
                 )}
               </button>
             );
@@ -525,7 +545,8 @@ export function HomeTab({
                 onRemoveApp(app.id);
               }}
               title={`${app.name} (Right-click to unpin)`}
-              className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-[9px] transition-all duration-150 hover:scale-105 hover:bg-[var(--island-surface-hover)] active:scale-95"
+              aria-label={`Launch ${app.name}`}
+              className="island-focus-ring flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-[9px] transition-all duration-150 hover:scale-105 hover:bg-[var(--island-surface-hover)] active:scale-95"
             >
               {app.iconDataUrl ? (
                 <img
@@ -545,8 +566,9 @@ export function HomeTab({
           <button
             type="button"
             onClick={onPinApp}
-            className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-[9px] border border-dashed border-[var(--island-hairline)] text-[var(--island-text-secondary)] transition-colors hover:bg-[var(--island-surface-hover)] hover:text-[var(--island-text-primary)] active:scale-95"
+            className="island-focus-ring flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-[9px] border border-dashed border-[var(--island-hairline)] text-[var(--island-text-secondary)] transition-colors hover:bg-[var(--island-surface-hover)] hover:text-[var(--island-text-primary)] active:scale-95"
             title="Pin an application (.exe / .lnk)"
+            aria-label="Pin an application"
           >
             <Plus className="h-4 w-4" strokeWidth={1.75} />
           </button>
@@ -558,17 +580,24 @@ export function HomeTab({
             onClick={() => {
               if (hasSession) setPeekTelemetry((v) => !v);
             }}
-            className={`font-mono-tabular flex shrink-0 items-center gap-2 rounded-[10px] px-2 py-1 text-[10.5px] font-medium transition-colors ${
+            aria-label={
+              hasSession
+                ? peekTelemetry
+                  ? "Show media player card"
+                  : "Peek live system telemetry"
+                : "Network throughput"
+            }
+            className={`island-focus-ring font-mono-tabular flex shrink-0 items-center gap-2 rounded-[10px] px-2 py-1 text-[10.5px] font-medium transition-colors ${
               hasSession ? "cursor-pointer hover:bg-[var(--island-surface-hover)]" : "cursor-default"
             }`}
             style={{
               backgroundColor:
                 hasSession && peekTelemetry
-                  ? "rgba(56, 189, 248, 0.12)"
-                  : "rgba(255, 255, 255, 0.035)",
+                  ? "var(--island-badge-info-bg)"
+                  : "var(--island-card-subtle)",
               border:
                 hasSession && peekTelemetry
-                  ? "1px solid rgba(56, 189, 248, 0.4)"
+                  ? "1px solid var(--island-badge-info-border)"
                   : "1px solid var(--island-hairline)",
             }}
             title={
@@ -582,7 +611,11 @@ export function HomeTab({
             {hasSession && (
               <ActivityIcon
                 className="h-3 w-3 shrink-0"
-                style={{ color: peekTelemetry ? "#38bdf8" : "var(--island-text-muted)" }}
+                style={{
+                  color: peekTelemetry
+                    ? "var(--island-accent-sky)"
+                    : "var(--island-text-muted)",
+                }}
                 strokeWidth={2}
               />
             )}
@@ -593,11 +626,17 @@ export function HomeTab({
               height={16}
               className="h-[16px] w-[44px] shrink-0"
             />
-            <span className="inline-flex items-center gap-0.5 text-sky-400">
+            <span
+              className="inline-flex items-center gap-0.5"
+              style={{ color: "var(--island-accent-sky)" }}
+            >
               <ArrowDown className="h-2.5 w-2.5 shrink-0" strokeWidth={2.4} />
               {formatCompactRate(telemetry.netDownBps)}
             </span>
-            <span className="inline-flex items-center gap-0.5 text-emerald-400">
+            <span
+              className="inline-flex items-center gap-0.5"
+              style={{ color: "var(--island-accent-emerald)" }}
+            >
               <ArrowUp className="h-2.5 w-2.5 shrink-0" strokeWidth={2.4} />
               {formatCompactRate(telemetry.netUpBps)}
             </span>
@@ -630,7 +669,10 @@ function MetricMeter({
         <span className="text-[var(--island-text-secondary)]">{label}</span>
         <span className="font-mono-tabular text-[var(--island-text-primary)]">{value}</span>
       </div>
-      <div className="h-1.5 overflow-hidden rounded-full bg-white/10">
+      <div
+        className="h-1.5 overflow-hidden rounded-full"
+        style={{ backgroundColor: "var(--island-track)" }}
+      >
         <div
           className="h-full rounded-full transition-all duration-300"
           style={{ width: `${Math.max(4, clamped * 100)}%`, backgroundColor: color }}

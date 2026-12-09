@@ -82,6 +82,12 @@ pub fn list_monitors() -> Vec<MonitorDescriptor> {
     }
 }
 
+/// Gently trims unused freed pages from the Rust process working set back to Windows.
+pub fn trim_process_working_set() {
+    #[cfg(windows)]
+    win32::trim_working_set();
+}
+
 /// Applies initial Win32/DWM borderless hardening and spawns the background cursor/focus monitor.
 pub fn init_overlay(
     app: AppHandle,
@@ -147,6 +153,7 @@ mod win32 {
         EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTONEAREST,
         MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MONITORINFOEXW, MonitorFromPoint, MonitorFromWindow,
     };
+    use windows::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize};
     use windows::Win32::UI::HiDpi::GetDpiForWindow;
     use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
     use windows::Win32::UI::Shell::{
@@ -178,6 +185,15 @@ mod win32 {
     struct MonitorEntry {
         descriptor: MonitorDescriptor,
         rect: RECT,
+    }
+
+    /// Gently hints Windows to trim unused Rust heap pages when entering fullscreen/stealth sleep.
+    pub fn trim_working_set() {
+        // SAFETY: Passing `usize::MAX` for min/max is the documented Win32 working-set trim signal
+        // on our own current process pseudo-handle.
+        unsafe {
+            let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
+        }
     }
 
     pub fn active_monitor_bounds(preferred_monitor: Option<&str>) -> (i32, i32, u32, u32) {
@@ -319,6 +335,9 @@ mod win32 {
         let mut last_external_hwnd: Option<HWND> = None;
         let mut last_fullscreen_check = Instant::now();
         let mut last_style_check = Instant::now();
+        let mut cached_monitor_rect: Option<RECT> = None;
+        let mut cached_monitor_pref: Option<String> = None;
+        let mut last_monitor_refresh = Instant::now();
 
         while !cancel.is_cancelled() {
             // 1. Read shared overlay configuration quickly without holding the lock across Win32 waits.
@@ -350,13 +369,24 @@ mod win32 {
                 continue;
             }
 
-            // 2. Periodically re-verify borderless styles, monitor placement, and desktop Z-order
+            // 2. Periodically re-verify borderless styles, cached monitor placement, and desktop Z-order
             //    (recovers cleanly if `Win+D` / Show Desktop or a shell flyout bumps our overlay).
-            if position_dirty || last_style_check.elapsed() >= Duration::from_millis(1200) {
+            if position_dirty || last_style_check.elapsed() >= Duration::from_millis(2500) {
                 if strip_frame_styles(hwnd) {
                     disable_dwm_decorations(hwnd);
                 }
-                position_top_center(hwnd, preferred_monitor.as_deref());
+                let refresh_monitor = position_dirty
+                    || cached_monitor_rect.is_none()
+                    || cached_monitor_pref != preferred_monitor
+                    || last_monitor_refresh.elapsed() >= Duration::from_secs(6);
+                if refresh_monitor {
+                    cached_monitor_rect = Some(resolve_monitor_rect(preferred_monitor.as_deref()));
+                    cached_monitor_pref.clone_from(&preferred_monitor);
+                    last_monitor_refresh = Instant::now();
+                }
+                if let Some(target_rect) = cached_monitor_rect {
+                    position_top_center_rect(hwnd, target_rect);
+                }
                 if !hidden_for_fullscreen && needs_desktop_visibility_recovery(hwnd) {
                     set_overlay_visibility_on_ui_thread(app, hwnd, true);
                 }
@@ -397,6 +427,9 @@ mod win32 {
                     island_hidden.store(should_hide, Ordering::Release);
                     set_overlay_visibility_on_ui_thread(app, hwnd, !should_hide);
                     let _ = app.emit("island://fullscreen-hidden", should_hide);
+                    if should_hide {
+                        trim_working_set();
+                    }
                 }
                 last_fullscreen_check = Instant::now();
             }
@@ -459,11 +492,11 @@ mod win32 {
 
             // Proximity-adaptive polling:
             // - 40 Hz (25 ms) while hovering, typing, or near the top bezel
-            // - 12.5 Hz (80 ms) when cursor is elsewhere on screen (cuts idle CPU wakeups ~60%)
+            // - 10 Hz (100 ms) when cursor is elsewhere on screen (cuts idle wakeups ~75%)
             let sleep_ms = if cursor_over || want_typing || near_top_bezel {
                 25
             } else {
-                80
+                100
             };
             std::thread::sleep(Duration::from_millis(sleep_ms));
         }
@@ -589,7 +622,10 @@ mod win32 {
     }
 
     fn position_top_center(hwnd: HWND, preferred_monitor: Option<&str>) {
-        let target_rect = resolve_monitor_rect(preferred_monitor);
+        position_top_center_rect(hwnd, resolve_monitor_rect(preferred_monitor));
+    }
+
+    fn position_top_center_rect(hwnd: HWND, target_rect: RECT) {
         let monitor_width = target_rect.right - target_rect.left;
         let scale = dpi_scale(hwnd);
         let phys_w = (CANVAS_WIDTH * scale).round() as i32;
