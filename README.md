@@ -13,9 +13,25 @@
 [![Rust](https://img.shields.io/badge/Rust-2024%20Edition-ea580c?style=flat-square&logo=rust)](#architecture)
 [![License: MIT](https://img.shields.io/badge/license-MIT-34d399?style=flat-square)](LICENSE)
 
-[**Download Latest Release**](https://github.com/thimira20011/windows-dynamic-island/releases/latest) · [**Features**](#features) · [**Gestures & Shortcuts**](#gestures--shortcuts) · [**Architecture**](#architecture) · [**Build From Source**](#build-from-source)
+[**Download Latest Release**](https://github.com/thimira20011/windows-dynamic-island/releases/latest) · [**Screenshots**](#screenshots) · [**Features**](#features) · [**Gestures & Shortcuts**](#gestures--shortcuts) · [**Architecture**](#architecture)
+
+<br />
+
+<img src="docs/screenshots/hero-home-dark.png" alt="Windows Dynamic Island — Liquid Glass Dark Home Hub with Wavy Media Progress, Volume & Mic Mute, Network Sparkline, and Audio-Reactive Contour" width="100%" />
 
 </div>
+
+---
+
+## Screenshots
+
+<p align="center">
+  <img src="docs/screenshots/compact-pills.png" alt="Compact Pill Modes — Now Playing with WASAPI Equalizer, Hardware Volume HUD, Live Network & Mic-Mute Telemetry, and OLED Burn-In Care Dim & Stealth Sliver" width="100%" />
+</p>
+
+<p align="center">
+  <img src="docs/screenshots/daylight-notes-timer.png" alt="Frosted Daylight WCAG AA Theme — Notes with Folders, Pomodoro Countdown Ring, and Natural-Language Reminders" width="100%" />
+</p>
 
 ---
 
@@ -70,9 +86,9 @@ Grab the latest release from the [**GitHub Releases page**](https://github.com/t
 
 | Package | Best For | Filename |
 | :--- | :--- | :--- |
-| **MSI Installer** | System-wide install (`C:\Program Files\`) | `windows-dynamic-island-v1.2.1-x64.msi` |
-| **NSIS Setup** | Per-user install (no admin needed) | `windows-dynamic-island-v1.2.1-x64-setup.exe` |
-| **Portable `.exe`** | Run anywhere with zero installation | `windows-dynamic-island-v1.2.1-windows-x64.exe` |
+| **MSI Installer** | System-wide install (`C:\Program Files\`) | `windows-dynamic-island-v1.2.2-x64.msi` |
+| **NSIS Setup** | Per-user install (no admin needed) | `windows-dynamic-island-v1.2.2-x64-setup.exe` |
+| **Portable `.exe`** | Run anywhere with zero installation | `windows-dynamic-island-v1.2.2-windows-x64.exe` |
 
 > **Note:** Windows 10 & 11 include Microsoft Edge WebView2 out of the box. Future updates appear right inside **Settings** with 1-click SHA-256 verified installation.
 
@@ -158,7 +174,7 @@ $env:CARGO_BUILD_WARNINGS = "deny"; cargo clippy --workspace --all-targets
 cargo test --workspace
 ```
 
-**Publishing a new release (maintainers):** Bump the version in `Cargo.toml`, `src-tauri/tauri.conf.json`, and `ui/package.json`, commit, and push a `v*` tag (`git tag v1.2.2 && git push origin v1.2.2`). [`.github/workflows/release.yml`](.github/workflows/release.yml) runs the full verification gate and atomically publishes the portable `.exe`, NSIS installer, MSI installer, and `SHA256SUMS.txt` so all installed copies receive the update in one click.
+**Publishing a new release (maintainers):** Bump the version in `Cargo.toml`, `src-tauri/tauri.conf.json`, and `ui/package.json`, commit, and push a `v*` tag (`git tag v1.2.3 && git push origin v1.2.3`). [`.github/workflows/release.yml`](.github/workflows/release.yml) runs the full verification gate and atomically publishes the portable `.exe`, NSIS installer, MSI installer, and `SHA256SUMS.txt` so all installed copies receive the update in one click.
 
 ---
 

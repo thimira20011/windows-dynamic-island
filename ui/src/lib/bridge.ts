@@ -636,8 +636,8 @@ export async function testAiConnection(params: {
 export async function checkForUpdates(): Promise<UpdateInfo> {
   if (!isTauriRuntime()) {
     return {
-      currentVersion: "1.2.1",
-      latestVersion: "1.2.1",
+      currentVersion: "1.2.2",
+      latestVersion: "1.2.2",
       updateAvailable: false,
       installKind: "portable",
       releaseUrl: "https://github.com/thimira20011/windows-dynamic-island/releases",

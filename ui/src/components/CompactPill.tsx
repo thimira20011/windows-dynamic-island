@@ -214,20 +214,20 @@ export const CompactPill = memo(function CompactPill({
 }: CompactPillProps) {
   const shiftStyle: React.CSSProperties = {
     transform: `translate3d(${pixelShift.x}px, ${pixelShift.y}px, 0)`,
-    opacity: oledDimmed ? 0.36 : 1,
+    opacity: oledDimmed ? 0.34 : 1,
     transition: "transform 900ms ease-in-out, opacity 500ms ease-out",
   };
 
-  // -2. Transient Hardware / Scroll-Wheel Volume HUD
-  if (volumeHud) {
-    const pct = volumeHud.muted ? 0 : Math.max(0, Math.min(100, volumeHud.volumePercent));
-    const isMuted = volumeHud.muted || pct === 0;
-    return (
-      <div
-        key="pill-volume-hud"
-        className="pill-swap-enter flex h-full w-full items-center gap-2.5 px-4"
-        style={shiftStyle}
-      >
+  const renderPillContent = () => {
+    // -2. Transient Hardware / Scroll-Wheel Volume HUD
+    if (volumeHud) {
+      const pct = volumeHud.muted ? 0 : Math.max(0, Math.min(100, volumeHud.volumePercent));
+      const isMuted = volumeHud.muted || pct === 0;
+      return (
+        <div
+          key="pill-volume-hud"
+          className="pill-swap-enter flex h-full w-full items-center gap-2.5 px-4"
+        >
         {isMuted ? (
           <VolumeX
             className="h-3.5 w-3.5 shrink-0"
@@ -266,7 +266,6 @@ export const CompactPill = memo(function CompactPill({
       <div
         key="pill-recording"
         className="pill-swap-enter flex h-full w-full items-center justify-between gap-2.5 px-3.5"
-        style={shiftStyle}
       >
         <div className="flex items-center gap-2">
           <span
@@ -319,7 +318,6 @@ export const CompactPill = memo(function CompactPill({
       <div
         key="pill-alert"
         className="pill-swap-enter flex h-full w-full items-center justify-between gap-2.5 px-3.5"
-        style={shiftStyle}
       >
         <div className="flex min-w-0 items-center gap-2">
           <span
@@ -363,7 +361,6 @@ export const CompactPill = memo(function CompactPill({
       <div
         key="pill-timer"
         className="pill-swap-enter flex h-full w-full items-center justify-between gap-2.5 px-3.5"
-        style={shiftStyle}
       >
         <div className="flex items-center gap-2">
           <svg width="16" height="16" viewBox="0 0 16 16" className="-rotate-90 shrink-0">
@@ -407,7 +404,6 @@ export const CompactPill = memo(function CompactPill({
       <div
         key="pill-download"
         className="pill-swap-enter flex h-full w-full items-center justify-between gap-2.5 px-3.5"
-        style={shiftStyle}
       >
         <div className="flex min-w-0 items-center gap-2">
           <span
@@ -437,7 +433,6 @@ export const CompactPill = memo(function CompactPill({
       <div
         key="pill-agent"
         className="pill-swap-enter flex h-full w-full items-center justify-between gap-2.5 px-3.5"
-        style={shiftStyle}
       >
         <div className="flex min-w-0 items-center gap-2">
           <span
@@ -477,7 +472,6 @@ export const CompactPill = memo(function CompactPill({
       <div
         key="pill-privacy"
         className="pill-swap-enter flex h-full w-full items-center justify-between gap-2.5 px-3.5"
-        style={shiftStyle}
       >
         <div className="flex min-w-0 items-center gap-2">
           <span
@@ -515,7 +509,6 @@ export const CompactPill = memo(function CompactPill({
       <div
         key="pill-media"
         className="pill-swap-enter group flex h-full w-full items-center justify-between gap-2.5 px-3.5"
-        style={shiftStyle}
       >
         <div className="flex min-w-0 flex-1 items-center gap-2">
           {media.artworkDataUrl ? (
@@ -586,7 +579,6 @@ export const CompactPill = memo(function CompactPill({
     <div
       key="pill-idle"
       className="pill-swap-enter flex h-full w-full items-center justify-between gap-3 px-4"
-      style={shiftStyle}
     >
       <div className="flex shrink-0 items-center gap-2 whitespace-nowrap">
         {character === "cat" ? (
@@ -678,6 +670,17 @@ export const CompactPill = memo(function CompactPill({
           </span>
         )}
       </div>
+    </div>
+  );
+  };
+
+  return (
+    <div
+      className="h-full w-full"
+      style={shiftStyle}
+      data-oled-dimmed={oledDimmed ? "true" : "false"}
+    >
+      {renderPillContent()}
     </div>
   );
 });

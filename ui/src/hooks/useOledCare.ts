@@ -16,6 +16,19 @@ export interface OledCareState {
   pixelShift: { x: number; y: number };
 }
 
+/** Pure flag resolver for OLED Care idle states (tested directly). */
+export function resolveOledCareFlags(
+  oledCare: OledCareSettings,
+  expanded: boolean,
+  isOledIdle: boolean
+): { isStealthCollapsed: boolean; isOledDimmed: boolean } {
+  const activeIdle = !expanded && isOledIdle && oledCare.enabled;
+  return {
+    isStealthCollapsed: activeIdle && oledCare.idleBehavior === "stealthCollapse",
+    isOledDimmed: activeIdle && oledCare.idleBehavior === "dim",
+  };
+}
+
 /**
  * Manages hardware OLED burn-in protection (idle dim / stealth collapse + subtle ±2px pixel shift).
  * Automatically suspends timers whenever the overlay is hidden behind a fullscreen app.
@@ -68,10 +81,11 @@ export function useOledCare(
     return () => window.clearInterval(id);
   }, [oledCare.enabled, oledCare.pixelShift, expanded, fullscreenHidden]);
 
-  const isStealthCollapsed =
-    !expanded && isOledIdle && oledCare.enabled && oledCare.idleBehavior === "stealthCollapse";
-  const isOledDimmed =
-    !expanded && isOledIdle && oledCare.enabled && oledCare.idleBehavior === "dim";
+  const { isStealthCollapsed, isOledDimmed } = resolveOledCareFlags(
+    oledCare,
+    expanded,
+    isOledIdle
+  );
 
   return {
     isStealthCollapsed,
