@@ -106,6 +106,12 @@ pub fn run() {
     init_tracing();
     updater_win::cleanup_stale_update_backup();
 
+    let is_relaunch = std::env::args().any(|a| a == "--relaunch");
+    let Some(_single_instance_guard) = single_instance::acquire(is_relaunch) else {
+        tracing::info!("another Windows Dynamic Island instance is already running; exiting");
+        return;
+    };
+
     // Cap Tokio worker threads to 2 (instead of 1 per logical CPU core) to trim idle OS thread
     // stacks and virtual memory on high-core-count desktops without impacting UI latency.
     let _tokio_runtime = match tokio::runtime::Builder::new_multi_thread()
@@ -354,4 +360,146 @@ pub fn run() {
             tracing::error!(error = %err, "fatal error while running tauri application");
         }
     }
+}
+
+/// Releases the OS single-instance lock prior to updater handover so a replacement binary can
+/// launch seamlessly without racing against the exiting process.
+pub(crate) fn release_single_instance_lock() {
+    single_instance::release();
+}
+
+/// Re-acquires the single-instance lock if an update handover was cancelled or failed.
+pub(crate) fn reacquire_single_instance_lock() {
+    let _ = single_instance::acquire_raw(false);
+}
+
+#[cfg(windows)]
+mod single_instance {
+    use std::ffi::c_void;
+    use std::sync::atomic::{AtomicIsize, Ordering};
+
+    use windows::Win32::Foundation::{
+        CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, WAIT_ABANDONED, WAIT_OBJECT_0,
+    };
+    use windows::Win32::System::Threading::{CreateMutexW, ReleaseMutex, WaitForSingleObject};
+    use windows::core::PCWSTR;
+
+    const MUTEX_NAME: &str = "Local\\WindowsDynamicIsland.SingleInstance.v1";
+    static ACTIVE_MUTEX: AtomicIsize = AtomicIsize::new(0);
+
+    pub(super) struct Guard;
+
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            release();
+        }
+    }
+
+    pub(super) fn acquire(relaunch: bool) -> Option<Guard> {
+        if acquire_raw(relaunch) {
+            Some(Guard)
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn acquire_raw(relaunch: bool) -> bool {
+        if ACTIVE_MUTEX.load(Ordering::Acquire) != 0 {
+            return true;
+        }
+        let Some(handle) = try_acquire_named(MUTEX_NAME, relaunch) else {
+            return false;
+        };
+        let prev = ACTIVE_MUTEX.swap(handle.0 as isize, Ordering::AcqRel);
+        if prev != 0 {
+            let old = HANDLE(prev as *mut c_void);
+            // SAFETY: `old` was previously returned by `CreateMutexW` and owned by this process.
+            unsafe {
+                let _ = ReleaseMutex(old);
+                let _ = CloseHandle(old);
+            }
+        }
+        true
+    }
+
+    pub(super) fn release() {
+        let raw = ACTIVE_MUTEX.swap(0, Ordering::AcqRel);
+        if raw == 0 {
+            return;
+        }
+        let handle = HANDLE(raw as *mut c_void);
+        // SAFETY: `handle` is our owned Win32 mutex handle from `CreateMutexW`.
+        unsafe {
+            let _ = ReleaseMutex(handle);
+            let _ = CloseHandle(handle);
+        }
+    }
+
+    fn try_acquire_named(name: &str, wait_for_relaunch: bool) -> Option<HANDLE> {
+        let name_w: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+        // SAFETY: `name_w` is a valid null-terminated UTF-16 mutex name; handle ownership is
+        // managed by the caller or closed immediately on contention.
+        let handle = unsafe { CreateMutexW(None, true, PCWSTR(name_w.as_ptr())) }.ok()?;
+        // SAFETY: Reading thread-local Win32 `GetLastError` immediately after `CreateMutexW`.
+        let already_exists = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
+        if !already_exists {
+            return Some(handle);
+        }
+
+        if wait_for_relaunch {
+            // SAFETY: `handle` is a valid mutex handle returned by `CreateMutexW`.
+            let wait = unsafe { WaitForSingleObject(handle, 5_000) };
+            if wait == WAIT_OBJECT_0 || wait == WAIT_ABANDONED {
+                return Some(handle);
+            }
+        }
+
+        // SAFETY: Closing contended handle we do not own.
+        unsafe {
+            let _ = CloseHandle(handle);
+        }
+        None
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn named_single_instance_mutex_blocks_duplicate_and_allows_reacquire_after_release()
+        -> Result<(), String> {
+            let name = format!("Local\\WindowsDynamicIsland.Test.{}", std::process::id());
+            let first = try_acquire_named(&name, false)
+                .ok_or_else(|| "first instance failed to acquire mutex".to_owned())?;
+            assert!(
+                try_acquire_named(&name, false).is_none(),
+                "second instance must be blocked while first holds mutex"
+            );
+            // SAFETY: Releasing and closing test mutex handle acquired above.
+            unsafe {
+                let _ = ReleaseMutex(first);
+                let _ = CloseHandle(first);
+            }
+            let second = try_acquire_named(&name, false)
+                .ok_or_else(|| "mutex was not acquirable after release".to_owned())?;
+            // SAFETY: Releasing and closing test mutex handle acquired above.
+            unsafe {
+                let _ = ReleaseMutex(second);
+                let _ = CloseHandle(second);
+            }
+            Ok(())
+        }
+    }
+}
+
+#[cfg(not(windows))]
+mod single_instance {
+    pub(super) struct Guard;
+    pub(super) fn acquire(_relaunch: bool) -> Option<Guard> {
+        Some(Guard)
+    }
+    pub(super) fn acquire_raw(_relaunch: bool) -> bool {
+        true
+    }
+    pub(super) fn release() {}
 }

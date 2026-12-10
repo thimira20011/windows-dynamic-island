@@ -229,7 +229,11 @@ pub async fn download_and_install_update(
     }
 
     let _ = app.emit("island://update-progress", 100_u8);
+    // Release the single-instance lock before handing over so the replacement binary/installer
+    // can launch cleanly; re-acquire it if handover fails or UAC is declined.
+    crate::release_single_instance_lock();
     if let Err(err) = launch_update_handover(&dest_path, is_installer) {
+        crate::reacquire_single_instance_lock();
         let _ = std::fs::remove_file(&dest_path);
         return Err(err);
     }
@@ -333,6 +337,7 @@ fn launch_update_handover(downloaded_path: &Path, is_installer: bool) -> Result<
     }
 
     if let Err(err) = Command::new(&current_exe)
+        .arg("--relaunch")
         .creation_flags(DETACHED_PROCESS)
         .spawn()
     {

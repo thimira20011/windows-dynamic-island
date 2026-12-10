@@ -9,7 +9,7 @@
 
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -24,7 +24,7 @@ use island_core::{
 };
 use tauri::{
     AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, Position, Size, WebviewUrl,
-    WebviewWindowBuilder,
+    WebviewWindowBuilder, WindowEvent,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -58,8 +58,30 @@ struct ActiveRecording {
 /// Manages frozen capture sessions and background MP4/GIF screen recording.
 #[derive(Debug, Default)]
 pub struct CaptureManager {
-    frozen: Mutex<Option<FrozenMonitor>>,
+    frozen: Arc<Mutex<Option<FrozenMonitor>>>,
+    session_seq: Arc<AtomicU64>,
+    opening: AtomicBool,
     recording: Arc<Mutex<Option<ActiveRecording>>>,
+}
+
+struct OpeningGuard<'a>(&'a AtomicBool);
+
+impl Drop for OpeningGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+/// Resolves `additionalBrowserArgs` from the primary `"island"` window configuration so any
+/// secondary WebView2 window sharing the same `userDataFolder` uses identical environment options
+/// (otherwise WebView2 rejects window creation with `ERROR_INVALID_STATE / 0x8007139F`).
+fn resolve_primary_browser_args(windows: &[tauri::utils::config::WindowConfig]) -> Option<&str> {
+    windows
+        .iter()
+        .find(|w| w.label == "island")
+        .or_else(|| windows.first())
+        .and_then(|w| w.additional_browser_args.as_deref())
+        .filter(|s| !s.trim().is_empty())
 }
 
 impl CaptureManager {
@@ -87,6 +109,16 @@ impl CaptureManager {
         overlay_state: &SharedOverlayState,
         mode: CaptureMode,
     ) -> Result<(), String> {
+        if self
+            .opening
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return Err("capture overlay is already opening".into());
+        }
+        let _opening_guard = OpeningGuard(&self.opening);
+
+        let session_id = self.session_seq.fetch_add(1, Ordering::AcqRel) + 1;
         let preferred_monitor = overlay_state
             .lock()
             .ok()
@@ -136,7 +168,26 @@ impl CaptureManager {
         }
 
         // 3. Open (or rebuild) dedicated borderless fullscreen capture overlay window.
-        open_capture_overlay_window(app, left, top, width, height)?;
+        // Always restore the island and free the frozen frame buffer if window creation fails.
+        if let Err(err) = open_capture_overlay_window(
+            app,
+            overlay_state,
+            &self.frozen,
+            &self.session_seq,
+            session_id,
+            left,
+            top,
+            width,
+            height,
+        ) {
+            tracing::error!(error = %err, "capture overlay window creation failed; restoring island");
+            if let Ok(mut slot) = self.frozen.lock() {
+                *slot = None;
+            }
+            restore_island_after_capture(app, overlay_state);
+            crate::window::trim_process_working_set();
+            return Err(err);
+        }
         Ok(())
     }
 
@@ -187,6 +238,7 @@ impl CaptureManager {
 
     /// Closes the capture overlay, frees the frozen BGRA frame, and restores the Dynamic Island.
     pub fn cancel_and_restore(&self, app: &AppHandle, overlay_state: &SharedOverlayState) {
+        self.session_seq.fetch_add(1, Ordering::AcqRel);
         if let Ok(mut slot) = self.frozen.lock() {
             *slot = None;
         }
@@ -573,18 +625,29 @@ impl CaptureManager {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn open_capture_overlay_window(
     app: &AppHandle,
+    overlay_state: &SharedOverlayState,
+    frozen: &Arc<Mutex<Option<FrozenMonitor>>>,
+    session_seq: &Arc<AtomicU64>,
+    session_id: u64,
     left: i32,
     top: i32,
     width: u32,
     height: u32,
 ) -> Result<(), String> {
     if let Some(existing) = app.get_webview_window(CAPTURE_OVERLAY_LABEL) {
-        let _ = existing.close();
+        let _ = existing.destroy();
+        for _ in 0..15 {
+            if app.get_webview_window(CAPTURE_OVERLAY_LABEL).is_none() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 
-    let win = WebviewWindowBuilder::new(
+    let mut builder = WebviewWindowBuilder::new(
         app,
         CAPTURE_OVERLAY_LABEL,
         WebviewUrl::App("index.html?mode=capture".into()),
@@ -596,9 +659,34 @@ fn open_capture_overlay_window(
     .resizable(false)
     .shadow(false)
     .focused(true)
-    .visible(false)
-    .build()
-    .map_err(|e| format!("failed to open capture overlay: {e}"))?;
+    .visible(false);
+
+    // Match the primary window's WebView2 environment options byte-for-byte so WebView2 shares
+    // the running browser process cleanly instead of failing with ERROR_INVALID_STATE (0x8007139F).
+    if let Some(browser_args) = resolve_primary_browser_args(&app.config().app.windows) {
+        builder = builder.additional_browser_args(browser_args);
+    }
+
+    let win = builder
+        .build()
+        .map_err(|e| format!("failed to open capture overlay: {e}"))?;
+
+    // Guarantee the island is restored and frozen RAM is freed even if closed via Alt+F4 / OS close.
+    let app_on_destroy = app.clone();
+    let overlay_on_destroy = Arc::clone(overlay_state);
+    let frozen_on_destroy = Arc::clone(frozen);
+    let seq_on_destroy = Arc::clone(session_seq);
+    win.on_window_event(move |event| {
+        if matches!(event, WindowEvent::Destroyed)
+            && seq_on_destroy.load(Ordering::Acquire) == session_id
+        {
+            if let Ok(mut slot) = frozen_on_destroy.lock() {
+                *slot = None;
+            }
+            restore_island_after_capture(&app_on_destroy, &overlay_on_destroy);
+            crate::window::trim_process_working_set();
+        }
+    });
 
     let _ = win.set_position(Position::Physical(PhysicalPosition::new(left, top)));
     let _ = win.set_size(Size::Physical(PhysicalSize::new(width, height)));
@@ -1237,6 +1325,31 @@ mod win32 {
                 .Finalize()
                 .map_err(|e| format!("IMFSinkWriter::Finalize failed: {e}"))?;
         }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resolve_primary_browser_args;
+
+    #[test]
+    fn capture_overlay_inherits_island_additional_browser_args_from_config() -> Result<(), String> {
+        let raw = include_str!("../tauri.conf.json");
+        let cfg: tauri::utils::config::Config =
+            serde_json::from_str(raw).map_err(|e| format!("invalid tauri.conf.json: {e}"))?;
+        let resolved = resolve_primary_browser_args(&cfg.app.windows);
+        let island_args = cfg
+            .app
+            .windows
+            .iter()
+            .find(|w| w.label == "island")
+            .and_then(|w| w.additional_browser_args.as_deref());
+        assert_eq!(resolved, island_args);
+        assert!(
+            resolved.is_some_and(|s| s.contains("--disable-features=")),
+            "expected capture overlay to inherit primary island WebView2 additionalBrowserArgs"
+        );
         Ok(())
     }
 }
