@@ -86,9 +86,9 @@ Grab the latest release from the [**GitHub Releases page**](https://github.com/t
 
 | Package | Best For | Filename |
 | :--- | :--- | :--- |
-| **MSI Installer** | System-wide install (`C:\Program Files\`) | `windows-dynamic-island-v1.2.2-x64.msi` |
-| **NSIS Setup** | Per-user install (no admin needed) | `windows-dynamic-island-v1.2.2-x64-setup.exe` |
-| **Portable `.exe`** | Run anywhere with zero installation | `windows-dynamic-island-v1.2.2-windows-x64.exe` |
+| **MSI Installer** | System-wide install (`C:\Program Files\`) | `windows-dynamic-island-v1.2.3-x64.msi` |
+| **NSIS Setup** | Per-user install (no admin needed) | `windows-dynamic-island-v1.2.3-x64-setup.exe` |
+| **Portable `.exe`** | Run anywhere with zero installation | `windows-dynamic-island-v1.2.3-windows-x64.exe` |
 
 > **Note:** Windows 10 & 11 include Microsoft Edge WebView2 out of the box. Future updates appear right inside **Settings** with 1-click SHA-256 verified installation.
 
@@ -174,7 +174,7 @@ $env:CARGO_BUILD_WARNINGS = "deny"; cargo clippy --workspace --all-targets
 cargo test --workspace
 ```
 
-**Publishing a new release (maintainers):** Bump the version in `Cargo.toml`, `src-tauri/tauri.conf.json`, and `ui/package.json`, commit, and push a `v*` tag (`git tag v1.2.3 && git push origin v1.2.3`). [`.github/workflows/release.yml`](.github/workflows/release.yml) runs the full verification gate and atomically publishes the portable `.exe`, NSIS installer, MSI installer, and `SHA256SUMS.txt` so all installed copies receive the update in one click.
+**Publishing a new release (maintainers):** Bump the version in `Cargo.toml`, `src-tauri/tauri.conf.json`, and `ui/package.json`, commit, and push a `v*` tag (`git tag v1.2.4 && git push origin v1.2.4`). [`.github/workflows/release.yml`](.github/workflows/release.yml) runs the full verification gate and atomically publishes the portable `.exe`, NSIS installer, MSI installer, and `SHA256SUMS.txt` so all installed copies receive the update in one click.
 
 ---
 
