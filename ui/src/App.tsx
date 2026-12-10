@@ -713,7 +713,7 @@ export function App() {
 
   const isGlassSurface = effectiveSurface !== "oledBlack";
   const showCollapsedRim = !settings.oledCare.enabled || expanded || isGlassSurface;
-  const showShellShadow = !isTucked && (expanded || isGlassSurface);
+  const showShellShadow = !isTucked && !isOledDimmed && (expanded || isGlassSurface);
 
   const handleSettingsChange = useCallback((next: IslandSettings) => {
     setSettings(next);
@@ -967,18 +967,26 @@ export function App() {
               <circle cx="5" cy="20" r="0.5" fill="var(--island-shell-rim)" opacity="0.2" />
             </pattern>
           </defs>
-          <path ref={refs.fillPathRef} d={initialPath} fill="var(--island-shell)" />
+          <path
+            ref={refs.fillPathRef}
+            d={initialPath}
+            fill="var(--island-shell)"
+            fillOpacity={isGlassSurface && isOledDimmed && !isTucked ? 0.65 : 1}
+            style={{ transition: "fill-opacity 500ms ease-out" }}
+          />
           <path
             ref={refs.grainPathRef}
             d={initialPath}
             fill="url(#glassGrain)"
-            opacity={isGlassSurface && !isTucked ? 0.55 : 0}
+            opacity={isGlassSurface && !isTucked ? (isOledDimmed ? 0.22 : 0.55) : 0}
+            style={{ transition: "opacity 500ms ease-out" }}
           />
           <path
             ref={refs.specPathRef}
             d={initialPath}
             fill="url(#glassSpecular)"
-            opacity={isGlassSurface && !isTucked ? 0.44 : 0}
+            opacity={isGlassSurface && !isTucked ? (isOledDimmed ? 0.16 : 0.44) : 0}
+            style={{ transition: "opacity 500ms ease-out" }}
           />
           <path
             ref={refs.rimPathRef}
@@ -986,7 +994,8 @@ export function App() {
             fill="none"
             stroke="var(--island-shell-rim)"
             strokeWidth="1"
-            opacity={showCollapsedRim && !isTucked ? 1 : 0}
+            opacity={showCollapsedRim && !isTucked ? (isOledDimmed ? 0.32 : 1) : 0}
+            style={{ transition: "opacity 500ms ease-out" }}
           />
         </svg>
 
