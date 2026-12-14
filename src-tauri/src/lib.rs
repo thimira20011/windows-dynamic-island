@@ -80,12 +80,19 @@ fn setup_tray(app: &AppHandle, cancel: CancellationToken) -> tauri::Result<()> {
         .tooltip("Windows Dynamic Island")
         .on_menu_event(move |app_handle, event| match event.id().as_ref() {
             "toggle_pin" => {
+                window::wake_webview(app_handle);
                 let _ = app_handle.emit("island://tray-action", "togglePin");
             }
             "open_settings" => {
+                window::wake_webview(app_handle);
                 let _ = app_handle.emit("island://tray-action", "openSettings");
             }
             "quit" => {
+                if let Some(state) = app_handle.try_state::<AppState>()
+                    && let Ok(store) = state.store.lock()
+                {
+                    store.compact_wal();
+                }
                 cancel.cancel();
                 cleanup_appbar();
                 app_handle.exit(0);
@@ -183,7 +190,9 @@ pub fn run() {
             spawn_all_monitors(Arc::clone(&activity), Arc::clone(&flags), cancel.clone());
             let hotkeys = spawn_command_hotkey_listener(
                 app_handle.clone(),
+                audio.clone(),
                 initial_settings.command_shortcut,
+                initial_settings.quick_tool_hotkeys,
                 cancel.clone(),
             );
             let capture = Arc::new(CaptureManager::new());
@@ -270,6 +279,9 @@ pub fn run() {
             commands::media::toggle_mic_mute,
             commands::media::set_audio_device,
             commands::media::refresh_audio,
+            commands::media::list_audio_sessions,
+            commands::media::set_app_session_volume,
+            commands::media::toggle_app_session_mute,
             commands::media::get_synced_lyrics,
             commands::clipboard::list_clipboard,
             commands::clipboard::paste_clipboard_item,

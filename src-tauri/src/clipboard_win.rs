@@ -360,7 +360,7 @@ mod win32 {
             }
             Some(CapturedClipboard::Image(width, height, rgba)) => {
                 if let Some((hash, asset_path, thumb_url)) =
-                    save_clipboard_image_assets(width, height, &rgba)
+                    save_clipboard_image_assets(width, height, rgba)
                 {
                     let label = format!("Image {width}×{height}");
                     if let Ok(store) = ctx.store.lock()
@@ -452,9 +452,9 @@ mod win32 {
     fn save_clipboard_image_assets(
         width: u32,
         height: u32,
-        rgba: &[u8],
+        rgba: Vec<u8>,
     ) -> Option<(String, String, String)> {
-        let digest = Sha256::digest(rgba);
+        let digest = Sha256::digest(&rgba);
         let mut hash = String::with_capacity(64);
         for b in digest {
             use std::fmt::Write as _;
@@ -471,13 +471,13 @@ mod win32 {
                 CompressionType::Fast,
                 FilterType::Sub,
             );
-            enc.write_image(rgba, width, height, ColorType::Rgba8.into())
+            enc.write_image(&rgba, width, height, ColorType::Rgba8.into())
                 .ok()?;
             std::fs::write(&file_path, png_bytes.into_inner()).ok()?;
         }
 
-        // Build lightweight preview thumbnail (max 168x88) for instant zero-lag Clipboard rendering.
-        let img = image::RgbaImage::from_raw(width, height, rgba.to_vec())?;
+        // Move owned `rgba` directly into `RgbaImage` (avoids cloning up to 32 MB on 4K screenshots).
+        let img = image::RgbaImage::from_raw(width, height, rgba)?;
         let thumb = image::DynamicImage::ImageRgba8(img)
             .thumbnail(168, 88)
             .to_rgba8();

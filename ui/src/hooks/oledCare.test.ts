@@ -121,4 +121,58 @@ describe("OLED Idle Dim & Stealth Care", () => {
     expect(activeHtml).toContain('opacity:1;');
     expect(activeHtml).toContain('data-oled-dimmed="false"');
   });
+
+  it("renders transient Status HUD badges for Caps Lock and Bluetooth battery connect", () => {
+    const btHtml = renderToStaticMarkup(
+      createElement(CompactPill, {
+        activity: IDLE_ACTIVITY,
+        media: IDLE_MEDIA,
+        telemetry: TELEMETRY,
+        weather: null,
+        volumeHud: null,
+        statusHud: { kind: "bluetooth", label: "WH-1000XM5", detail: "86%", active: true },
+        audioPeakRef: { current: 0 },
+        micMuted: false,
+        useFahrenheit: false,
+        character: "none",
+        accentHex: "#38bdf8",
+        hovered: false,
+        activeLyric: null,
+        shelfCount: 0,
+        showNetworkSpeed: false,
+        oledDimmed: false,
+        paused: false,
+        pixelShift: { x: 0, y: 0 },
+        onStopRecording: () => {},
+      })
+    );
+    expect(btHtml).toContain("WH-1000XM5");
+    expect(btHtml).toContain("86%");
+
+    const capsHtml = renderToStaticMarkup(
+      createElement(CompactPill, {
+        activity: IDLE_ACTIVITY,
+        media: IDLE_MEDIA,
+        telemetry: TELEMETRY,
+        weather: null,
+        volumeHud: null,
+        statusHud: { kind: "capsLock", label: "Caps Lock", detail: "ON", active: true },
+        audioPeakRef: { current: 0 },
+        micMuted: false,
+        useFahrenheit: false,
+        character: "none",
+        accentHex: "#fbbf24",
+        hovered: false,
+        activeLyric: null,
+        shelfCount: 0,
+        showNetworkSpeed: false,
+        oledDimmed: false,
+        paused: false,
+        pixelShift: { x: 0, y: 0 },
+        onStopRecording: () => {},
+      })
+    );
+    expect(capsHtml).toContain("Caps Lock");
+    expect(capsHtml).toContain("ON");
+  });
 });

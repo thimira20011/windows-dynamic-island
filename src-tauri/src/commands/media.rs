@@ -1,6 +1,6 @@
 //! Media transport, WASAPI audio control, and cached synced lyrics IPC commands.
 
-use island_core::{LyricLine, MediaCommand, fetch_lrclib_lyrics};
+use island_core::{AppAudioSession, LyricLine, MediaCommand, fetch_lrclib_lyrics};
 use tauri::State;
 
 use crate::audio::AudioCommand;
@@ -69,6 +69,39 @@ pub fn set_audio_device(device_id: String, state: State<'_, AppState>) {
 #[tauri::command]
 pub fn refresh_audio(state: State<'_, AppState>) {
     state.audio.send(AudioCommand::Refresh);
+}
+
+#[tauri::command]
+pub async fn list_audio_sessions(
+    state: State<'_, AppState>,
+) -> Result<Vec<AppAudioSession>, String> {
+    let bridge = state.audio.clone();
+    tokio::task::spawn_blocking(move || bridge.list_app_sessions())
+        .await
+        .map_err(|e| format!("audio sessions task failed: {e}"))
+}
+
+#[tauri::command]
+pub async fn set_app_session_volume(
+    pid: u32,
+    percent: u8,
+    state: State<'_, AppState>,
+) -> Result<Vec<AppAudioSession>, String> {
+    let bridge = state.audio.clone();
+    tokio::task::spawn_blocking(move || bridge.set_app_session_volume(pid, percent))
+        .await
+        .map_err(|e| format!("set app volume task failed: {e}"))
+}
+
+#[tauri::command]
+pub async fn toggle_app_session_mute(
+    pid: u32,
+    state: State<'_, AppState>,
+) -> Result<Vec<AppAudioSession>, String> {
+    let bridge = state.audio.clone();
+    tokio::task::spawn_blocking(move || bridge.toggle_app_session_mute(pid))
+        .await
+        .map_err(|e| format!("toggle app mute task failed: {e}"))
 }
 
 #[tauri::command]

@@ -51,12 +51,14 @@ impl IslandStore {
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
-        // Cap SQLite page cache to ~2 MB and keep transient sorts in memory.
+        // Cap SQLite page cache to ~2 MB, cap WAL file growth to 1 MB, and keep sorts in memory.
         conn.pragma_update(None, "cache_size", -2000)?;
+        conn.pragma_update(None, "journal_size_limit", 1_048_576_i64)?;
         conn.pragma_update(None, "temp_store", "MEMORY")?;
 
         let mut store = Self { conn };
         store.migrate()?;
+        store.compact_wal();
         Ok(store)
     }
 
@@ -217,6 +219,26 @@ impl IslandStore {
             Some(json) => Ok(serde_json::from_str::<IslandSettings>(&json)?.sanitized()),
             None => Ok(IslandSettings::default()),
         }
+    }
+
+    /// Runs a lightweight non-blocking WAL checkpoint and SQLite planner optimization to prevent
+    /// unbounded `-wal` file growth across weeks of desktop uptime.
+    pub fn compact_wal(&self) {
+        let _ = self
+            .conn
+            .execute_batch("PRAGMA wal_checkpoint(PASSIVE); PRAGMA optimize;");
+    }
+
+    /// Returns total persisted clipboard entries without loading text bodies or image thumbnails.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::IslandError::Database`] on SQLite failure.
+    pub fn count_clipboard(&self) -> Result<usize> {
+        let count: i64 =
+            self.conn
+                .query_row("SELECT COUNT(*) FROM clipboard_items", [], |row| row.get(0))?;
+        Ok(usize::try_from(count.max(0)).unwrap_or(0))
     }
 
     /// Persists sanitized [`IslandSettings`] locally in SQLite.

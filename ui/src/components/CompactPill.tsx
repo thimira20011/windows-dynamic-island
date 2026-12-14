@@ -5,8 +5,10 @@ import {
   BatteryCharging,
   BatteryMedium,
   BellRing,
+  Bluetooth,
   Bot,
   Camera,
+  CaseUpper,
   Disc3,
   Inbox,
   Mic,
@@ -23,6 +25,7 @@ import type {
   Activity,
   CharacterStyle,
   MediaSnapshot,
+  StatusHudEvent,
   SystemTelemetry,
   VolumeHudEvent,
   WeatherSnapshot,
@@ -35,6 +38,7 @@ interface CompactPillProps {
   telemetry: SystemTelemetry;
   weather: WeatherSnapshot | null;
   volumeHud: VolumeHudEvent | null;
+  statusHud?: StatusHudEvent | null;
   audioPeakRef: React.RefObject<number>;
   micMuted: boolean;
   useFahrenheit: boolean;
@@ -197,6 +201,7 @@ export const CompactPill = memo(function CompactPill({
   telemetry,
   weather,
   volumeHud,
+  statusHud = null,
   audioPeakRef,
   micMuted,
   useFahrenheit,
@@ -255,6 +260,65 @@ export const CompactPill = memo(function CompactPill({
         </div>
         <span className="font-mono-tabular w-9 text-right text-[11.5px] font-semibold text-[var(--island-text-primary)]">
           {isMuted ? "Mute" : `${pct}%`}
+        </span>
+      </div>
+    );
+  }
+
+  // -1.5. Transient Status Micro-HUD (Caps Lock, Mic Mute hotkey, Bluetooth battery connect)
+  if (statusHud) {
+    const isBt = statusHud.kind === "bluetooth";
+    const isMic = statusHud.kind === "micMute";
+    const badgeBg = isBt
+      ? "var(--island-badge-info-bg)"
+      : isMic
+        ? statusHud.active
+          ? "var(--island-badge-danger-bg)"
+          : "var(--island-badge-ok-bg)"
+        : statusHud.active
+          ? "var(--island-badge-warn-bg)"
+          : "var(--island-surface-active)";
+    const badgeFg = isBt
+      ? "var(--island-accent-sky)"
+      : isMic
+        ? statusHud.active
+          ? "var(--island-danger)"
+          : "var(--island-ok)"
+        : statusHud.active
+          ? "var(--island-warn)"
+          : "var(--island-text-secondary)";
+
+    return (
+      <div
+        key={`pill-status-${statusHud.kind}-${statusHud.detail}`}
+        className="pill-swap-enter flex h-full w-full items-center justify-between gap-2.5 px-3.5"
+      >
+        <div className="flex min-w-0 items-center gap-2">
+          <span
+            className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full"
+            style={{ backgroundColor: badgeBg, color: badgeFg }}
+          >
+            {isBt ? (
+              <Bluetooth className="h-3 w-3" strokeWidth={2.2} />
+            ) : isMic ? (
+              statusHud.active ? (
+                <MicOff className="h-3 w-3" strokeWidth={2.2} />
+              ) : (
+                <Mic className="h-3 w-3" strokeWidth={2.2} />
+              )
+            ) : (
+              <CaseUpper className="h-3 w-3" strokeWidth={2.2} />
+            )}
+          </span>
+          <span className="truncate text-[12px] font-semibold text-[var(--island-text-primary)]">
+            {statusHud.label}
+          </span>
+        </div>
+        <span
+          className="font-mono-tabular shrink-0 rounded-full px-2 py-[1px] text-[10.5px] font-bold"
+          style={{ backgroundColor: badgeBg, color: badgeFg }}
+        >
+          {statusHud.detail}
         </span>
       </div>
     );

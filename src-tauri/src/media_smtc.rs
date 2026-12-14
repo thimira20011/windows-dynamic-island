@@ -80,7 +80,6 @@ mod winrt {
     use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
     use std::time::{Duration, Instant};
 
-    use base64::Engine as _;
     use island_core::{Activity, ActivityKey, MediaCommand, MediaSnapshot, PlaybackStatus};
     use tauri::{AppHandle, Emitter};
     use tokio_util::sync::CancellationToken;
@@ -507,75 +506,7 @@ mod winrt {
         let mut bytes = vec![0u8; loaded as usize];
         reader.ReadBytes(&mut bytes).ok()?;
 
-        let mime = sniff_image_mime(&bytes);
-        let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
-        let data_url = format!("data:{mime};base64,{b64}");
-        let accent = extract_dominant_accent_hex(&bytes);
-
-        Some((Some(data_url), accent))
-    }
-
-    fn sniff_image_mime(bytes: &[u8]) -> &'static str {
-        if bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
-            "image/png"
-        } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
-            "image/jpeg"
-        } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
-            "image/webp"
-        } else if bytes.starts_with(b"BM") {
-            "image/bmp"
-        } else {
-            "image/png"
-        }
-    }
-
-    /// Computes a vibrant, readability-clamped accent hex color from album artwork bytes.
-    fn extract_dominant_accent_hex(bytes: &[u8]) -> Option<String> {
-        let img = image::load_from_memory(bytes).ok()?;
-        let small = img.thumbnail(24, 24).to_rgb8();
-
-        let mut r_sum = 0.0_f64;
-        let mut g_sum = 0.0_f64;
-        let mut b_sum = 0.0_f64;
-        let mut w_sum = 0.0_f64;
-
-        for px in small.pixels() {
-            let [r, g, b] = px.0;
-            let max_c = r.max(g).max(b) as f64;
-            let min_c = r.min(g).min(b) as f64;
-            let chroma = (max_c - min_c) / 255.0;
-            let luma = (0.299 * f64::from(r) + 0.587 * f64::from(g) + 0.114 * f64::from(b)) / 255.0;
-            // Weight vibrant mid-tone pixels heavily so dark/white margins don't wash out the accent.
-            let weight = 0.1 + chroma * 4.0 * (1.0 - (luma - 0.52).abs().min(0.5));
-            r_sum += f64::from(r) * weight;
-            g_sum += f64::from(g) * weight;
-            b_sum += f64::from(b) * weight;
-            w_sum += weight;
-        }
-
-        if w_sum <= f64::EPSILON {
-            return None;
-        }
-
-        let mut r = (r_sum / w_sum).clamp(0.0, 255.0);
-        let mut g = (g_sum / w_sum).clamp(0.0, 255.0);
-        let mut b = (b_sum / w_sum).clamp(0.0, 255.0);
-
-        // Lift overly dark accents so waves and progress bars remain luminous on OLED dark shells.
-        let luma = 0.299 * r + 0.587 * g + 0.114 * b;
-        if luma < 95.0 {
-            let boost = (95.0 - luma) * 0.85;
-            r = (r + boost).min(245.0);
-            g = (g + boost).min(245.0);
-            b = (b + boost).min(245.0);
-        }
-
-        Some(format!(
-            "#{:02x}{:02x}{:02x}",
-            r.round() as u8,
-            g.round() as u8,
-            b.round() as u8
-        ))
+        Some(super::process_artwork_bytes(&bytes))
     }
 
     fn format_source_app(aumid: &str) -> String {
@@ -728,5 +659,138 @@ mod winrt {
         } else {
             PlaybackStatus::None
         }
+    }
+}
+
+/// Decodes raw SMTC artwork once, extracts the WCAG-lifted dominant accent hex, and downscales to
+/// a compact `<= 160x160` JPEG data URL (~6-14 KB instead of multi-MB cover art) to minimize IPC
+/// serialization cost and WebView2 decoded texture VRAM.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn process_artwork_bytes(bytes: &[u8]) -> (Option<String>, Option<String>) {
+    use base64::Engine as _;
+    use image::codecs::jpeg::JpegEncoder;
+
+    const ARTWORK_MAX_DIM: u32 = 160;
+    const ARTWORK_JPEG_QUALITY: u8 = 82;
+
+    if let Ok(img) = image::load_from_memory(bytes) {
+        let accent = extract_dominant_accent_hex(&img);
+        let resized = if img.width() > ARTWORK_MAX_DIM || img.height() > ARTWORK_MAX_DIM {
+            img.thumbnail(ARTWORK_MAX_DIM, ARTWORK_MAX_DIM)
+        } else {
+            img
+        };
+        let rgb = resized.to_rgb8();
+        let mut out = Vec::with_capacity(8192);
+        if JpegEncoder::new_with_quality(&mut out, ARTWORK_JPEG_QUALITY)
+            .encode_image(&rgb)
+            .is_ok()
+        {
+            let b64 = base64::engine::general_purpose::STANDARD.encode(&out);
+            return (Some(format!("data:image/jpeg;base64,{b64}")), accent);
+        }
+        return (None, accent);
+    }
+
+    let mime = sniff_image_mime(bytes);
+    let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
+    (Some(format!("data:{mime};base64,{b64}")), None)
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn sniff_image_mime(bytes: &[u8]) -> &'static str {
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
+        "image/png"
+    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        "image/jpeg"
+    } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        "image/webp"
+    } else if bytes.starts_with(b"BM") {
+        "image/bmp"
+    } else {
+        "image/png"
+    }
+}
+
+/// Computes a vibrant, readability-clamped accent hex color from a pre-decoded album image.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn extract_dominant_accent_hex(img: &image::DynamicImage) -> Option<String> {
+    let small = img.thumbnail(24, 24).to_rgb8();
+
+    let mut r_sum = 0.0_f64;
+    let mut g_sum = 0.0_f64;
+    let mut b_sum = 0.0_f64;
+    let mut w_sum = 0.0_f64;
+
+    for px in small.pixels() {
+        let [r, g, b] = px.0;
+        let max_c = r.max(g).max(b) as f64;
+        let min_c = r.min(g).min(b) as f64;
+        let chroma = (max_c - min_c) / 255.0;
+        let luma = (0.299 * f64::from(r) + 0.587 * f64::from(g) + 0.114 * f64::from(b)) / 255.0;
+        // Weight vibrant mid-tone pixels heavily so dark/white margins don't wash out the accent.
+        let weight = 0.1 + chroma * 4.0 * (1.0 - (luma - 0.52).abs().min(0.5));
+        r_sum += f64::from(r) * weight;
+        g_sum += f64::from(g) * weight;
+        b_sum += f64::from(b) * weight;
+        w_sum += weight;
+    }
+
+    if w_sum <= f64::EPSILON {
+        return None;
+    }
+
+    let mut r = (r_sum / w_sum).clamp(0.0, 255.0);
+    let mut g = (g_sum / w_sum).clamp(0.0, 255.0);
+    let mut b = (b_sum / w_sum).clamp(0.0, 255.0);
+
+    // Lift overly dark accents so waves and progress bars remain luminous on OLED dark shells.
+    let luma = 0.299 * r + 0.587 * g + 0.114 * b;
+    if luma < 95.0 {
+        let boost = (95.0 - luma) * 0.85;
+        r = (r + boost).min(245.0);
+        g = (g + boost).min(245.0);
+        b = (b + boost).min(245.0);
+    }
+
+    Some(format!(
+        "#{:02x}{:02x}{:02x}",
+        r.round() as u8,
+        g.round() as u8,
+        b.round() as u8
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::process_artwork_bytes;
+    use base64::Engine as _;
+    use image::{ImageFormat, Rgb, RgbImage};
+    use std::io::Cursor;
+
+    #[test]
+    fn downscales_large_album_art_to_compact_160px_jpeg_and_extracts_accent() -> Result<(), String>
+    {
+        let mut src = RgbImage::new(640, 640);
+        for px in src.pixels_mut() {
+            *px = Rgb([232, 93, 117]);
+        }
+        let mut raw_png = Cursor::new(Vec::new());
+        src.write_to(&mut raw_png, ImageFormat::Png)
+            .map_err(|e| format!("encode test png: {e}"))?;
+
+        let (data_url, accent) = process_artwork_bytes(raw_png.get_ref());
+        let url = data_url.ok_or_else(|| "missing processed artwork data url".to_owned())?;
+        let b64 = url
+            .strip_prefix("data:image/jpeg;base64,")
+            .ok_or_else(|| "expected compact jpeg data url".to_owned())?;
+        let decoded_bytes = base64::engine::general_purpose::STANDARD
+            .decode(b64)
+            .map_err(|e| format!("decode b64: {e}"))?;
+        let decoded = image::load_from_memory(&decoded_bytes)
+            .map_err(|e| format!("decode resized jpeg: {e}"))?;
+        assert!(decoded.width() <= 160 && decoded.height() <= 160);
+        assert!(accent.is_some_and(|hex| hex.starts_with('#') && hex.len() == 7));
+        Ok(())
     }
 }

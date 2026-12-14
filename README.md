@@ -41,7 +41,7 @@ Most desktop overlays either burn 300 MB of RAM on Electron, steal focus from yo
 
 | | Pillar | How It Works |
 | :---: | :--- | :--- |
-| **8 MB** | **Ultra-Lean Native Footprint** | Standalone Rust binary, WebView2 `Low` memory target when idle/tucked/locked, kernel-event registry & filesystem watchers (0% idle CPU), and automatic sleep on lock screen (`Win+L`). |
+| **8 MB** | **Ultra-Lean Native Footprint** | Standalone Rust binary, WebView2 `Low` memory target after 15s collapsed + `TrySuspend` when fullscreen/locked, downscaled `160px` album art, lazy clipboard & Start Menu indexing, and kernel-event watchers (0% idle CPU). |
 | **0 ms** | **Zero Focus Theft** | Custom 3-state Win32 `WS_EX_NOACTIVATE` / `WS_EX_TRANSPARENT` focus machine lets you adjust volume, paste clipboard items, or drag files without ever unfocusing your game, browser, or IDE. |
 | **4 Modes** | **Browser Tab Bar Protection** | **Smart Dodge** retracts the pill into a `4px` click-through bezel sliver as your mouse approaches tabs, **Reserve** docks maximized windows cleanly below the pill (`SHAppBarMessage`), **Tuck** auto-slims on browsers, and **Hold `Alt`** gives instant click-through anytime. |
 | **100%** | **Local-First & Private** | No accounts, no telemetry, no cloud lock-in. Settings, clipboard history, notes, reminders, lyrics cache, and DPAPI-encrypted BYOK AI keys stay strictly on your machine in SQLite. |
@@ -62,8 +62,8 @@ Most desktop overlays either burn 300 MB of RAM on Electron, steal focus from yo
 
 ### Live Media, Audio HUD & Real-Time Activities
 - **YouTube-Music-Style Wavy Media Player + Synced Lyrics:** Native Windows SMTC integration with album art, dominant-color ambient wash, animated wavy visual progress bar (flattens calmly when paused), real WASAPI peak-driven equalizer bars + album-tinted bottom liquid wave, smooth title/lyric marquee, and SQLite-cached LRCLIB synced lyrics.
-- **Hardware Volume HUD & Scroll-Wheel Everywhere:** Pressing hardware Volume/Mute keys (via zero-polling WASAPI `IAudioEndpointVolumeCallback`) or **scrolling your mouse wheel directly over the compact pill** morphs the notch into a sleek live volume HUD. Every slider in the app (Volume, Brightness, Glass Opacity, Scale) also supports smooth mouse-wheel control.
-- **Global Mic Mute & Instant Privacy Alerts:** Toggle system microphone mute in one click from Home or Quick Toggles (with a live red muted badge in the compact pill), paired with kernel-event `RegNotifyChangeKeyValue` mic & webcam privacy alerts (<5 ms latency, 0% idle CPU).
+- **Hardware Volume HUD, Per-App Mixer & Scroll-Wheel Everywhere:** Pressing hardware Volume/Mute keys (via zero-polling WASAPI `IAudioEndpointVolumeCallback`) or **scrolling your mouse wheel directly over the compact pill** morphs the notch into a live volume HUD. Open the **Per-App WASAPI Mixer** right from the Home audio bar to control individual apps (Spotify, Chrome, Discord, Games) with mouse-wheel sliders and per-app mute.
+- **Bluetooth Battery, Caps Lock & Mic-Mute Micro-HUD:** Native Windows PnP Bluetooth battery indicators in Quick Toggles plus AirPods-style connect pill badges, instant **Caps Lock** toggle HUD, one-click system **Mic Mute** (`Alt+Shift+M`), and kernel-event `RegNotifyChangeKeyValue` mic & webcam privacy alerts (<5 ms latency, 0% idle CPU).
 - **Real-Time Network Traffic (`↓ / ↑` + Dual-Trace Oscilloscope):** Zero-allocation 64-bit kernel `GetIfTable2` per-`NET_LUID` throughput sampler in the compact pill, live 24-second dual-trace SVG oscilloscope on Home, and a quick-peek sparkline capsule while music is playing.
 - **Active Downloads, VPN & AI Coding Agent Monitor:** Kernel-event `ReadDirectoryChangesW` Downloads progress tracker (`MB/s`), VPN tunnel detection (WireGuard / Tailscale / OpenVPN / Wintun / PPP), and live **Claude Code** / **Codex** transcript + loopback webhook (`127.0.0.1:47821/agent`) monitoring.
 
@@ -86,9 +86,9 @@ Grab the latest release from the [**GitHub Releases page**](https://github.com/t
 
 | Package | Best For | Filename |
 | :--- | :--- | :--- |
-| **MSI Installer** | System-wide install (`C:\Program Files\`) | `windows-dynamic-island-v1.2.3-x64.msi` |
-| **NSIS Setup** | Per-user install (no admin needed) | `windows-dynamic-island-v1.2.3-x64-setup.exe` |
-| **Portable `.exe`** | Run anywhere with zero installation | `windows-dynamic-island-v1.2.3-windows-x64.exe` |
+| **MSI Installer** | System-wide install (`C:\Program Files\`) | `windows-dynamic-island-v1.3.0-x64.msi` |
+| **NSIS Setup** | Per-user install (no admin needed) | `windows-dynamic-island-v1.3.0-x64-setup.exe` |
+| **Portable `.exe`** | Run anywhere with zero installation | `windows-dynamic-island-v1.3.0-windows-x64.exe` |
 
 > **Note:** Windows 10 & 11 include Microsoft Edge WebView2 out of the box. Future updates appear right inside **Settings** with 1-click SHA-256 verified installation.
 
@@ -118,6 +118,7 @@ cargo build --release -p windows-dynamic-island
 | **Instant Volume Control** | **Scroll mouse wheel** directly over the compact pill (or any slider bar) |
 | **Instant Click-Through** | **Hold `Alt`** anytime to retract the pill and click tabs underneath |
 | **Open Command Bar** | `Alt + Space` *(customizable in Settings: `Ctrl+Space`, `Ctrl+Shift+Space`, `Alt+K`, `Off`)* |
+| **Quick Tool Hotkeys** | `Alt+Shift+S` Area Screenshot · `Alt+Shift+O` OCR · `Alt+Shift+M` Mic Mute · `Alt+Shift+V` Clipboard *(toggleable in Settings)* |
 | **Stage Files on Shelf** | Drag files from File Explorer onto the top bezel |
 | **Dismiss Hub / Modal** | `Esc` |
 
@@ -174,7 +175,7 @@ $env:CARGO_BUILD_WARNINGS = "deny"; cargo clippy --workspace --all-targets
 cargo test --workspace
 ```
 
-**Publishing a new release (maintainers):** Bump the version in `Cargo.toml`, `src-tauri/tauri.conf.json`, and `ui/package.json`, commit, and push a `v*` tag (`git tag v1.2.4 && git push origin v1.2.4`). [`.github/workflows/release.yml`](.github/workflows/release.yml) runs the full verification gate and atomically publishes the portable `.exe`, NSIS installer, MSI installer, and `SHA256SUMS.txt` so all installed copies receive the update in one click.
+**Publishing a new release (maintainers):** Bump the version in `Cargo.toml`, `src-tauri/tauri.conf.json`, and `ui/package.json`, commit, and push a `v*` tag (`git tag v1.3.1 && git push origin v1.3.1`). [`.github/workflows/release.yml`](.github/workflows/release.yml) runs the full verification gate and atomically publishes the portable `.exe`, NSIS installer, MSI installer, and `SHA256SUMS.txt` so all installed copies receive the update in one click.
 
 ---
 

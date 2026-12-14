@@ -11,6 +11,8 @@ use serde::{Deserialize, Serialize};
 use tauri::AppHandle;
 use tokio_util::sync::CancellationToken;
 
+use crate::audio::{AudioBridge, AudioCommand};
+
 /// Single indexed Start Menu application entry shown in the Command Bar.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -19,41 +21,50 @@ pub struct CommandAppEntry {
     pub path: String,
 }
 
-/// Cached Start Menu application index shared across Tauri commands.
+/// Lazily populated Start Menu application index shared across Tauri commands (0 ms cold startup).
 #[derive(Debug, Default)]
 pub struct CommandIndex {
-    entries: Mutex<Vec<CommandAppEntry>>,
+    entries: Mutex<Option<Vec<CommandAppEntry>>>,
 }
 
 impl CommandIndex {
     #[must_use]
     pub fn new() -> Arc<Self> {
-        let index = Arc::new(Self::default());
-        index.refresh();
-        index
+        Arc::new(Self::default())
     }
 
     /// Re-scans Windows Start Menu folders for `.lnk` shortcuts.
     pub fn refresh(&self) {
         let scanned = scan_start_menu_shortcuts();
         if let Ok(mut guard) = self.entries.lock() {
-            *guard = scanned;
+            *guard = Some(scanned);
+        }
+    }
+
+    fn ensure_loaded(&self) {
+        let needs_scan = self.entries.lock().is_ok_and(|g| g.is_none());
+        if needs_scan {
+            self.refresh();
         }
     }
 
     /// Returns indexed Start Menu entries filtered by `query` (case-insensitive substring/prefix match).
     #[must_use]
     pub fn search(&self, query: &str, limit: usize) -> Vec<CommandAppEntry> {
+        self.ensure_loaded();
         let q = query.trim().to_ascii_lowercase();
         let Ok(guard) = self.entries.lock() else {
             return Vec::new();
         };
+        let Some(items) = guard.as_ref() else {
+            return Vec::new();
+        };
         if q.is_empty() {
-            return guard.iter().take(limit).cloned().collect();
+            return items.iter().take(limit).cloned().collect();
         }
         let mut prefix_hits = Vec::new();
         let mut substr_hits = Vec::new();
-        for entry in guard.iter() {
+        for entry in items {
             let lower = entry.name.to_ascii_lowercase();
             if lower.starts_with(&q) {
                 prefix_hits.push(entry.clone());
@@ -68,11 +79,12 @@ impl CommandIndex {
 
     /// Launches a Start Menu shortcut ONLY if `path` exists in the verified scanned index.
     pub fn launch_verified(&self, path: &str) -> Result<(), String> {
-        let allowed = self
-            .entries
-            .lock()
-            .ok()
-            .is_some_and(|guard| guard.iter().any(|e| e.path == path));
+        self.ensure_loaded();
+        let allowed = self.entries.lock().ok().is_some_and(|guard| {
+            guard
+                .as_ref()
+                .is_some_and(|items| items.iter().any(|e| e.path == path))
+        });
         if !allowed {
             return Err("requested app is not in the verified Start Menu index".into());
         }
@@ -147,42 +159,64 @@ fn collect_lnk_recursive(
     }
 }
 
-/// Controller for live-rebinding the global Command Bar hotkey without restarting the app.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct HotkeyDesiredConfig {
+    command_shortcut: String,
+    quick_tool_hotkeys: bool,
+}
+
+/// Controller for live-rebinding global Command Bar & Quick Tool hotkeys without restarting.
 #[derive(Debug, Clone)]
 pub struct HotkeyController {
-    desired: Arc<Mutex<String>>,
+    desired: Arc<Mutex<HotkeyDesiredConfig>>,
     thread_id: Arc<AtomicU32>,
 }
 
 impl HotkeyController {
-    /// Applies a new shortcut preset (`"alt+space"`, `"ctrl+space"`, `"ctrl+shift+space"`, `"alt+k"`, `"off"`).
-    pub fn set_shortcut(&self, shortcut: &str) {
+    /// Applies updated global hotkey settings (`command_shortcut` + `quick_tool_hotkeys`).
+    pub fn configure(&self, shortcut: &str, quick_tool_hotkeys: bool) {
+        let next = HotkeyDesiredConfig {
+            command_shortcut: shortcut.to_owned(),
+            quick_tool_hotkeys,
+        };
         if let Ok(mut g) = self.desired.lock() {
-            if *g == shortcut {
+            if *g == next {
                 return;
             }
-            *g = shortcut.to_owned();
+            *g = next;
         }
         #[cfg(windows)]
         win32::notify_hotkey_reload(self.thread_id.load(Ordering::Acquire));
     }
 }
 
-/// Spawns a zero-idle-CPU Win32 global hotkey listener supporting live shortcut rebinding.
+/// Spawns a zero-idle-CPU Win32 global hotkey listener supporting live rebinding for the
+/// Command Bar (`Alt+Space` etc.) and optional Quick Tool Hotkeys (`Alt+Shift+S/O/M/V`).
 pub fn spawn_command_hotkey_listener(
     app: AppHandle,
+    audio: AudioBridge,
     initial_shortcut: String,
+    initial_quick_tools: bool,
     cancel: CancellationToken,
 ) -> HotkeyController {
-    let desired = Arc::new(Mutex::new(initial_shortcut));
+    let desired = Arc::new(Mutex::new(HotkeyDesiredConfig {
+        command_shortcut: initial_shortcut,
+        quick_tool_hotkeys: initial_quick_tools,
+    }));
     let thread_id = Arc::new(AtomicU32::new(0));
 
     #[cfg(windows)]
-    win32::spawn_hotkey_thread(app, Arc::clone(&desired), Arc::clone(&thread_id), cancel);
+    win32::spawn_hotkey_thread(
+        app,
+        audio,
+        Arc::clone(&desired),
+        Arc::clone(&thread_id),
+        cancel,
+    );
 
     #[cfg(not(windows))]
     {
-        let _ = (app, cancel);
+        let _ = (app, audio, cancel);
     }
 
     HotkeyController { desired, thread_id }
@@ -219,7 +253,7 @@ mod win32 {
     use windows::Win32::System::Threading::GetCurrentThreadId;
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, RegisterHotKey,
-        UnregisterHotKey, VK_K, VK_SPACE,
+        UnregisterHotKey, VK_K, VK_M, VK_O, VK_S, VK_SPACE, VK_V,
     };
     use windows::Win32::UI::Shell::ShellExecuteW;
     use windows::Win32::UI::WindowsAndMessaging::{
@@ -227,18 +261,51 @@ mod win32 {
     };
     use windows::core::PCWSTR;
 
+    use super::{AudioBridge, AudioCommand, HotkeyDesiredConfig};
+
     const HOTKEY_ID_COMMAND_BAR: i32 = 1;
+    const HOTKEY_ID_AREA: i32 = 2;
+    const HOTKEY_ID_OCR: i32 = 3;
+    const HOTKEY_ID_MIC_MUTE: i32 = 4;
+    const HOTKEY_ID_CLIPBOARD: i32 = 5;
     const WM_RELOAD_HOTKEY: u32 = WM_APP + 1;
 
-    struct HotkeyGuard(bool);
-    impl Drop for HotkeyGuard {
-        fn drop(&mut self) {
-            if self.0 {
-                // SAFETY: Paired with `RegisterHotKey(None, HOTKEY_ID_COMMAND_BAR, ...)` on this thread.
+    struct HotkeyGuard {
+        registered_ids: Vec<i32>,
+    }
+
+    impl HotkeyGuard {
+        const fn new() -> Self {
+            Self {
+                registered_ids: Vec::new(),
+            }
+        }
+
+        fn clear_all(&mut self) {
+            for id in self.registered_ids.drain(..) {
+                // SAFETY: Unregistering previously active thread-bound hotkey ID.
                 unsafe {
-                    let _ = UnregisterHotKey(None, HOTKEY_ID_COMMAND_BAR);
+                    let _ = UnregisterHotKey(None, id);
                 }
             }
+        }
+
+        fn register(&mut self, id: i32, mods: HOT_KEY_MODIFIERS, vk: u32, label: &str) {
+            // SAFETY: Registering thread-bound global hotkey tracked in `self.registered_ids`.
+            if unsafe { RegisterHotKey(None, id, mods, vk) }.is_ok() {
+                self.registered_ids.push(id);
+            } else {
+                tracing::info!(
+                    hotkey = label,
+                    "global hotkey already claimed by another app; skipping"
+                );
+            }
+        }
+    }
+
+    impl Drop for HotkeyGuard {
+        fn drop(&mut self) {
+            self.clear_all();
         }
     }
 
@@ -255,24 +322,26 @@ mod win32 {
         }
     }
 
-    fn apply_registration(guard: &mut HotkeyGuard, spec: &str) {
-        if guard.0 {
-            // SAFETY: Unregistering previously active thread-bound hotkey before rebinding.
-            unsafe {
-                let _ = UnregisterHotKey(None, HOTKEY_ID_COMMAND_BAR);
-            }
-            guard.0 = false;
+    fn apply_registration(guard: &mut HotkeyGuard, cfg: &HotkeyDesiredConfig) {
+        guard.clear_all();
+        if let Some((mods, vk)) = parse_hotkey_spec(&cfg.command_shortcut) {
+            guard.register(HOTKEY_ID_COMMAND_BAR, mods, vk, &cfg.command_shortcut);
         }
-        let Some((mods, vk)) = parse_hotkey_spec(spec) else {
-            return;
-        };
-        // SAFETY: Registering thread-bound global hotkey tracked by `guard`.
-        if unsafe { RegisterHotKey(None, HOTKEY_ID_COMMAND_BAR, mods, vk) }.is_ok() {
-            guard.0 = true;
-        } else {
-            tracing::info!(
-                shortcut = spec,
-                "global Command Bar hotkey already claimed by another app; Command tile remains available"
+        if cfg.quick_tool_hotkeys {
+            let tool_mods = MOD_ALT | MOD_SHIFT | MOD_NOREPEAT;
+            guard.register(HOTKEY_ID_AREA, tool_mods, u32::from(VK_S.0), "Alt+Shift+S");
+            guard.register(HOTKEY_ID_OCR, tool_mods, u32::from(VK_O.0), "Alt+Shift+O");
+            guard.register(
+                HOTKEY_ID_MIC_MUTE,
+                tool_mods,
+                u32::from(VK_M.0),
+                "Alt+Shift+M",
+            );
+            guard.register(
+                HOTKEY_ID_CLIPBOARD,
+                tool_mods,
+                u32::from(VK_V.0),
+                "Alt+Shift+V",
             );
         }
     }
@@ -288,7 +357,8 @@ mod win32 {
 
     pub fn spawn_hotkey_thread(
         app: AppHandle,
-        desired: Arc<Mutex<String>>,
+        audio: AudioBridge,
+        desired: Arc<Mutex<HotkeyDesiredConfig>>,
         thread_id: Arc<AtomicU32>,
         cancel: CancellationToken,
     ) {
@@ -299,11 +369,14 @@ mod win32 {
                 let tid = unsafe { GetCurrentThreadId() };
                 thread_id.store(tid, Ordering::Release);
 
-                let mut guard = HotkeyGuard(false);
+                let mut guard = HotkeyGuard::new();
                 let initial = desired
                     .lock()
                     .map(|g| g.clone())
-                    .unwrap_or_else(|_| "alt+space".into());
+                    .unwrap_or(HotkeyDesiredConfig {
+                        command_shortcut: "alt+space".into(),
+                        quick_tool_hotkeys: true,
+                    });
                 apply_registration(&mut guard, &initial);
 
                 // Post `WM_QUIT` when the app shuts down so `GetMessageW` unblocks immediately.
@@ -319,13 +392,38 @@ mod win32 {
                 let mut msg = MSG::default();
                 // SAFETY: Standard Win32 blocking message loop (0% idle CPU).
                 while unsafe { GetMessageW(&mut msg, None, 0, 0) }.as_bool() {
-                    if msg.message == WM_HOTKEY && msg.wParam.0 as i32 == HOTKEY_ID_COMMAND_BAR {
-                        let _ = app.emit("island://open-command-bar", ());
+                    if msg.message == WM_HOTKEY {
+                        match msg.wParam.0 as i32 {
+                            HOTKEY_ID_COMMAND_BAR => {
+                                crate::window::wake_webview(&app);
+                                let _ = app.emit("island://open-command-bar", ());
+                            }
+                            HOTKEY_ID_AREA => {
+                                crate::window::wake_webview(&app);
+                                let _ = app.emit("island://quick-hotkey", "area");
+                            }
+                            HOTKEY_ID_OCR => {
+                                crate::window::wake_webview(&app);
+                                let _ = app.emit("island://quick-hotkey", "ocr");
+                            }
+                            HOTKEY_ID_MIC_MUTE => {
+                                audio.send(AudioCommand::ToggleMicMuteWithHud);
+                            }
+                            HOTKEY_ID_CLIPBOARD => {
+                                crate::window::wake_webview(&app);
+                                let _ = app.emit("island://quick-hotkey", "clipboard");
+                            }
+                            _ => {}
+                        }
                     } else if msg.message == WM_RELOAD_HOTKEY {
-                        let next = desired
-                            .lock()
-                            .map(|g| g.clone())
-                            .unwrap_or_else(|_| "off".into());
+                        let next =
+                            desired
+                                .lock()
+                                .map(|g| g.clone())
+                                .unwrap_or(HotkeyDesiredConfig {
+                                    command_shortcut: "off".into(),
+                                    quick_tool_hotkeys: false,
+                                });
                         apply_registration(&mut guard, &next);
                     }
                 }

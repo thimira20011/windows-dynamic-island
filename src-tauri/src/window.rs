@@ -97,13 +97,26 @@ pub fn trim_process_working_set() {
 }
 
 /// Hints Chromium/WebView2 (`ICoreWebView2_19::SetMemoryUsageTargetLevel`) to switch between
-/// `Low` (aggressive V8/Skia cache release while tucked/stealth/hidden/locked) and `Normal`.
+/// `Low` (aggressive V8/Skia cache release while tucked/stealth/idle/hidden/locked) and `Normal`.
 pub fn set_webview_memory_low(app: &AppHandle, low: bool) {
     #[cfg(windows)]
     win32::set_webview_memory_target_low(app, low);
     #[cfg(not(windows))]
     {
         let _ = (app, low);
+    }
+}
+
+/// Immediately resumes WebView2 and restores `Normal` memory target when woken via tray or hotkey.
+pub fn wake_webview(app: &AppHandle) {
+    #[cfg(windows)]
+    {
+        win32::set_webview_suspended(app, false);
+        win32::set_webview_memory_target_low(app, false);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = app;
     }
 }
 
@@ -179,7 +192,9 @@ mod win32 {
         QueryFullProcessImageNameW, SetProcessWorkingSetSize,
     };
     use windows::Win32::UI::HiDpi::GetDpiForWindow;
-    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_MENU};
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        GetAsyncKeyState, GetKeyState, VK_CAPITAL, VK_LBUTTON, VK_MENU,
+    };
     use windows::Win32::UI::Shell::{
         ABE_TOP, ABM_NEW, ABM_QUERYPOS, ABM_REMOVE, ABM_SETPOS, APPBARDATA, QUNS_BUSY,
         QUNS_NOT_PRESENT, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN, SHAppBarMessage,
@@ -217,8 +232,9 @@ mod win32 {
 
     static ACTIVE_APPBAR_HWND: AtomicIsize = AtomicIsize::new(0);
     static WEBVIEW_LOW_MEMORY: AtomicBool = AtomicBool::new(false);
+    static WEBVIEW_SUSPENDED: AtomicBool = AtomicBool::new(false);
 
-    /// Switches Chromium/WebView2 memory target between `LOW` (when hidden/tucked/locked) and `NORMAL`.
+    /// Switches Chromium/WebView2 memory target between `LOW` (when hidden/tucked/idle/locked) and `NORMAL`.
     pub fn set_webview_memory_target_low(app: &AppHandle, low: bool) {
         if WEBVIEW_LOW_MEMORY.swap(low, Ordering::AcqRel) == low {
             return;
@@ -247,6 +263,46 @@ mod win32 {
                 }
             }
         });
+    }
+
+    /// Suspends (`ICoreWebView2_3::TrySuspend`) or resumes WebView2 when the island window is
+    /// completely hidden behind a fullscreen app or Windows Lock Screen (`Win+L`), releasing V8
+    /// and GPU compositor working set to near-zero while resuming instantaneously on wake.
+    pub fn set_webview_suspended(app: &AppHandle, suspended: bool) {
+        if WEBVIEW_SUSPENDED.swap(suspended, Ordering::AcqRel) == suspended {
+            return;
+        }
+        let Some(win) = app.get_webview_window("island") else {
+            return;
+        };
+        let _ = win.with_webview(move |wv| {
+            use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_3;
+            use webview2_com::TrySuspendCompletedHandler;
+            use windows_core_wv2::Interface as _;
+            // SAFETY: Executing on the owning WebView2 UI thread. `TrySuspend` requires
+            // `SetIsVisible(false)` first; `Resume` + `SetIsVisible(true)` restores painting cleanly.
+            unsafe {
+                let controller = wv.controller();
+                if let Ok(core_wv) = controller.CoreWebView2()
+                    && let Ok(wv3) = core_wv.cast::<ICoreWebView2_3>()
+                {
+                    if suspended {
+                        let _ = controller.SetIsVisible(false);
+                        let handler =
+                            TrySuspendCompletedHandler::create(Box::new(|_res, _ok| Ok(())));
+                        let _ = wv3.TrySuspend(&handler);
+                    } else {
+                        let _ = wv3.Resume();
+                        let _ = controller.SetIsVisible(true);
+                    }
+                }
+            }
+        });
+    }
+
+    fn is_caps_lock_on() -> bool {
+        // SAFETY: `GetKeyState(VK_CAPITAL)` is a side-effect-free Win32 toggle-state query.
+        unsafe { (GetKeyState(i32::from(VK_CAPITAL.0)) & 1) != 0 }
     }
 
     struct ProcessHandleGuard(HANDLE);
@@ -622,6 +678,7 @@ mod win32 {
         let mut cached_monitor_pref: Option<String> = None;
         let mut last_monitor_refresh = Instant::now();
         let mut appbar = TopAppBarGuard::new();
+        let mut last_caps_lock = is_caps_lock_on();
 
         while !cancel.is_cancelled() {
             // 1. Read shared overlay configuration quickly without holding the lock across Win32 waits.
@@ -721,9 +778,13 @@ mod win32 {
                 if locked != was_locked {
                     if locked {
                         set_webview_memory_target_low(app, true);
+                        set_webview_suspended(app, true);
                         trim_working_set();
-                    } else if !hidden_for_fullscreen && !flags.is_stealth() {
-                        set_webview_memory_target_low(app, false);
+                    } else if !hidden_for_fullscreen {
+                        set_webview_suspended(app, false);
+                        if !flags.is_stealth() {
+                            set_webview_memory_target_low(app, false);
+                        }
                     }
                 }
                 if locked {
@@ -752,6 +813,9 @@ mod win32 {
                 if should_hide != hidden_for_fullscreen {
                     hidden_for_fullscreen = should_hide;
                     flags.island_hidden.store(should_hide, Ordering::Release);
+                    if !should_hide {
+                        set_webview_suspended(app, false);
+                    }
                     set_overlay_visibility_on_ui_thread(app, hwnd, !should_hide);
                     let _ = app.emit("island://fullscreen-hidden", should_hide);
                     set_webview_memory_target_low(
@@ -759,6 +823,7 @@ mod win32 {
                         should_hide || (!flags.is_expanded() && flags.is_stealth()),
                     );
                     if should_hide {
+                        set_webview_suspended(app, true);
                         if last_dodged {
                             last_dodged = false;
                             let _ = app.emit("island://tab-dodge", false);
@@ -778,7 +843,24 @@ mod win32 {
                 continue;
             }
 
-            // 5. Refresh foreground top-edge overlap when the active window changes or periodically.
+            // 5. Instant Caps Lock toggle micro-HUD (zero hooks, zero extra threads).
+            let caps_now = is_caps_lock_on();
+            if caps_now != last_caps_lock {
+                last_caps_lock = caps_now;
+                if flags.status_hud_enabled() && !flags.is_expanded() {
+                    let _ = app.emit(
+                        "island://status-hud",
+                        island_core::StatusHudEvent {
+                            kind: "capsLock".into(),
+                            label: "Caps Lock".into(),
+                            detail: if caps_now { "ON".into() } else { "OFF".into() },
+                            active: caps_now,
+                        },
+                    );
+                }
+            }
+
+            // 6. Refresh foreground top-edge overlap when the active window changes or periodically.
             let cursor_pos = cursor_in_logical_canvas(hwnd);
             let near_top_bezel = cursor_pos.is_some_and(|(_, cy)| cy <= 180.0);
             let needs_overlap_check = matches!(

@@ -23,6 +23,7 @@ import {
   installAppUpdate,
   isTauriRuntime,
   launchPinnedApp,
+  listClipboard,
   loadFolderNote,
   openExternalUrl,
   pasteClipboardImage,
@@ -76,6 +77,7 @@ import {
   type RecordingStatus,
   type ReminderItem,
   type ShelfItem,
+  type StatusHudEvent,
   type SurfaceMaterial,
   type SystemTelemetry,
   type TabId,
@@ -253,6 +255,7 @@ export function App() {
   const [activity, setActivity] = useState<Activity>({ kind: "idle" });
   const [telemetry, setTelemetry] = useState<SystemTelemetry>(EMPTY_TELEMETRY);
   const [clipboard, setClipboard] = useState<ClipboardItem[]>([]);
+  const [clipboardCount, setClipboardCount] = useState<number>(0);
   const [pinnedApps, setPinnedApps] = useState<PinnedApp[]>([]);
   const [shelfItems, setShelfItems] = useState<ShelfItem[]>([]);
   const [shelfDragHover, setShelfDragHover] = useState(false);
@@ -279,6 +282,8 @@ export function App() {
   const [updateProgress, setUpdateProgress] = useState<number | null>(null);
   const [updateError, setUpdateError] = useState<string | null>(null);
   const [volumeHud, setVolumeHud] = useState<VolumeHudEvent | null>(null);
+  const [statusHud, setStatusHud] = useState<StatusHudEvent | null>(null);
+  const [collapsedIdleLowMem, setCollapsedIdleLowMem] = useState(false);
   const [monitors, setMonitors] = useState<MonitorDescriptor[]>([]);
   const [lyrics, setLyrics] = useState<LyricLine[]>([]);
   const [livePosSecs, setLivePosSecs] = useState(0);
@@ -305,6 +310,8 @@ export function App() {
   const leaveTimerRef = useRef<number | null>(null);
   const noticeTimerRef = useRef<number | null>(null);
   const volumeHudTimerRef = useRef<number | null>(null);
+  const statusHudTimerRef = useRef<number | null>(null);
+  const quickActionRef = useRef<(id: QuickActionId) => void>(() => {});
   const compactWheelRef = useRef<HTMLDivElement | null>(null);
   const audioRef = useRef<AudioState>(audio);
   audioRef.current = audio;
@@ -318,6 +325,17 @@ export function App() {
       volumeHudTimerRef.current = null;
       setVolumeHud(null);
     }, 1400);
+  }, []);
+
+  const showStatusHud = useCallback((hud: StatusHudEvent) => {
+    setStatusHud(hud);
+    if (statusHudTimerRef.current !== null) {
+      window.clearTimeout(statusHudTimerRef.current);
+    }
+    statusHudTimerRef.current = window.setTimeout(() => {
+      statusHudTimerRef.current = null;
+      setStatusHud(null);
+    }, 1800);
   }, []);
 
   const showNotice = useCallback((msg: string) => {
@@ -378,6 +396,7 @@ export function App() {
       setActivity(data.activity);
       setTelemetry(data.telemetry);
       setClipboard(data.clipboard);
+      setClipboardCount(data.clipboardCount ?? data.clipboard.length);
       setPinnedApps(data.pinnedApps);
       setShelfItems(data.shelfItems);
       setNoteFolders(data.noteFolders);
@@ -412,6 +431,17 @@ export function App() {
       onHoverChange: (isOver) => setHovered(isOver),
       onTabDodgeChange: (dodged) => setTabDodged(dodged),
       onVolumeHud: (hud) => showVolumeHud(hud),
+      onStatusHud: (hud) => showStatusHud(hud),
+      onQuickHotkey: (action) => {
+        if (action === "clipboard") {
+          setActiveTab("clipboard");
+          setPinned(true);
+          setExpanded(true);
+          setRenderExpandedLayer(true);
+        } else {
+          quickActionRef.current(action);
+        }
+      },
       onMediaUpdate: (nextMedia) => {
         setMedia(nextMedia);
         setLivePosSecs(nextMedia.positionSecs);
@@ -431,12 +461,15 @@ export function App() {
         }
       },
       onClipboardUpdate: (item) => {
-        setClipboard((prev) => {
-          const without = prev.filter((p) => p.id !== item.id);
-          const next = [item, ...without];
-          next.sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.createdAt - a.createdAt);
-          return next.slice(0, 80);
-        });
+        setClipboardCount((prev) => Math.max(prev + 1, 1));
+        if (expandedRef.current && activeTabRef.current === "clipboard") {
+          setClipboard((prev) => {
+            const without = prev.filter((p) => p.id !== item.id);
+            const next = [item, ...without];
+            next.sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.createdAt - a.createdAt);
+            return next.slice(0, 80);
+          });
+        }
       },
       onSettingsUpdate: (nextSettings) => setSettings(nextSettings),
       onTrayAction: (action) => {
@@ -521,9 +554,41 @@ export function App() {
       active = false;
       if (updateTimer !== null) window.clearTimeout(updateTimer);
       if (volumeHudTimerRef.current !== null) window.clearTimeout(volumeHudTimerRef.current);
+      if (statusHudTimerRef.current !== null) window.clearTimeout(statusHudTimerRef.current);
       cleanup?.();
     };
-  }, [showNotice, showVolumeHud]);
+  }, [showNotice, showVolumeHud, showStatusHud]);
+
+  // Lazy-load clipboard history (including base64 image thumbnails) ONLY while Clipboard tab is
+  // open, and drop the heavy JS array once collapsed so V8 can reclaim heap immediately.
+  useEffect(() => {
+    if (!expanded) {
+      setClipboard((prev) => (prev.length > 0 ? [] : prev));
+      return;
+    }
+    if (activeTab !== "clipboard") return;
+    let active = true;
+    void listClipboard()
+      .then((items) => {
+        if (!active) return;
+        setClipboard(items);
+        setClipboardCount(items.length);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [expanded, activeTab]);
+
+  // Engage WebView2 LOW memory target after 15s collapsed even in normal/Dim modes.
+  useEffect(() => {
+    if (expanded || fullscreenHidden) {
+      setCollapsedIdleLowMem(false);
+      return;
+    }
+    const id = window.setTimeout(() => setCollapsedIdleLowMem(true), 15_000);
+    return () => window.clearTimeout(id);
+  }, [expanded, fullscreenHidden]);
 
   // Flush buffered network sparkline history immediately whenever Home tab becomes visible.
   useEffect(() => {
@@ -608,6 +673,7 @@ export function App() {
 
   const hasHighPriorityActivity =
     volumeHud !== null ||
+    statusHud !== null ||
     activity.kind === "download" ||
     activity.kind === "agentAttention" ||
     activity.kind === "privacy" ||
@@ -628,10 +694,10 @@ export function App() {
   const isTabDodged = !expanded && tabDodged;
   const isTucked = isStealthCollapsed || isTabDodged;
 
-  // Sync live visibility mode to Rust backend so telemetry/WASAPI throttle cleanly while collapsed/tucked.
+  // Sync live visibility mode to Rust backend so telemetry/WASAPI/WebView2 trim cleanly while collapsed/idle.
   useEffect(() => {
-    setIslandVisibility(expanded, isTucked);
-  }, [expanded, isTucked]);
+    setIslandVisibility(expanded, isTucked, collapsedIdleLowMem);
+  }, [expanded, isTucked, collapsedIdleLowMem]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -792,6 +858,7 @@ export function App() {
     },
     [recording.active, showNotice]
   );
+  quickActionRef.current = handleQuickAction;
 
   const handleSlashCommand = useCallback(
     (cmd: string) => {
@@ -1049,6 +1116,7 @@ export function App() {
                   telemetry={telemetry}
                   weather={weather}
                   volumeHud={volumeHud}
+                  statusHud={statusHud}
                   audioPeakRef={audioPeakRef}
                   micMuted={audio.micMuted}
                   useFahrenheit={settings.useFahrenheit}
@@ -1091,7 +1159,7 @@ export function App() {
                 <HeaderNav
                   activeTab={activeTab}
                   pinned={pinned}
-                  clipboardCount={clipboard.length}
+                  clipboardCount={clipboardCount}
                   shelfCount={shelfItems.length}
                   timerActive={timer.running || alertBanner !== null}
                   updateAvailable={updateInfo?.updateAvailable ?? false}
@@ -1221,14 +1289,21 @@ export function App() {
                         onPaste={handlePasteText}
                         onPasteImage={handlePasteImage}
                         onTogglePin={(id) => {
-                          void toggleClipboardPin(id).then(setClipboard);
+                          void toggleClipboardPin(id).then((next) => {
+                            setClipboard(next);
+                            setClipboardCount(next.length);
+                          });
                         }}
                         onDelete={(id) => {
-                          void deleteClipboardItem(id).then(setClipboard);
+                          void deleteClipboardItem(id).then((next) => {
+                            setClipboard(next);
+                            setClipboardCount(next.length);
+                          });
                         }}
                         onClearUnpinned={() => {
                           void clearUnpinnedClipboard().then((next) => {
                             setClipboard(next);
+                            setClipboardCount(next.length);
                             showNotice("Cleared unpinned history");
                           });
                         }}

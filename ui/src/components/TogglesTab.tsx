@@ -1,4 +1,5 @@
 import {
+  BatteryMedium,
   Bluetooth,
   BluetoothOff,
   ExternalLink,
@@ -354,6 +355,46 @@ export function TogglesTab({ audio, onToggleMicMute, onNotice }: TogglesTabProps
           {state && !state.brightnessAvailable ? "N/A" : `${Math.round(brightnessDraft)}%`}
         </span>
       </div>
+
+      {/* Connected Bluetooth Device Batteries (native Windows PnP DEVPKEY_Bluetooth_Battery) */}
+      {state && state.bluetoothDevices.length > 0 && (
+        <div
+          className="no-scrollbar flex items-center gap-2 overflow-x-auto rounded-[13px] px-3 py-2"
+          style={{
+            backgroundColor: "var(--island-surface)",
+            border: "1px solid var(--island-hairline)",
+          }}
+        >
+          <span className="shrink-0 text-[10.5px] font-bold tracking-[0.06em] text-[var(--island-text-muted)] uppercase">
+            BT Battery
+          </span>
+          {state.bluetoothDevices.map((dev) => {
+            const low = dev.batteryPercent <= 20;
+            return (
+              <span
+                key={dev.name}
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-semibold"
+                style={{
+                  backgroundColor: low
+                    ? "var(--island-badge-danger-bg)"
+                    : "var(--island-badge-ok-bg)",
+                  border: low
+                    ? "1px solid var(--island-badge-danger-border)"
+                    : "1px solid var(--island-badge-ok-border)",
+                  color: low ? "var(--island-badge-danger-fg)" : "var(--island-badge-ok-fg)",
+                }}
+              >
+                <Bluetooth className="h-3 w-3 shrink-0" strokeWidth={2.1} />
+                <span className="max-w-[130px] truncate">{dev.name}</span>
+                <span className="font-mono-tabular inline-flex items-center gap-0.5">
+                  <BatteryMedium className="h-3 w-3" strokeWidth={2} />
+                  {dev.batteryPercent}%
+                </span>
+              </span>
+            );
+          })}
+        </div>
+      )}
     </div>
   );
 }

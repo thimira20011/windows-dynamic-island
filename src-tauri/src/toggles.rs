@@ -4,6 +4,7 @@
 //! - Windows Dark / Light Mode (`HKCU\...\Themes\Personalize` + `WM_SETTINGCHANGE`)
 //! - Display Brightness (`Dxva2` DDC/CI `GetMonitorBrightness`/`SetMonitorBrightness` with WMI fallback)
 
+use island_core::BluetoothBatteryDevice;
 use serde::{Deserialize, Serialize};
 
 /// Snapshot of system quick toggles displayed in the Toggles tab.
@@ -18,6 +19,8 @@ pub struct QuickTogglesState {
     pub windows_dark_mode: bool,
     pub brightness_available: bool,
     pub brightness_percent: u8,
+    #[serde(default)]
+    pub bluetooth_devices: Vec<BluetoothBatteryDevice>,
 }
 
 impl Default for QuickTogglesState {
@@ -31,7 +34,21 @@ impl Default for QuickTogglesState {
             windows_dark_mode: true,
             brightness_available: false,
             brightness_percent: 80,
+            bluetooth_devices: Vec::new(),
         }
+    }
+}
+
+/// Enumerates connected Bluetooth devices reporting a native Windows PnP battery level (`0..=100`).
+#[must_use]
+pub fn query_bluetooth_batteries() -> Vec<BluetoothBatteryDevice> {
+    #[cfg(windows)]
+    {
+        win32::query_bluetooth_batteries()
+    }
+    #[cfg(not(windows))]
+    {
+        Vec::new()
     }
 }
 
@@ -119,12 +136,21 @@ mod win32 {
     use std::os::windows::process::CommandExt;
     use std::process::Command;
 
+    use island_core::BluetoothBatteryDevice;
     use windows::Devices::Radios::{Radio, RadioKind, RadioState};
+    use windows::Win32::Devices::DeviceAndDriverInstallation::{
+        DIGCF_ALLCLASSES, DIGCF_PRESENT, HDEVINFO, SP_DEVINFO_DATA, SetupDiDestroyDeviceInfoList,
+        SetupDiEnumDeviceInfo, SetupDiGetClassDevsW, SetupDiGetDevicePropertyW,
+    };
     use windows::Win32::Devices::Display::{
         DestroyPhysicalMonitors, GetMonitorBrightness, GetNumberOfPhysicalMonitorsFromHMONITOR,
         GetPhysicalMonitorsFromHMONITOR, PHYSICAL_MONITOR, SetMonitorBrightness,
     };
-    use windows::Win32::Foundation::{ERROR_SUCCESS, HWND, LPARAM, POINT, WPARAM};
+    use windows::Win32::Devices::Properties::{
+        DEVPKEY_Device_DeviceDesc, DEVPKEY_Device_FriendlyName, DEVPROP_TYPE_BYTE,
+        DEVPROP_TYPE_STRING, DEVPROPTYPE,
+    };
+    use windows::Win32::Foundation::{DEVPROPKEY, ERROR_SUCCESS, HWND, LPARAM, POINT, WPARAM};
     use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTOPRIMARY, MonitorFromPoint};
     use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
     use windows::Win32::System::Registry::{
@@ -135,7 +161,7 @@ mod win32 {
     use windows::Win32::UI::WindowsAndMessaging::{
         HWND_BROADCAST, SMTO_ABORTIFHUNG, SW_SHOWNORMAL, SendMessageTimeoutW, WM_SETTINGCHANGE,
     };
-    use windows::core::PCWSTR;
+    use windows::core::{GUID, PCWSTR};
 
     use super::QuickTogglesState;
     use crate::monitors::active_vpn_name;
@@ -181,6 +207,11 @@ mod win32 {
         let vpn_name = active_vpn_name();
         let windows_dark_mode = query_dark_mode();
         let (brightness_available, brightness_percent) = query_brightness();
+        let bluetooth_devices = if bt_on {
+            query_bluetooth_batteries()
+        } else {
+            Vec::new()
+        };
 
         QuickTogglesState {
             wifi_available: wifi_avail,
@@ -191,6 +222,7 @@ mod win32 {
             windows_dark_mode,
             brightness_available,
             brightness_percent,
+            bluetooth_devices,
         }
     }
 
@@ -479,7 +511,188 @@ mod win32 {
         }
     }
 
+    /// Standard Windows PnP Bluetooth Hands-Free & BLE Battery Level property key.
+    const DEVPKEY_BLUETOOTH_BATTERY: DEVPROPKEY = DEVPROPKEY {
+        fmtid: GUID::from_u128(0x104e_a319_6ee2_4701_bd47_8ddb_f425_bbe5),
+        pid: 2,
+    };
+
+    struct DevInfoGuard(HDEVINFO);
+    impl Drop for DevInfoGuard {
+        fn drop(&mut self) {
+            if !self.0.is_invalid() {
+                // SAFETY: `self.0` is an owned device-info set handle from `SetupDiGetClassDevsW`.
+                unsafe {
+                    let _ = SetupDiDestroyDeviceInfoList(self.0);
+                }
+            }
+        }
+    }
+
+    pub fn query_bluetooth_batteries() -> Vec<BluetoothBatteryDevice> {
+        let mut by_name: std::collections::HashMap<String, u8> = std::collections::HashMap::new();
+        for enumerator in ["BTHENUM", "BTHLE"] {
+            scan_bt_enumerator(enumerator, &mut by_name);
+        }
+        let mut out: Vec<BluetoothBatteryDevice> = by_name
+            .into_iter()
+            .map(|(name, battery_percent)| BluetoothBatteryDevice {
+                name,
+                battery_percent,
+            })
+            .collect();
+        out.sort_by(|a, b| {
+            a.name
+                .to_ascii_lowercase()
+                .cmp(&b.name.to_ascii_lowercase())
+        });
+        out.truncate(8);
+        out
+    }
+
+    fn scan_bt_enumerator(enumerator: &str, out: &mut std::collections::HashMap<String, u8>) {
+        let enum_w = to_wide(enumerator);
+        // SAFETY: Querying present PnP Bluetooth devices; `DevInfoGuard` ensures cleanup.
+        let Ok(dev_info) = (unsafe {
+            SetupDiGetClassDevsW(
+                None,
+                PCWSTR(enum_w.as_ptr()),
+                None,
+                DIGCF_ALLCLASSES | DIGCF_PRESENT,
+            )
+        }) else {
+            return;
+        };
+        if dev_info.is_invalid() {
+            return;
+        }
+        let _guard = DevInfoGuard(dev_info);
+
+        let mut index = 0u32;
+        loop {
+            let mut dev_data = SP_DEVINFO_DATA {
+                cbSize: size_of::<SP_DEVINFO_DATA>() as u32,
+                ..Default::default()
+            };
+            // SAFETY: Enumerating PnP device info entries inside valid `dev_info` set.
+            if unsafe { SetupDiEnumDeviceInfo(dev_info, index, &raw mut dev_data) }.is_err() {
+                break;
+            }
+            index = index.saturating_add(1);
+
+            if let Some(pct) = read_device_battery_byte(dev_info, &dev_data) {
+                let raw_name =
+                    read_device_string_prop(dev_info, &dev_data, &DEVPKEY_Device_FriendlyName)
+                        .or_else(|| {
+                            read_device_string_prop(dev_info, &dev_data, &DEVPKEY_Device_DeviceDesc)
+                        })
+                        .unwrap_or_else(|| "Bluetooth Device".into());
+                let clean = super::clean_bt_device_name(&raw_name);
+                if !clean.is_empty() {
+                    out.insert(clean, pct);
+                }
+            }
+        }
+    }
+
+    fn read_device_battery_byte(dev_info: HDEVINFO, dev_data: &SP_DEVINFO_DATA) -> Option<u8> {
+        let mut prop_type = DEVPROPTYPE::default();
+        let mut buf = [0u8; 4];
+        let mut required = 0u32;
+        // SAFETY: Reading fixed 1-byte `DEVPKEY_BLUETOOTH_BATTERY` property into stack buffer.
+        let ok = unsafe {
+            SetupDiGetDevicePropertyW(
+                dev_info,
+                dev_data,
+                &DEVPKEY_BLUETOOTH_BATTERY,
+                &raw mut prop_type,
+                Some(&mut buf),
+                Some(&raw mut required),
+                0,
+            )
+        }
+        .is_ok();
+        if ok && prop_type == DEVPROP_TYPE_BYTE && required >= 1 && buf[0] <= 100 {
+            Some(buf[0])
+        } else {
+            None
+        }
+    }
+
+    fn read_device_string_prop(
+        dev_info: HDEVINFO,
+        dev_data: &SP_DEVINFO_DATA,
+        key: &DEVPROPKEY,
+    ) -> Option<String> {
+        let mut prop_type = DEVPROPTYPE::default();
+        let mut buf = [0u8; 512];
+        let mut required = 0u32;
+        // SAFETY: Reading UTF-16LE PnP string property into bounded stack buffer.
+        let ok = unsafe {
+            SetupDiGetDevicePropertyW(
+                dev_info,
+                dev_data,
+                key,
+                &raw mut prop_type,
+                Some(&mut buf),
+                Some(&raw mut required),
+                0,
+            )
+        }
+        .is_ok();
+        if !ok || prop_type != DEVPROP_TYPE_STRING || required < 2 {
+            return None;
+        }
+        let byte_len = (required as usize).min(buf.len());
+        let units: Vec<u16> = buf[..byte_len]
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .take_while(|&u| u != 0)
+            .collect();
+        let s = String::from_utf16_lossy(&units).trim().to_owned();
+        if s.is_empty() { None } else { Some(s) }
+    }
+
     fn to_wide(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn clean_bt_device_name(raw: &str) -> String {
+    let mut name = raw.trim();
+    for suffix in [
+        " Hands-Free AG Audio",
+        " Hands-Free HF Audio",
+        " Hands-Free",
+        " Stereo",
+        " Avrcp Transport",
+        " Audio",
+        " Battery Service",
+    ] {
+        if let Some(stripped) = name.strip_suffix(suffix)
+            && !stripped.trim().is_empty()
+        {
+            name = stripped.trim();
+        }
+    }
+    name.to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::clean_bt_device_name;
+
+    #[test]
+    fn strips_noisy_windows_bluetooth_profile_suffixes() {
+        assert_eq!(
+            clean_bt_device_name("WH-1000XM5 Hands-Free AG Audio"),
+            "WH-1000XM5"
+        );
+        assert_eq!(
+            clean_bt_device_name("AirPods Pro Hands-Free"),
+            "AirPods Pro"
+        );
+        assert_eq!(clean_bt_device_name("MX Master 3S"), "MX Master 3S");
     }
 }

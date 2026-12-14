@@ -43,10 +43,11 @@ pub use network::{InterfaceSample, NetworkRateTracker, NetworkSpeed};
 pub use reminder::{ParsedReminder, parse_natural_reminder};
 pub use text_tools::{TextStats, TextTransformKind, analyze_text, transform_text};
 pub use types::{
-    AiMessage, AiThread, AudioDevice, AudioState, CharacterStyle, ClipId, ClipboardItem, FolderId,
-    HitRect, IslandSettings, MediaCommand, MediaSnapshot, MonitorDescriptor, NoteFolder, NoteId,
-    NoteItem, OledCareSettings, OledIdleBehavior, PinnedApp, PlaybackStatus, ReminderId,
-    ReminderItem, ShelfItem, SurfaceMaterial, SystemTelemetry, TabBarProtection, TabId, ThemeMode,
+    AiMessage, AiThread, AppAudioSession, AudioDevice, AudioState, BluetoothBatteryDevice,
+    CharacterStyle, ClipId, ClipboardItem, FolderId, HitRect, IslandSettings, MediaCommand,
+    MediaSnapshot, MonitorDescriptor, NoteFolder, NoteId, NoteItem, OledCareSettings,
+    OledIdleBehavior, PinnedApp, PlaybackStatus, ReminderId, ReminderItem, ShelfItem,
+    StatusHudEvent, SurfaceMaterial, SystemTelemetry, TabBarProtection, TabId, ThemeMode,
     TimerSnapshot, VolumeHudEvent,
 };
 pub use updater::{

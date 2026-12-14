@@ -175,6 +175,12 @@ pub struct IslandSettings {
     /// Display Weather temperatures in Fahrenheit (`°F`) instead of Celsius (`°C`).
     #[serde(default)]
     pub use_fahrenheit: bool,
+    /// Enable global tool hotkeys (`Alt+Shift+S` Area, `Alt+Shift+O` OCR, `Alt+Shift+M` Mic Mute, `Alt+Shift+V` Clipboard).
+    #[serde(default = "default_true")]
+    pub quick_tool_hotkeys: bool,
+    /// Flash compact pill micro-HUD badges for Caps Lock, Mic Mute hotkey, and Bluetooth connects.
+    #[serde(default = "default_true")]
+    pub status_hud_enabled: bool,
 }
 
 const fn default_scale() -> f32 {
@@ -218,6 +224,8 @@ impl Default for IslandSettings {
             tab_bar_protection: TabBarProtection::SmartDodge,
             use_24_hour_clock: true,
             use_fahrenheit: false,
+            quick_tool_hotkeys: true,
+            status_hud_enabled: true,
         }
     }
 }
@@ -348,6 +356,35 @@ pub struct AudioState {
 pub struct VolumeHudEvent {
     pub volume_percent: u8,
     pub muted: bool,
+}
+
+/// Active per-application WASAPI audio session exposed in the Home App Mixer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppAudioSession {
+    pub pid: u32,
+    pub name: String,
+    pub volume_percent: u8,
+    pub muted: bool,
+    pub active: bool,
+}
+
+/// Connected Bluetooth device reporting a native Windows PnP battery percentage.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BluetoothBatteryDevice {
+    pub name: String,
+    pub battery_percent: u8,
+}
+
+/// Unified transient compact-pill micro-HUD event (Caps Lock, Mic Mute, Bluetooth connect).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StatusHudEvent {
+    pub kind: String,
+    pub label: String,
+    pub detail: String,
+    pub active: bool,
 }
 
 /// Local clipboard history entry persisted in SQLite.

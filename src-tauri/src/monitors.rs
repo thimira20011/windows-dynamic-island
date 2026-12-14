@@ -65,6 +65,10 @@ impl ActivityHub {
             .unwrap_or(Activity::Idle)
     }
 
+    pub fn emit_status_hud(&self, event: island_core::StatusHudEvent) {
+        let _ = self.app.emit("island://status-hud", event);
+    }
+
     fn emit_if_changed(&self, next: Activity) {
         let changed = if let Ok(mut last) = self.last_primary.lock() {
             if *last != next {
@@ -683,6 +687,12 @@ mod win32 {
                 // Reuse a single adapter buffer across VPN checks (zero per-poll 16 KB allocations).
                 let mut adapter_buf = vec![0u8; 16 * 1024];
                 let mut last_vpn_check = Instant::now();
+                let mut bt_tick_counter: u8 = 0;
+                let mut seen_bt_names: std::collections::HashSet<String> =
+                    crate::toggles::query_bluetooth_batteries()
+                        .into_iter()
+                        .map(|d| d.name)
+                        .collect();
 
                 refresh_privacy_activity(&hub);
                 refresh_vpn_activity(&hub, &mut adapter_buf);
@@ -738,6 +748,28 @@ mod win32 {
                             // Fallback scan only if registry watch handles could not be opened.
                             if mic_wait_idx.is_none() || cam_wait_idx.is_none() {
                                 refresh_privacy_activity(&hub);
+                            }
+                            // Piggyback lightweight Bluetooth battery connect check every 24s (0 extra threads).
+                            bt_tick_counter = bt_tick_counter.wrapping_add(1);
+                            if bt_tick_counter % 2 == 0 {
+                                let current_bt = crate::toggles::query_bluetooth_batteries();
+                                let mut next_seen =
+                                    std::collections::HashSet::with_capacity(current_bt.len());
+                                for dev in &current_bt {
+                                    if !seen_bt_names.contains(&dev.name)
+                                        && flags.status_hud_enabled()
+                                        && !flags.is_expanded()
+                                    {
+                                        hub.emit_status_hud(island_core::StatusHudEvent {
+                                            kind: "bluetooth".into(),
+                                            label: dev.name.clone(),
+                                            detail: format!("{}%", dev.battery_percent),
+                                            active: true,
+                                        });
+                                    }
+                                    next_seen.insert(dev.name.clone());
+                                }
+                                seen_bt_names = next_seen;
                             }
                         }
                         last_vpn_check = Instant::now();
