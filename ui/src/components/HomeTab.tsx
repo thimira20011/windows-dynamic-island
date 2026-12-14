@@ -19,13 +19,20 @@ import {
   Search,
   SkipBack,
   SkipForward,
+  SlidersHorizontal,
   Square,
   Video,
   Volume2,
   VolumeX,
 } from "lucide-react";
 import { useState } from "react";
+import {
+  listAudioSessions,
+  setAppSessionVolume,
+  toggleAppSessionMute,
+} from "../lib/bridge";
 import type {
+  AppAudioSession,
   AudioState,
   MediaCommand,
   MediaSnapshot,
@@ -130,7 +137,24 @@ export function HomeTab({
   onRemoveApp,
 }: HomeTabProps) {
   const [deviceMenuOpen, setDeviceMenuOpen] = useState(false);
+  const [mixerOpen, setMixerOpen] = useState(false);
+  const [appSessions, setAppSessions] = useState<AppAudioSession[]>([]);
+  const [loadingMixer, setLoadingMixer] = useState(false);
   const [peekTelemetry, setPeekTelemetry] = useState(false);
+
+  const toggleMixer = () => {
+    setDeviceMenuOpen(false);
+    setMixerOpen((wasOpen) => {
+      const next = !wasOpen;
+      if (next) {
+        setLoadingMixer(true);
+        void listAudioSessions()
+          .then((list) => setAppSessions(list))
+          .finally(() => setLoadingMixer(false));
+      }
+      return next;
+    });
+  };
 
   const isPlaying = media.status === "playing";
   const hasSession =
@@ -433,13 +457,38 @@ export function HomeTab({
               </button>
             )}
 
-            <div className="relative">
+            <div className="relative flex items-center gap-1.5">
               <button
                 type="button"
-                onClick={() => setDeviceMenuOpen((v) => !v)}
+                onClick={toggleMixer}
+                aria-label="Per-app audio mixer"
+                aria-expanded={mixerOpen}
+                title="Per-app volume mixer"
+                className="island-focus-ring flex h-[26px] w-[26px] shrink-0 cursor-pointer items-center justify-center rounded-[8px] transition-colors hover:bg-[var(--island-surface-hover)] active:scale-90"
+                style={{
+                  backgroundColor: mixerOpen
+                    ? "var(--island-badge-info-bg)"
+                    : "var(--island-surface-active)",
+                  border: mixerOpen
+                    ? "1px solid var(--island-badge-info-border)"
+                    : "1px solid var(--island-hairline)",
+                  color: mixerOpen
+                    ? "var(--island-accent-sky)"
+                    : "var(--island-text-secondary)",
+                }}
+              >
+                <SlidersHorizontal className="h-3.5 w-3.5" strokeWidth={1.9} />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setMixerOpen(false);
+                  setDeviceMenuOpen((v) => !v);
+                }}
                 aria-label="Select audio output device"
                 aria-expanded={deviceMenuOpen}
-                className="island-focus-ring flex h-[26px] max-w-[116px] cursor-pointer items-center gap-1 rounded-[8px] px-2 text-[11px] font-medium text-[var(--island-text-primary)] transition-colors hover:bg-[var(--island-surface-hover)]"
+                className="island-focus-ring flex h-[26px] max-w-[104px] cursor-pointer items-center gap-1 rounded-[8px] px-2 text-[11px] font-medium text-[var(--island-text-primary)] transition-colors hover:bg-[var(--island-surface-hover)]"
                 style={{
                   backgroundColor: "var(--island-surface-active)",
                   border: "1px solid var(--island-hairline)",
@@ -452,6 +501,100 @@ export function HomeTab({
                   strokeWidth={2}
                 />
               </button>
+
+              {mixerOpen && (
+                <div
+                  className="tab-enter absolute right-0 bottom-8 z-30 w-[268px] overflow-hidden rounded-[14px] p-2.5 shadow-2xl"
+                  style={{
+                    backgroundColor: "var(--island-popover)",
+                    border: "1px solid var(--island-hairline)",
+                  }}
+                >
+                  <div className="mb-2 flex items-center justify-between px-0.5">
+                    <span className="text-[10.5px] font-bold tracking-[0.06em] text-[var(--island-text-secondary)] uppercase">
+                      App Volume Mixer
+                    </span>
+                    <span className="font-mono-tabular text-[10px] text-[var(--island-text-muted)]">
+                      {appSessions.length} {appSessions.length === 1 ? "app" : "apps"}
+                    </span>
+                  </div>
+                  {loadingMixer && appSessions.length === 0 ? (
+                    <div className="py-3 text-center text-[11px] text-[var(--island-text-muted)]">
+                      Scanning audio apps...
+                    </div>
+                  ) : appSessions.length === 0 ? (
+                    <div className="py-3 text-center text-[11px] text-[var(--island-text-muted)]">
+                      No active audio apps right now
+                    </div>
+                  ) : (
+                    <div className="island-scroll flex max-h-[168px] flex-col gap-2 overflow-y-auto pr-0.5">
+                      {appSessions.map((sess) => (
+                        <div key={sess.pid} className="flex flex-col gap-1">
+                          <div className="flex items-center justify-between gap-2 text-[11px]">
+                            <span className="inline-flex min-w-0 items-center gap-1.5 font-medium text-[var(--island-text-primary)]">
+                              <span
+                                className="h-1.5 w-1.5 shrink-0 rounded-full"
+                                style={{
+                                  backgroundColor: sess.active
+                                    ? "var(--island-ok)"
+                                    : "var(--island-track)",
+                                }}
+                              />
+                              <span className="truncate">{sess.name}</span>
+                            </span>
+                            <span className="font-mono-tabular shrink-0 text-[10.5px] text-[var(--island-text-secondary)]">
+                              {sess.muted ? "Mute" : `${sess.volumePercent}%`}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setAppSessions((prev) =>
+                                  prev.map((p) =>
+                                    p.pid === sess.pid ? { ...p, muted: !p.muted } : p
+                                  )
+                                );
+                                void toggleAppSessionMute(sess.pid).then(setAppSessions);
+                              }}
+                              className="island-focus-ring flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded text-[var(--island-text-secondary)] hover:text-[var(--island-text-primary)]"
+                              title={sess.muted ? `Unmute ${sess.name}` : `Mute ${sess.name}`}
+                            >
+                              {sess.muted || sess.volumePercent === 0 ? (
+                                <VolumeX className="h-3.5 w-3.5 text-[var(--island-danger)]" />
+                              ) : (
+                                <Volume2 className="h-3.5 w-3.5" />
+                              )}
+                            </button>
+                            <FluidSlider
+                              value={sess.muted ? 0 : sess.volumePercent}
+                              min={0}
+                              max={100}
+                              step={1}
+                              wheelStep={5}
+                              ariaLabel={`${sess.name} volume`}
+                              accentColor="var(--island-accent-sky)"
+                              onChange={(pct) => {
+                                setAppSessions((prev) =>
+                                  prev.map((p) =>
+                                    p.pid === sess.pid
+                                      ? { ...p, volumePercent: pct, muted: pct === 0 ? p.muted : false }
+                                      : p
+                                  )
+                                );
+                                void setAppSessionVolume(sess.pid, pct);
+                              }}
+                              onCommit={(pct) => {
+                                void setAppSessionVolume(sess.pid, pct).then(setAppSessions);
+                              }}
+                            />
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
 
               {deviceMenuOpen && audio.devices.length > 0 && (
                 <div

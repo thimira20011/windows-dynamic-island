@@ -589,6 +589,27 @@ export function SettingsTab({
             </select>
           </div>
 
+          <div className="flex flex-col gap-1">
+            <ToggleRow
+              icon={<Keyboard className="h-3.5 w-3.5" strokeWidth={1.75} />}
+              label="Quick Tool Hotkeys"
+              checked={settings.quickToolHotkeys}
+              onToggle={(v) => patch({ quickToolHotkeys: v })}
+            />
+            {settings.quickToolHotkeys && (
+              <p className="font-mono-tabular text-[10px] leading-[1.35] text-[var(--island-text-muted)]">
+                Alt+Shift+S Area · O OCR · M Mic · V Clip
+              </p>
+            )}
+          </div>
+
+          <ToggleRow
+            icon={<Sparkles className="h-3.5 w-3.5" strokeWidth={1.75} />}
+            label="Caps Lock / BT Pill HUD"
+            checked={settings.statusHudEnabled}
+            onToggle={(v) => patch({ statusHudEnabled: v })}
+          />
+
           <ToggleRow
             icon={<Power className="h-3.5 w-3.5" strokeWidth={1.75} />}
             label="Launch at Sign-In"
@@ -620,7 +641,7 @@ export function SettingsTab({
                 <div className="font-mono-tabular text-[11px] font-semibold text-[var(--island-text-primary)]">
                   {updateInfo?.updateAvailable
                     ? `Update v${updateInfo.latestVersion} ready`
-                    : `v${updateInfo?.currentVersion ?? "1.2.3"} · Up to date`}
+                    : `v${updateInfo?.currentVersion ?? "1.3.0"} · Up to date`}
                 </div>
                 {updateInfo?.updateAvailable && updateInfo.notesSummary && (
                   <div className="truncate text-[10.5px] text-[var(--island-text-muted)]">

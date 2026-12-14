@@ -36,6 +36,7 @@ pub struct BootstrapPayload {
     pub activity: Activity,
     pub telemetry: SystemTelemetry,
     pub clipboard: Vec<ClipboardItem>,
+    pub clipboard_count: usize,
     pub pinned_apps: Vec<PinnedApp>,
     pub shelf_items: Vec<ShelfItem>,
     pub note_folders: Vec<NoteFolder>,
@@ -87,13 +88,15 @@ pub fn add_paths_to_shelf(
 )]
 #[tauri::command]
 pub fn get_bootstrap_state(state: State<'_, AppState>) -> Result<BootstrapPayload, String> {
-    let (settings, clipboard, pinned_apps, shelf_items, note_folders, active_note, reminders) = {
+    let (settings, clipboard_count, pinned_apps, shelf_items, note_folders, active_note, reminders) = {
         let store = state
             .store
             .lock()
             .map_err(|_| "store lock poisoned".to_owned())?;
         let settings = store.load_settings().map_err(|e| e.to_string())?;
-        let clipboard = store.list_clipboard(None, 60).map_err(|e| e.to_string())?;
+        // Lazy-load clipboard text/image thumbnails only when opening the Clipboard tab to trim
+        // idle WebView2 JS heap; send only the badge count on cold boot.
+        let clipboard_count = store.count_clipboard().unwrap_or(0);
         let pinned_apps = store.list_pinned_apps().map_err(|e| e.to_string())?;
         let shelf_items = store.list_shelf_items().map_err(|e| e.to_string())?;
         let note_folders = store.list_note_folders().map_err(|e| e.to_string())?;
@@ -105,7 +108,7 @@ pub fn get_bootstrap_state(state: State<'_, AppState>) -> Result<BootstrapPayloa
         let reminders = store.list_reminders().map_err(|e| e.to_string())?;
         (
             settings,
-            clipboard,
+            clipboard_count,
             pinned_apps,
             shelf_items,
             note_folders,
@@ -133,7 +136,8 @@ pub fn get_bootstrap_state(state: State<'_, AppState>) -> Result<BootstrapPayloa
         audio,
         activity,
         telemetry,
-        clipboard,
+        clipboard: Vec::new(),
+        clipboard_count,
         pinned_apps,
         shelf_items,
         note_folders,
@@ -180,7 +184,9 @@ pub fn update_settings(
         }
     }
 
-    state.hotkeys.set_shortcut(&saved.command_shortcut);
+    state
+        .hotkeys
+        .configure(&saved.command_shortcut, saved.quick_tool_hotkeys);
 
     if prev_launch_at_login != saved.launch_at_login
         && let Err(err) = startup::set_launch_at_login(saved.launch_at_login)
@@ -239,6 +245,7 @@ pub fn set_typing_focus(active: bool, state: State<'_, AppState>) {
 pub fn set_island_visibility(
     expanded: bool,
     stealth: bool,
+    idle_low_mem: Option<bool>,
     state: State<'_, AppState>,
     app: AppHandle,
 ) {
@@ -250,10 +257,11 @@ pub fn set_island_visibility(
         .flags
         .stealth_collapsed
         .swap(stealth, Ordering::AcqRel);
-    let low_mem =
-        !expanded && (stealth || state.flags.is_hidden() || state.flags.is_screen_locked());
+    let collapsed_idle = idle_low_mem.unwrap_or(false);
+    let low_mem = !expanded
+        && (stealth || collapsed_idle || state.flags.is_hidden() || state.flags.is_screen_locked());
     set_webview_memory_low(&app, low_mem);
-    if stealth && !was_stealth {
+    if (stealth && !was_stealth) || (!expanded && collapsed_idle) {
         trim_process_working_set();
     }
 }
@@ -269,6 +277,9 @@ pub fn get_monitors() -> Vec<MonitorDescriptor> {
 )]
 #[tauri::command]
 pub fn quit_app(state: State<'_, AppState>, app: AppHandle) {
+    if let Ok(store) = state.store.lock() {
+        store.compact_wal();
+    }
     state.cancel.cancel();
     cleanup_appbar();
     app.exit(0);

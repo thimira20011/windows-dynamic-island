@@ -3,10 +3,11 @@
 //! Runs on a dedicated MTA COM thread that sleeps cleanly when idle and refreshes immediately
 //! upon UI expand or command dispatch to keep background CPU usage near 0%.
 
-use std::sync::mpsc::{self, Sender};
+use std::sync::mpsc::{self, Sender, SyncSender};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
-use island_core::AudioState;
+use island_core::{AppAudioSession, AudioState};
 use tauri::AppHandle;
 use tokio_util::sync::CancellationToken;
 
@@ -22,8 +23,22 @@ pub enum AudioCommand {
     AdjustVolume(i8),
     ToggleMute,
     ToggleMicMute,
+    ToggleMicMuteWithHud,
     SetDefaultDevice(String),
-    ExternalVolumeChanged { volume_percent: u8, muted: bool },
+    ExternalVolumeChanged {
+        volume_percent: u8,
+        muted: bool,
+    },
+    ListAppSessions(SyncSender<Vec<AppAudioSession>>),
+    SetAppSessionVolume {
+        pid: u32,
+        volume_percent: u8,
+        reply: SyncSender<Vec<AppAudioSession>>,
+    },
+    ToggleAppSessionMute {
+        pid: u32,
+        reply: SyncSender<Vec<AppAudioSession>>,
+    },
 }
 
 /// Handle owned by Tauri state to inspect and control system audio.
@@ -41,6 +56,48 @@ impl AudioBridge {
     #[must_use]
     pub fn snapshot(&self) -> AudioState {
         self.state.lock().map(|g| g.clone()).unwrap_or_default()
+    }
+
+    /// Queries active per-application WASAPI render sessions on the existing MTA COM worker.
+    #[must_use]
+    pub fn list_app_sessions(&self) -> Vec<AppAudioSession> {
+        let (reply, rx) = mpsc::sync_channel(1);
+        if self.tx.send(AudioCommand::ListAppSessions(reply)).is_err() {
+            return Vec::new();
+        }
+        rx.recv_timeout(Duration::from_millis(600))
+            .unwrap_or_default()
+    }
+
+    /// Adjusts an individual app session's WASAPI volume (`0..=100`) and returns updated sessions.
+    #[must_use]
+    pub fn set_app_session_volume(&self, pid: u32, volume_percent: u8) -> Vec<AppAudioSession> {
+        let (reply, rx) = mpsc::sync_channel(1);
+        let cmd = AudioCommand::SetAppSessionVolume {
+            pid,
+            volume_percent: volume_percent.min(100),
+            reply,
+        };
+        if self.tx.send(cmd).is_err() {
+            return Vec::new();
+        }
+        rx.recv_timeout(Duration::from_millis(600))
+            .unwrap_or_default()
+    }
+
+    /// Toggles mute on an individual app audio session and returns updated sessions.
+    #[must_use]
+    pub fn toggle_app_session_mute(&self, pid: u32) -> Vec<AppAudioSession> {
+        let (reply, rx) = mpsc::sync_channel(1);
+        if self
+            .tx
+            .send(AudioCommand::ToggleAppSessionMute { pid, reply })
+            .is_err()
+        {
+            return Vec::new();
+        }
+        rx.recv_timeout(Duration::from_millis(600))
+            .unwrap_or_default()
     }
 }
 
@@ -70,22 +127,29 @@ mod win32 {
     use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
     use std::time::{Duration, Instant};
 
-    use island_core::{AudioDevice, AudioState, VolumeHudEvent};
+    use island_core::{AppAudioSession, AudioDevice, AudioState, StatusHudEvent, VolumeHudEvent};
     use tauri::{AppHandle, Emitter};
     use tokio_util::sync::CancellationToken;
     use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
+    use windows::Win32::Foundation::{CloseHandle, HANDLE};
     use windows::Win32::Media::Audio::Endpoints::{
         IAudioEndpointVolume, IAudioEndpointVolumeCallback, IAudioEndpointVolumeCallback_Impl,
         IAudioMeterInformation,
     };
     use windows::Win32::Media::Audio::{
-        AUDIO_VOLUME_NOTIFICATION_DATA, DEVICE_STATE_ACTIVE, EDataFlow, ERole, IMMDeviceEnumerator,
-        MMDeviceEnumerator, eCapture, eCommunications, eConsole, eMultimedia, eRender,
+        AUDIO_VOLUME_NOTIFICATION_DATA, AudioSessionStateActive, AudioSessionStateExpired,
+        DEVICE_STATE_ACTIVE, EDataFlow, ERole, IAudioSessionControl2, IAudioSessionManager2,
+        IMMDeviceEnumerator, ISimpleAudioVolume, MMDeviceEnumerator, eCapture, eCommunications,
+        eConsole, eMultimedia, eRender,
     };
     use windows::Win32::System::Com::StructuredStorage::PropVariantToStringAlloc;
     use windows::Win32::System::Com::{
         CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
         CoUninitialize, STGM_READ,
+    };
+    use windows::Win32::System::Threading::{
+        OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+        QueryFullProcessImageNameW,
     };
     use windows::core::{GUID, HRESULT, Interface, PCWSTR, PWSTR, implement};
 
@@ -285,6 +349,44 @@ mod win32 {
                         }
                         AudioCommand::ToggleMicMute => {
                             let _ = toggle_mic_mute(&enumerator);
+                        }
+                        AudioCommand::ToggleMicMuteWithHud => {
+                            let _ = toggle_mic_mute(&enumerator);
+                            if let Some(now_muted) = read_default_mic_mute(&enumerator)
+                                && flags.status_hud_enabled()
+                            {
+                                let _ = app.emit(
+                                    "island://status-hud",
+                                    StatusHudEvent {
+                                        kind: "micMute".into(),
+                                        label: "Microphone".into(),
+                                        detail: if now_muted {
+                                            "Muted".into()
+                                        } else {
+                                            "Live".into()
+                                        },
+                                        active: now_muted,
+                                    },
+                                );
+                            }
+                        }
+                        AudioCommand::ListAppSessions(reply) => {
+                            let _ = reply.send(enumerate_app_sessions(&enumerator));
+                            continue;
+                        }
+                        AudioCommand::SetAppSessionVolume {
+                            pid,
+                            volume_percent,
+                            reply,
+                        } => {
+                            set_app_session_volume_inner(&enumerator, pid, volume_percent);
+                            let _ = reply.send(enumerate_app_sessions(&enumerator));
+                            continue;
+                        }
+                        AudioCommand::ToggleAppSessionMute { pid, reply } => {
+                            toggle_app_session_mute_inner(&enumerator, pid);
+                            let _ = reply.send(enumerate_app_sessions(&enumerator));
+                            continue;
                         }
                         AudioCommand::SetDefaultDevice(id) => {
                             let is_known_device = shared
@@ -616,5 +718,240 @@ mod win32 {
         } else {
             Ok(())
         }
+    }
+
+    struct ProcHandleGuard(HANDLE);
+    impl Drop for ProcHandleGuard {
+        fn drop(&mut self) {
+            if !self.0.is_invalid() && !self.0.0.is_null() {
+                // SAFETY: `self.0` is an owned Win32 process handle from `OpenProcess`.
+                unsafe {
+                    let _ = CloseHandle(self.0);
+                }
+            }
+        }
+    }
+
+    fn process_friendly_name(pid: u32) -> Option<String> {
+        if pid == 0 {
+            return None;
+        }
+        // SAFETY: Read-only limited process info handle wrapped in RAII `ProcHandleGuard`.
+        let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
+        let _guard = ProcHandleGuard(handle);
+        let mut buf = [0u16; 512];
+        let mut len = buf.len() as u32;
+        // SAFETY: `buf` is valid writable UTF-16 storage bounded by `len`.
+        unsafe {
+            QueryFullProcessImageNameW(
+                handle,
+                PROCESS_NAME_WIN32,
+                PWSTR(buf.as_mut_ptr()),
+                &raw mut len,
+            )
+        }
+        .ok()?;
+        let full = String::from_utf16_lossy(&buf[..(len as usize).min(buf.len())]);
+        let stem = std::path::Path::new(&full)
+            .file_stem()
+            .and_then(|s| s.to_str())?;
+        Some(super::prettify_app_name(stem))
+    }
+
+    fn enumerate_app_sessions(enumerator: &IMMDeviceEnumerator) -> Vec<AppAudioSession> {
+        // SAFETY: Activating `IAudioSessionManager2` and enumerating active render sessions on MTA thread.
+        unsafe {
+            let Ok(dev) = enumerator.GetDefaultAudioEndpoint(eRender, eConsole) else {
+                return Vec::new();
+            };
+            let Ok(mgr) = dev.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None) else {
+                return Vec::new();
+            };
+            let Ok(list) = mgr.GetSessionEnumerator() else {
+                return Vec::new();
+            };
+            let count = list.GetCount().unwrap_or(0);
+            let mut by_pid: std::collections::HashMap<u32, AppAudioSession> =
+                std::collections::HashMap::new();
+
+            for i in 0..count {
+                let Ok(ctrl) = list.GetSession(i) else {
+                    continue;
+                };
+                let state = ctrl.GetState().unwrap_or(AudioSessionStateExpired);
+                if state == AudioSessionStateExpired {
+                    continue;
+                }
+                let Ok(ctrl2) = ctrl.cast::<IAudioSessionControl2>() else {
+                    continue;
+                };
+                let pid = ctrl2.GetProcessId().unwrap_or(0);
+                if pid == 0 {
+                    continue;
+                }
+                let Ok(vol) = ctrl.cast::<ISimpleAudioVolume>() else {
+                    continue;
+                };
+
+                let display_name = ctrl.GetDisplayName().ok().and_then(|raw| {
+                    let guard = CoTaskMemStr(raw);
+                    let s = guard.0.to_string().ok()?;
+                    let trimmed = s.trim();
+                    if trimmed.is_empty() || trimmed.starts_with('@') {
+                        None
+                    } else {
+                        Some(trimmed.to_owned())
+                    }
+                });
+                let name = display_name
+                    .or_else(|| process_friendly_name(pid))
+                    .unwrap_or_else(|| format!("App #{pid}"));
+
+                let volume_percent =
+                    (vol.GetMasterVolume().unwrap_or(1.0).clamp(0.0, 1.0) * 100.0).round() as u8;
+                let muted = vol
+                    .GetMute()
+                    .map(windows::core::BOOL::as_bool)
+                    .unwrap_or(false);
+                let active = state == AudioSessionStateActive;
+
+                by_pid
+                    .entry(pid)
+                    .and_modify(|existing| {
+                        existing.active |= active;
+                        if active {
+                            existing.volume_percent = volume_percent;
+                            existing.muted = muted;
+                        }
+                    })
+                    .or_insert(AppAudioSession {
+                        pid,
+                        name,
+                        volume_percent,
+                        muted,
+                        active,
+                    });
+            }
+
+            let mut sessions: Vec<AppAudioSession> = by_pid.into_values().collect();
+            sessions.sort_by(|a, b| {
+                b.active.cmp(&a.active).then_with(|| {
+                    a.name
+                        .to_ascii_lowercase()
+                        .cmp(&b.name.to_ascii_lowercase())
+                })
+            });
+            sessions.truncate(12);
+            sessions
+        }
+    }
+
+    fn set_app_session_volume_inner(enumerator: &IMMDeviceEnumerator, target_pid: u32, pct: u8) {
+        let scalar = f32::from(pct.min(100)) / 100.0;
+        // SAFETY: Updating `ISimpleAudioVolume` for matching process audio sessions on MTA thread.
+        unsafe {
+            let Ok(dev) = enumerator.GetDefaultAudioEndpoint(eRender, eConsole) else {
+                return;
+            };
+            let Ok(mgr) = dev.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None) else {
+                return;
+            };
+            let Ok(list) = mgr.GetSessionEnumerator() else {
+                return;
+            };
+            let count = list.GetCount().unwrap_or(0);
+            for i in 0..count {
+                let Ok(ctrl) = list.GetSession(i) else {
+                    continue;
+                };
+                let Ok(ctrl2) = ctrl.cast::<IAudioSessionControl2>() else {
+                    continue;
+                };
+                if ctrl2.GetProcessId().unwrap_or(0) != target_pid {
+                    continue;
+                }
+                if let Ok(vol) = ctrl.cast::<ISimpleAudioVolume>() {
+                    let _ = vol.SetMasterVolume(scalar, &ISLAND_AUDIO_CTX_GUID);
+                    if pct > 0 {
+                        let _ = vol.SetMute(false, &ISLAND_AUDIO_CTX_GUID);
+                    }
+                }
+            }
+        }
+    }
+
+    fn toggle_app_session_mute_inner(enumerator: &IMMDeviceEnumerator, target_pid: u32) {
+        // SAFETY: Toggling `ISimpleAudioVolume::SetMute` for matching process sessions on MTA thread.
+        unsafe {
+            let Ok(dev) = enumerator.GetDefaultAudioEndpoint(eRender, eConsole) else {
+                return;
+            };
+            let Ok(mgr) = dev.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None) else {
+                return;
+            };
+            let Ok(list) = mgr.GetSessionEnumerator() else {
+                return;
+            };
+            let count = list.GetCount().unwrap_or(0);
+            let mut desired_mute: Option<bool> = None;
+            for i in 0..count {
+                let Ok(ctrl) = list.GetSession(i) else {
+                    continue;
+                };
+                let Ok(ctrl2) = ctrl.cast::<IAudioSessionControl2>() else {
+                    continue;
+                };
+                if ctrl2.GetProcessId().unwrap_or(0) != target_pid {
+                    continue;
+                }
+                if let Ok(vol) = ctrl.cast::<ISimpleAudioVolume>() {
+                    let next = *desired_mute.get_or_insert_with(|| {
+                        !vol.GetMute()
+                            .map(windows::core::BOOL::as_bool)
+                            .unwrap_or(false)
+                    });
+                    let _ = vol.SetMute(next, &ISLAND_AUDIO_CTX_GUID);
+                }
+            }
+        }
+    }
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn prettify_app_name(stem: &str) -> String {
+    match stem.trim().to_ascii_lowercase().as_str() {
+        "msedge" => "Edge".into(),
+        "chrome" => "Chrome".into(),
+        "firefox" => "Firefox".into(),
+        "brave" => "Brave".into(),
+        "opera" => "Opera".into(),
+        "spotify" => "Spotify".into(),
+        "discord" => "Discord".into(),
+        "vlc" => "VLC".into(),
+        "code" => "VS Code".into(),
+        "teams" | "ms-teams" => "Teams".into(),
+        "zoom" => "Zoom".into(),
+        "obs64" | "obs32" => "OBS Studio".into(),
+        "steamwebhelper" | "steam" => "Steam".into(),
+        other => {
+            let mut chars = other.chars();
+            match chars.next() {
+                Some(first) => format!("{}{}", first.to_ascii_uppercase(), chars.as_str()),
+                None => "App".into(),
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::prettify_app_name;
+
+    #[test]
+    fn prettifies_common_audio_process_names() {
+        assert_eq!(prettify_app_name("msedge"), "Edge");
+        assert_eq!(prettify_app_name("Spotify"), "Spotify");
+        assert_eq!(prettify_app_name("obs64"), "OBS Studio");
+        assert_eq!(prettify_app_name("musicbee"), "Musicbee");
     }
 }

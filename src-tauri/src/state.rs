@@ -27,6 +27,7 @@ pub struct RuntimeFlags {
     pub liquid_wave_enabled: AtomicBool,
     pub show_network_speed: AtomicBool,
     pub use_24_hour_clock: AtomicBool,
+    pub status_hud_enabled: AtomicBool,
 }
 
 impl RuntimeFlags {
@@ -41,6 +42,7 @@ impl RuntimeFlags {
             liquid_wave_enabled: AtomicBool::new(settings.liquid_wave_enabled),
             show_network_speed: AtomicBool::new(settings.show_network_speed),
             use_24_hour_clock: AtomicBool::new(settings.use_24_hour_clock),
+            status_hud_enabled: AtomicBool::new(settings.status_hud_enabled),
         })
     }
 
@@ -51,6 +53,8 @@ impl RuntimeFlags {
             .store(settings.show_network_speed, Ordering::Release);
         self.use_24_hour_clock
             .store(settings.use_24_hour_clock, Ordering::Release);
+        self.status_hud_enabled
+            .store(settings.status_hud_enabled, Ordering::Release);
     }
 
     #[must_use]
@@ -82,6 +86,11 @@ impl RuntimeFlags {
     #[must_use]
     pub fn use_24_hour_clock(&self) -> bool {
         self.use_24_hour_clock.load(Ordering::Acquire)
+    }
+
+    #[must_use]
+    pub fn status_hud_enabled(&self) -> bool {
+        self.status_hud_enabled.load(Ordering::Acquire)
     }
 
     #[must_use]

@@ -48,6 +48,8 @@ export interface IslandSettings {
   tabBarProtection: TabBarProtection;
   use24HourClock: boolean;
   useFahrenheit: boolean;
+  quickToolHotkeys: boolean;
+  statusHudEnabled: boolean;
 }
 
 export interface MediaSnapshot {
@@ -91,6 +93,26 @@ export interface AudioState {
 export interface VolumeHudEvent {
   volumePercent: number;
   muted: boolean;
+}
+
+export interface AppAudioSession {
+  pid: number;
+  name: string;
+  volumePercent: number;
+  muted: boolean;
+  active: boolean;
+}
+
+export interface BluetoothBatteryDevice {
+  name: string;
+  batteryPercent: number;
+}
+
+export interface StatusHudEvent {
+  kind: "capsLock" | "micMute" | "bluetooth" | string;
+  label: string;
+  detail: string;
+  active: boolean;
 }
 
 export type PrivacySource = "microphone" | "camera" | "both";
@@ -289,6 +311,7 @@ export interface QuickTogglesState {
   windowsDarkMode: boolean;
   brightnessAvailable: boolean;
   brightnessPercent: number;
+  bluetoothDevices: BluetoothBatteryDevice[];
 }
 
 export interface WeatherLocation {
@@ -391,6 +414,7 @@ export interface BootstrapPayload {
   activity: Activity;
   telemetry: SystemTelemetry;
   clipboard: ClipboardItem[];
+  clipboardCount: number;
   pinnedApps: PinnedApp[];
   shelfItems: ShelfItem[];
   noteFolders: NoteFolder[];
@@ -426,4 +450,6 @@ export const DEFAULT_SETTINGS: IslandSettings = {
   tabBarProtection: "smartDodge",
   use24HourClock: true,
   useFahrenheit: false,
+  quickToolHotkeys: true,
+  statusHudEnabled: true,
 };

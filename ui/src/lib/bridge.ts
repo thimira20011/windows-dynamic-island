@@ -7,6 +7,7 @@ import {
   type AiProviderConfig,
   type AiStreamEvent,
   type AiThread,
+  type AppAudioSession,
   type AudioState,
   type BootstrapPayload,
   type CalcResult,
@@ -31,6 +32,7 @@ import {
   type RecordingStatus,
   type ReminderItem,
   type ShelfItem,
+  type StatusHudEvent,
   type SystemTelemetry,
   type TextStats,
   type TextTransformKind,
@@ -120,6 +122,7 @@ function browserPreviewBootstrap(): BootstrapPayload {
         createdAt: Date.now() - 180_000,
       },
     ],
+    clipboardCount: 2,
     pinnedApps: [],
     shelfItems: [],
     noteFolders: [
@@ -181,9 +184,13 @@ export function setTypingFocus(active: boolean): void {
   void invoke("set_typing_focus", { active });
 }
 
-export function setIslandVisibility(expanded: boolean, stealth: boolean): void {
+export function setIslandVisibility(
+  expanded: boolean,
+  stealth: boolean,
+  idleLowMem = false
+): void {
   if (!isTauriRuntime()) return;
-  void invoke("set_island_visibility", { expanded, stealth });
+  void invoke("set_island_visibility", { expanded, stealth, idleLowMem });
 }
 
 export function sendMediaCommand(command: MediaCommand): void {
@@ -219,6 +226,32 @@ export function setAudioDevice(deviceId: string): void {
 export function refreshAudio(): void {
   if (!isTauriRuntime()) return;
   void invoke("refresh_audio");
+}
+
+export async function listAudioSessions(): Promise<AppAudioSession[]> {
+  if (!isTauriRuntime()) {
+    return [
+      { pid: 101, name: "Spotify", volumePercent: 78, muted: false, active: true },
+      { pid: 202, name: "Chrome", volumePercent: 64, muted: false, active: false },
+    ];
+  }
+  return invoke<AppAudioSession[]>("list_audio_sessions");
+}
+
+export async function setAppSessionVolume(
+  pid: number,
+  percent: number
+): Promise<AppAudioSession[]> {
+  if (!isTauriRuntime()) return listAudioSessions();
+  return invoke<AppAudioSession[]>("set_app_session_volume", {
+    pid,
+    percent: Math.round(percent),
+  });
+}
+
+export async function toggleAppSessionMute(pid: number): Promise<AppAudioSession[]> {
+  if (!isTauriRuntime()) return listAudioSessions();
+  return invoke<AppAudioSession[]>("toggle_app_session_mute", { pid });
 }
 
 export async function getSyncedLyrics(
@@ -505,6 +538,7 @@ export async function getQuickToggles(): Promise<QuickTogglesState> {
       windowsDarkMode: true,
       brightnessAvailable: true,
       brightnessPercent: 78,
+      bluetoothDevices: [{ name: "WH-1000XM5", batteryPercent: 86 }],
     };
   }
   return invoke<QuickTogglesState>("get_quick_toggles");
@@ -636,8 +670,8 @@ export async function testAiConnection(params: {
 export async function checkForUpdates(): Promise<UpdateInfo> {
   if (!isTauriRuntime()) {
     return {
-      currentVersion: "1.2.3",
-      latestVersion: "1.2.3",
+      currentVersion: "1.3.0",
+      latestVersion: "1.3.0",
       updateAvailable: false,
       installKind: "portable",
       releaseUrl: "https://github.com/thimira20011/windows-dynamic-island/releases",
@@ -675,6 +709,8 @@ export interface IslandEventHandlers {
   onHoverChange: (hovered: boolean) => void;
   onTabDodgeChange: (dodged: boolean) => void;
   onVolumeHud: (hud: VolumeHudEvent) => void;
+  onStatusHud: (hud: StatusHudEvent) => void;
+  onQuickHotkey: (action: "area" | "ocr" | "clipboard") => void;
   onMediaUpdate: (media: MediaSnapshot) => void;
   onAudioUpdate: (audio: AudioState) => void;
   onActivityUpdate: (activity: Activity) => void;
@@ -710,6 +746,10 @@ export async function subscribeIslandEvents(
     listen<boolean>("island://cursor-hover", (e) => handlers.onHoverChange(e.payload)),
     listen<boolean>("island://tab-dodge", (e) => handlers.onTabDodgeChange(e.payload)),
     listen<VolumeHudEvent>("island://volume-hud", (e) => handlers.onVolumeHud(e.payload)),
+    listen<StatusHudEvent>("island://status-hud", (e) => handlers.onStatusHud(e.payload)),
+    listen<"area" | "ocr" | "clipboard">("island://quick-hotkey", (e) =>
+      handlers.onQuickHotkey(e.payload)
+    ),
     listen<MediaSnapshot>("island://media-update", (e) => handlers.onMediaUpdate(e.payload)),
     listen<AudioState>("island://audio-update", (e) => handlers.onAudioUpdate(e.payload)),
     listen<Activity>("island://activity-update", (e) => handlers.onActivityUpdate(e.payload)),
