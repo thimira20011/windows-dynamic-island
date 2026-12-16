@@ -51,8 +51,8 @@ impl IslandStore {
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
-        // Cap SQLite page cache to ~2 MB, cap WAL file growth to 1 MB, and keep sorts in memory.
-        conn.pragma_update(None, "cache_size", -2000)?;
+        // Cap SQLite page cache to ~1 MB, cap WAL file growth to 1 MB, and keep sorts in memory.
+        conn.pragma_update(None, "cache_size", -1024)?;
         conn.pragma_update(None, "journal_size_limit", 1_048_576_i64)?;
         conn.pragma_update(None, "temp_store", "MEMORY")?;
 
@@ -227,6 +227,11 @@ impl IslandStore {
         let _ = self
             .conn
             .execute_batch("PRAGMA wal_checkpoint(PASSIVE); PRAGMA optimize;");
+    }
+
+    /// Releases unused SQLite page-cache memory back to the OS allocator during idle/stealth sleep.
+    pub fn shrink_memory(&self) {
+        let _ = self.conn.execute_batch("PRAGMA shrink_memory;");
     }
 
     /// Returns total persisted clipboard entries without loading text bodies or image thumbnails.

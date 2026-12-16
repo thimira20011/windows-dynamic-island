@@ -103,6 +103,36 @@ pub enum TabBarProtection {
     Off,
 }
 
+/// Geometric silhouette of the Dynamic Island shell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum IslandShape {
+    /// Flush top-edge concave shoulder fillets flowing out of the monitor bezel (classic default).
+    #[default]
+    Notch,
+    /// Detached iPhone-style floating capsule suspended cleanly below the top bezel.
+    FloatingPill,
+    /// Straight vertical drop from `y = 0` with generous stadium-rounded bottom corners.
+    FlushCapsule,
+    /// Precision 45-degree beveled hardware HUD corners.
+    Chamfer,
+    /// Continuous cubic-bezier superellipse curves for ultra-smooth optical corners.
+    Squircle,
+}
+
+/// Horizontal top-edge placement of the Dynamic Island on the target monitor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum IslandAnchor {
+    /// Parked along the top-left of the monitor.
+    Left,
+    /// Centered along the top bezel (default).
+    #[default]
+    Center,
+    /// Parked along the top-right of the monitor.
+    Right,
+}
+
 /// Optional animated character living inside the compact pill.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -181,6 +211,15 @@ pub struct IslandSettings {
     /// Flash compact pill micro-HUD badges for Caps Lock, Mic Mute hotkey, and Bluetooth connects.
     #[serde(default = "default_true")]
     pub status_hud_enabled: bool,
+    /// Geometric shell silhouette (`notch`, `floatingPill`, `flushCapsule`, `chamfer`, `squircle`).
+    #[serde(default)]
+    pub shape: IslandShape,
+    /// Horizontal top-edge monitor alignment (`left`, `center`, `right`).
+    #[serde(default)]
+    pub anchor: IslandAnchor,
+    /// Optional fixed `#RRGGBB` accent override; `None` samples live album-art colors automatically.
+    #[serde(default)]
+    pub accent_color: Option<String>,
 }
 
 const fn default_scale() -> f32 {
@@ -226,6 +265,9 @@ impl Default for IslandSettings {
             use_fahrenheit: false,
             quick_tool_hotkeys: true,
             status_hud_enabled: true,
+            shape: IslandShape::Notch,
+            anchor: IslandAnchor::Center,
+            accent_color: None,
         }
     }
 }
@@ -262,7 +304,18 @@ impl IslandSettings {
             }
             _ => default_command_shortcut(),
         };
+        self.accent_color = self.accent_color.as_deref().and_then(sanitize_hex_color);
         self
+    }
+}
+
+fn sanitize_hex_color(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let hex = trimmed.strip_prefix('#').unwrap_or(trimmed);
+    if hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Some(format!("#{}", hex.to_ascii_lowercase()))
+    } else {
+        None
     }
 }
 
@@ -599,6 +652,30 @@ mod tests {
         assert_eq!(parsed.tab_bar_protection, TabBarProtection::SmartDodge);
         assert!(parsed.use_24_hour_clock);
         assert!(!parsed.use_fahrenheit);
+        assert_eq!(parsed.shape, IslandShape::Notch);
+        assert_eq!(parsed.anchor, IslandAnchor::Center);
+        assert_eq!(parsed.accent_color, None);
         Ok(())
+    }
+
+    #[test]
+    fn settings_sanitize_normalizes_and_validates_custom_accent_hex() {
+        let valid = IslandSettings {
+            accent_color: Some(" #38BDF8 ".into()),
+            shape: IslandShape::FloatingPill,
+            anchor: IslandAnchor::Right,
+            ..Default::default()
+        }
+        .sanitized();
+        assert_eq!(valid.accent_color.as_deref(), Some("#38bdf8"));
+        assert_eq!(valid.shape, IslandShape::FloatingPill);
+        assert_eq!(valid.anchor, IslandAnchor::Right);
+
+        let invalid = IslandSettings {
+            accent_color: Some("not-a-color".into()),
+            ..Default::default()
+        }
+        .sanitized();
+        assert_eq!(invalid.accent_color, None);
     }
 }

@@ -41,7 +41,7 @@ Most desktop overlays either burn 300 MB of RAM on Electron, steal focus from yo
 
 | | Pillar | How It Works |
 | :---: | :--- | :--- |
-| **8 MB** | **Ultra-Lean Native Footprint** | Standalone Rust binary, WebView2 `Low` memory target after 15s collapsed + `TrySuspend` when fullscreen/locked, downscaled `160px` album art, lazy clipboard & Start Menu indexing, and kernel-event watchers (0% idle CPU). |
+| **8 MB** | **Ultra-Lean Native Footprint** | Standalone Rust binary, single-renderer WebView2 (`64 MB` V8 cap) with `Low` memory target after 15s collapsed + `TrySuspend` when fullscreen/locked, `1 MB` SQLite cache with idle `shrink_memory`, downscaled `160px` album art, lazy clipboard & Start Menu indexing, and kernel-event watchers (0% idle CPU). |
 | **0 ms** | **Zero Focus Theft** | Custom 3-state Win32 `WS_EX_NOACTIVATE` / `WS_EX_TRANSPARENT` focus machine lets you adjust volume, paste clipboard items, or drag files without ever unfocusing your game, browser, or IDE. |
 | **4 Modes** | **Browser Tab Bar Protection** | **Smart Dodge** retracts the pill into a `4px` click-through bezel sliver as your mouse approaches tabs, **Reserve** docks maximized windows cleanly below the pill (`SHAppBarMessage`), **Tuck** auto-slims on browsers, and **Hold `Alt`** gives instant click-through anytime. |
 | **100%** | **Local-First & Private** | No accounts, no telemetry, no cloud lock-in. Settings, clipboard history, notes, reminders, lyrics cache, and DPAPI-encrypted BYOK AI keys stay strictly on your machine in SQLite. |
@@ -50,9 +50,11 @@ Most desktop overlays either burn 300 MB of RAM on Electron, steal focus from yo
 
 ## Features
 
-### Liquid Shell, Surfaces & OLED Burn-In Care
-- **Flush Top-Center Concave Notch (`y = 0`):** DirectComposition (`WS_EX_NOREDIRECTIONBITMAP`) + `WS_POPUP` + `DWMNCRP_DISABLED` eliminates every Windows 11 titlebar and 1px border artifact.
-- **60–240 Hz Zero-Rerender Spring Physics:** Damped harmonic oscillator mutates SVG notch geometry directly on DOM refs during transitions and halts completely (0% CPU) at rest.
+### Liquid Shell, Shapes, Surfaces & OLED Burn-In Care
+- **5 Selectable Dynamic Island Shapes + Position Anchor:** Switch live in Settings between **Notch** (concave top-bezel shoulders), **Floating** (detached iPhone-style capsule), **Capsule** (clean flush vertical drop), **Chamfer** (45° beveled HUD), and **Squircle** (continuous superellipse) — rendered with pure zero-overhead SVG math and anchorable to **Left**, **Center**, or **Right** on any monitor (with anchor-aware Smart Dodge & top-bezel wake).
+- **Custom Accent Color + Auto Album Sync:** Keep **Auto** to tint the island live from playing cover art, or lock any preset jewel swatch or custom `#RRGGBB` accent color.
+- **DirectComposition Borderless Shell (`y = 0`):** `WS_EX_NOREDIRECTIONBITMAP` + `WS_POPUP` + `DWMNCRP_DISABLED` eliminates every Windows 11 titlebar and 1px border artifact.
+- **60–240 Hz Zero-Rerender Spring Physics:** Damped harmonic oscillator mutates SVG silhouette geometry directly on DOM refs during transitions and halts completely (0% CPU) at rest.
 - **3 Surface Materials + Follow Windows Theme:**
   - **OLED Black (`#000000`):** True pixel-off shell with collapsed shadow & rim suppressed for zero subpixel wear.
   - **Liquid Glass:** Smoked obsidian translucency with manual glass opacity (`25%–96%`), frosted micro-grain, and specular rim.
@@ -86,9 +88,9 @@ Grab the latest release from the [**GitHub Releases page**](https://github.com/t
 
 | Package | Best For | Filename |
 | :--- | :--- | :--- |
-| **MSI Installer** | System-wide install (`C:\Program Files\`) | `windows-dynamic-island-v1.3.0-x64.msi` |
-| **NSIS Setup** | Per-user install (no admin needed) | `windows-dynamic-island-v1.3.0-x64-setup.exe` |
-| **Portable `.exe`** | Run anywhere with zero installation | `windows-dynamic-island-v1.3.0-windows-x64.exe` |
+| **MSI Installer** | System-wide install (`C:\Program Files\`) | `windows-dynamic-island-v1.3.1-x64.msi` |
+| **NSIS Setup** | Per-user install (no admin needed) | `windows-dynamic-island-v1.3.1-x64-setup.exe` |
+| **Portable `.exe`** | Run anywhere with zero installation | `windows-dynamic-island-v1.3.1-windows-x64.exe` |
 
 > **Note:** Windows 10 & 11 include Microsoft Edge WebView2 out of the box. Future updates appear right inside **Settings** with 1-click SHA-256 verified installation.
 

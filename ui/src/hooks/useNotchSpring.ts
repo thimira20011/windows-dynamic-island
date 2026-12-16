@@ -1,8 +1,11 @@
 import { useEffect, useRef } from "react";
 import { createSpring, isSpringSettled, stepSpring } from "../lib/liquidSpring";
-import { buildTopNotchPath } from "../lib/notchGeometry";
+import { buildIslandPath, shapeUsesShoulders } from "../lib/notchGeometry";
+import type { IslandShape } from "../types";
 
 export interface NotchSpringParams {
+  shape: IslandShape;
+  isGlassSurface: boolean;
   initialWidth: number;
   initialHeight: number;
   targetBodyW: number;
@@ -15,13 +18,15 @@ export interface NotchSpringParams {
 }
 
 /**
- * 60-240 Hz zero-rerender liquid spring morph engine driving the SVG notch silhouette and
+ * 60-240 Hz zero-rerender liquid spring morph engine driving the SVG island silhouette and
  * cross-fading compact/expanded layers directly on DOM refs.
  *
  * Promotes `will-change` layers ONLY while the spring is actively animating and resets them
  * to `"auto"` once settled to free WebView2 GPU compositor backing surfaces when idle.
  */
 export function useNotchSpring({
+  shape,
+  isGlassSurface,
   initialWidth,
   initialHeight,
   targetBodyW,
@@ -43,11 +48,13 @@ export function useNotchSpring({
   const expandedLayerRef = useRef<HTMLDivElement | null>(null);
   const onSettledRef = useRef(onCollapsedSettled);
   onSettledRef.current = onCollapsedSettled;
+  const shapeRef = useRef<IslandShape>(shape);
+  shapeRef.current = shape;
 
   const springsRef = useRef({
     w: createSpring(initialWidth, 0.1, 0.8),
     h: createSpring(initialHeight, 0.1, 0.8),
-    shoulderR: createSpring(13, 0.05, 0.4),
+    shoulderR: createSpring(shapeUsesShoulders(shape) ? 13 : 0, 0.05, 0.4),
     bottomR: createSpring(18, 0.05, 0.4),
     expandT: createSpring(0, 0.002, 0.01),
     rafId: 0,
@@ -74,12 +81,13 @@ export function useNotchSpring({
     };
 
     const applyToDom = () => {
+      const curShape = shapeRef.current;
       const curW = Math.max(60, sp.w.value);
       const curH = Math.max(4, sp.h.value);
-      const curShoulder = Math.max(2, sp.shoulderR.value);
+      const curShoulder = shapeUsesShoulders(curShape) ? Math.max(0, sp.shoulderR.value) : 0;
       const curBottom = Math.max(2, sp.bottomR.value);
       const totalW = curW + curShoulder * 2;
-      const d = buildTopNotchPath(curW, curH, curShoulder, curBottom);
+      const d = buildIslandPath(curShape, curW, curH, curShoulder, curBottom);
 
       if (shellRef.current) {
         shellRef.current.style.width = `${totalW.toFixed(2)}px`;
@@ -129,6 +137,9 @@ export function useNotchSpring({
       return;
     }
 
+    // Apply shape/surface updates immediately even when all springs are already settled.
+    applyToDom();
+
     const stiffness = expanded ? 310 : 380;
     const damping = expanded ? 24.8 : 34.5;
 
@@ -167,12 +178,12 @@ export function useNotchSpring({
       }
       setCompositorHints(false);
     };
-  }, [targetBodyW, targetBodyH, targetShoulder, targetBottom, expanded, waveH]);
+  }, [shape, isGlassSurface, targetBodyW, targetBodyH, targetShoulder, targetBottom, expanded, waveH]);
 
   const spNow = springsRef.current;
   const renderW = Math.max(60, spNow.w.value);
   const renderH = Math.max(4, spNow.h.value);
-  const renderShoulder = Math.max(2, spNow.shoulderR.value);
+  const renderShoulder = shapeUsesShoulders(shape) ? Math.max(0, spNow.shoulderR.value) : 0;
   const renderBottom = Math.max(2, spNow.bottomR.value);
 
   return {
@@ -190,6 +201,6 @@ export function useNotchSpring({
     renderW,
     renderH,
     initialTotalW: renderW + renderShoulder * 2,
-    initialPath: buildTopNotchPath(renderW, renderH, renderShoulder, renderBottom),
+    initialPath: buildIslandPath(shape, renderW, renderH, renderShoulder, renderBottom),
   };
 }
