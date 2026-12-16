@@ -77,7 +77,7 @@ Most desktop overlays either burn 300 MB of RAM on Electron, steal focus from yo
 - **Notes, Pomodoro Timer & Natural-Language Reminders:** Multi-folder Markdown-lite notes with interactive checklists, circular Pomodoro countdown ring (`5m / 15m / 25m / 45m`, `+1m`, gentle Web Audio chime), and offline natural-language reminders (`"Call mum tomorrow at 9"`, `"Review PR in 25 min"`) with `+5m` snooze.
 - **Offline Text Tools:** `UPPER`, `lower`, `Title`, `camelCase`, `snake_case`, `kebab-case`, whitespace clean, sort/dedup, JSON pretty/minify, URL & Base64 codec, SHA-256 hash, and live `chars / words / lines / bytes` stats.
 - **Quick Toggles, Weather, Command Bar & Local BYOK AI Chat:** Native Windows Wi-Fi & Bluetooth toggles, Windows Dark/Light Mode switch, DDC/CI + WMI display brightness bar, keyless Open-Meteo 7-day Weather forecast, live-rebindable **Command Bar** (`Alt+Space` — Start Menu app launcher, math/unit calculator, `/slash` commands), and streaming OpenAI-compatible **BYOK AI Chat** (**Gemini**, **OpenAI**, **OpenRouter**, **Groq**, **DeepSeek**, **Ollama**, **LM Studio**) with Windows DPAPI-encrypted keys, **Test Connection**, Markdown code copy blocks, and Stop streaming.
-- **Built-In SHA-256 Verified Auto-Updater:** Automatically matches your exact installation type (`.msi` for `Program Files`, `*-setup.exe` for `AppData\Local\Programs`, or portable `.exe`), verifies digests against official `SHA256SUMS.txt`, and upgrades cleanly in 1 click via native UAC `ShellExecuteW` or atomic NTFS swap.
+- **Built-In Rate-Limit-Free SHA-256 Verified Auto-Updater:** Resolves releases via zero-quota GitHub redirect + `SHA256SUMS.txt` CDN manifest (never hitting `api.github.com` HTTP 403 limits), matches your exact installation type (`.msi`, `*-setup.exe`, or portable `.exe`), verifies SHA-256 digests, and upgrades cleanly in 1 click via native UAC `ShellExecuteW` or atomic NTFS swap.
 
 ---
 
@@ -88,9 +88,9 @@ Grab the latest release from the [**GitHub Releases page**](https://github.com/t
 
 | Package | Best For | Filename |
 | :--- | :--- | :--- |
-| **MSI Installer** | System-wide install (`C:\Program Files\`) | `windows-dynamic-island-v1.3.1-x64.msi` |
-| **NSIS Setup** | Per-user install (no admin needed) | `windows-dynamic-island-v1.3.1-x64-setup.exe` |
-| **Portable `.exe`** | Run anywhere with zero installation | `windows-dynamic-island-v1.3.1-windows-x64.exe` |
+| **MSI Installer** | System-wide install (`C:\Program Files\`) | `windows-dynamic-island-v1.3.2-x64.msi` |
+| **NSIS Setup** | Per-user install (no admin needed) | `windows-dynamic-island-v1.3.2-x64-setup.exe` |
+| **Portable `.exe`** | Run anywhere with zero installation | `windows-dynamic-island-v1.3.2-windows-x64.exe` |
 
 > **Note:** Windows 10 & 11 include Microsoft Edge WebView2 out of the box. Future updates appear right inside **Settings** with 1-click SHA-256 verified installation.
 
