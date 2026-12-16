@@ -1,5 +1,7 @@
 export type ThemeMode = "dark" | "light";
 export type SurfaceMaterial = "oledBlack" | "liquidGlassDark" | "frostedLight";
+export type IslandShape = "notch" | "floatingPill" | "flushCapsule" | "chamfer" | "squircle";
+export type IslandAnchor = "left" | "center" | "right";
 export type OledIdleBehavior = "off" | "dim" | "stealthCollapse";
 export type TabBarProtection = "smartDodge" | "reserveTopSpace" | "autoTuckBrowsers" | "off";
 export type CharacterStyle = "none" | "cat";
@@ -50,6 +52,9 @@ export interface IslandSettings {
   useFahrenheit: boolean;
   quickToolHotkeys: boolean;
   statusHudEnabled: boolean;
+  shape: IslandShape;
+  anchor: IslandAnchor;
+  accentColor: string | null;
 }
 
 export interface MediaSnapshot {
@@ -452,4 +457,7 @@ export const DEFAULT_SETTINGS: IslandSettings = {
   useFahrenheit: false,
   quickToolHotkeys: true,
   statusHudEnabled: true,
+  shape: "notch",
+  anchor: "center",
+  accentColor: null,
 };

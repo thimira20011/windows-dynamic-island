@@ -176,6 +176,10 @@ pub fn update_settings(
         overlay.auto_hide_fullscreen = saved.auto_hide_fullscreen;
         overlay.tab_bar_protection = saved.tab_bar_protection;
         overlay.scale = saved.scale;
+        if overlay.anchor != saved.anchor {
+            overlay.anchor = saved.anchor;
+            overlay.position_dirty = true;
+        }
         if overlay.preferred_monitor != saved.preferred_monitor {
             overlay
                 .preferred_monitor
@@ -262,6 +266,9 @@ pub fn set_island_visibility(
         && (stealth || collapsed_idle || state.flags.is_hidden() || state.flags.is_screen_locked());
     set_webview_memory_low(&app, low_mem);
     if (stealth && !was_stealth) || (!expanded && collapsed_idle) {
+        if let Ok(store) = state.store.try_lock() {
+            store.shrink_memory();
+        }
         trim_process_working_set();
     }
 }

@@ -4,7 +4,7 @@
 use std::sync::atomic::AtomicIsize;
 use std::sync::{Arc, Mutex};
 
-use island_core::{HitRect, MonitorDescriptor, TabBarProtection};
+use island_core::{HitRect, IslandAnchor, MonitorDescriptor, TabBarProtection};
 use tauri::{AppHandle, WebviewWindow};
 use tokio_util::sync::CancellationToken;
 
@@ -35,6 +35,7 @@ pub struct OverlayState {
     pub typing_focus: bool,
     pub auto_hide_fullscreen: bool,
     pub tab_bar_protection: TabBarProtection,
+    pub anchor: IslandAnchor,
     pub scale: f32,
     pub preferred_monitor: Option<String>,
     pub position_dirty: bool,
@@ -53,6 +54,7 @@ impl Default for OverlayState {
             typing_focus: false,
             auto_hide_fullscreen: true,
             tab_bar_protection: TabBarProtection::SmartDodge,
+            anchor: IslandAnchor::Center,
             scale: 1.0,
             preferred_monitor: None,
             position_dirty: true,
@@ -172,7 +174,7 @@ mod win32 {
     use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
     use std::time::{Duration, Instant};
 
-    use island_core::{HitRect, MonitorDescriptor, TabBarProtection};
+    use island_core::{HitRect, IslandAnchor, MonitorDescriptor, TabBarProtection};
     use tauri::{AppHandle, Emitter, Manager};
     use tokio_util::sync::CancellationToken;
     use windows::Win32::Foundation::{
@@ -218,7 +220,8 @@ mod win32 {
 
     use super::{
         Bounds, CANVAS_HEIGHT, CANVAS_WIDTH, COMPACT_PILL_HEIGHT, CursorInput, FocusMode,
-        SharedOverlayState, ShellNotifyState, evaluate_cursor_interaction, is_desktop_shell_class,
+        SharedOverlayState, ShellNotifyState, compute_anchored_pill_band,
+        compute_anchored_window_x, evaluate_cursor_interaction, is_desktop_shell_class,
         is_explorer_or_desktop_window, is_genuine_fullscreen_window, is_ignored_fullscreen_class,
         is_known_browser_exe, window_overlaps_top_pill_band,
     };
@@ -623,15 +626,16 @@ mod win32 {
 
     pub fn harden_window_initial(hwnd_raw: isize, shared: &SharedOverlayState) {
         let hwnd = HWND(hwnd_raw as *mut c_void);
-        let preferred_monitor = shared
+        let (preferred_monitor, anchor) = shared
             .lock()
             .ok()
-            .and_then(|guard| guard.preferred_monitor.clone());
+            .map(|guard| (guard.preferred_monitor.clone(), guard.anchor))
+            .unwrap_or((None, island_core::IslandAnchor::Center));
 
         strip_frame_styles(hwnd);
         disable_dwm_decorations(hwnd);
         apply_focus_mode(hwnd, FocusMode::Passthrough);
-        position_top_center(hwnd, preferred_monitor.as_deref());
+        position_top_aligned(hwnd, preferred_monitor.as_deref(), anchor);
     }
 
     pub fn spawn_overlay_worker(
@@ -687,6 +691,7 @@ mod win32 {
                 want_typing,
                 auto_hide,
                 tab_bar_protection,
+                anchor,
                 island_scale,
                 preferred_monitor,
                 position_dirty,
@@ -699,6 +704,7 @@ mod win32 {
                     guard.typing_focus,
                     guard.auto_hide_fullscreen,
                     guard.tab_bar_protection,
+                    guard.anchor,
                     guard.scale,
                     guard.preferred_monitor.clone(),
                     dirty,
@@ -740,7 +746,7 @@ mod win32 {
                     disable_dwm_decorations(hwnd);
                 }
                 if let Some(target_rect) = cached_monitor_rect {
-                    position_top_center_rect(hwnd, target_rect);
+                    position_top_aligned_rect(hwnd, target_rect, anchor);
                 }
                 if !hidden_for_fullscreen && needs_desktop_visibility_recovery(hwnd) {
                     set_overlay_visibility_on_ui_thread(app, hwnd, true);
@@ -874,7 +880,13 @@ mod win32 {
                         && last_fg_overlap_check.elapsed() >= Duration::from_millis(120)))
             {
                 fg_overlaps_top = cached_fg.as_ref().is_some_and(|meta| {
-                    inspect_foreground_top_overlap(hwnd, meta, cached_monitor_rect, hit_rect)
+                    inspect_foreground_top_overlap(
+                        hwnd,
+                        meta,
+                        cached_monitor_rect,
+                        hit_rect,
+                        anchor,
+                    )
                 });
                 last_fg_overlap_check = Instant::now();
             } else if !needs_overlap_check {
@@ -897,6 +909,7 @@ mod win32 {
             let decision = evaluate_cursor_interaction(CursorInput {
                 cursor: cursor_pos,
                 hit_rect,
+                anchor,
                 island_expanded,
                 want_typing,
                 lbutton_down,
@@ -1088,18 +1101,21 @@ mod win32 {
         }
     }
 
-    fn position_top_center(hwnd: HWND, preferred_monitor: Option<&str>) {
-        position_top_center_rect(hwnd, resolve_monitor_rect(preferred_monitor));
+    fn position_top_aligned(
+        hwnd: HWND,
+        preferred_monitor: Option<&str>,
+        anchor: island_core::IslandAnchor,
+    ) {
+        position_top_aligned_rect(hwnd, resolve_monitor_rect(preferred_monitor), anchor);
     }
 
-    fn position_top_center_rect(hwnd: HWND, target_rect: RECT) {
+    fn position_top_aligned_rect(hwnd: HWND, target_rect: RECT, anchor: island_core::IslandAnchor) {
         let monitor_width = target_rect.right - target_rect.left;
         let scale = dpi_scale(hwnd);
         let phys_w = (CANVAS_WIDTH * scale).round() as i32;
         let phys_h = (CANVAS_HEIGHT * scale).round() as i32;
 
-        // Flush with top edge of the monitor (`y = 0`) so concave shoulder fillets merge seamlessly.
-        let target_x = target_rect.left + (monitor_width - phys_w) / 2;
+        let target_x = compute_anchored_window_x(target_rect.left, monitor_width, phys_w, anchor);
         let target_y = target_rect.top;
 
         // SAFETY: `GetWindowRect` and `SetWindowPos` operate on our live island HWND.
@@ -1229,6 +1245,7 @@ mod win32 {
         fg_meta: &FgWindowCache,
         cached_monitor_rect: Option<RECT>,
         hit_rect: HitRect,
+        anchor: IslandAnchor,
     ) -> bool {
         let fg = fg_meta.hwnd;
         if is_ignored_fullscreen_class(&fg_meta.class_name) {
@@ -1294,10 +1311,15 @@ mod win32 {
 
             let is_zoomed = IsZoomed(fg).as_bool();
             let scale = dpi_scale(island_hwnd);
-            let mon_center_x = (mon_rect.left + mon_rect.right) / 2;
-            let half_pill_px = ((hit_rect.width.max(300.0) * 0.5) * scale).round() as i32;
-            let pill_left = mon_center_x - half_pill_px;
-            let pill_right = mon_center_x + half_pill_px;
+            let pill_width_px = (hit_rect.width.max(300.0) * scale).round() as i32;
+            let margin_px = (16.0 * scale).round() as i32;
+            let (pill_left, pill_right) = compute_anchored_pill_band(
+                mon_rect.left,
+                mon_rect.right,
+                pill_width_px,
+                margin_px,
+                anchor,
+            );
 
             window_overlaps_top_pill_band(
                 rect_to_bounds(fg_rect),
@@ -1587,10 +1609,75 @@ const BEZEL_DWELL_MS: u32 = 100;
 /// Dwell time on the compact pill before hover-expanding when tab protection is enabled.
 const PILL_DWELL_MS: u32 = 160;
 
+/// Computes the physical X coordinate of the fixed transparent overlay window on `monitor_left`
+/// for the requested horizontal anchor (`Left`, `Center`, or `Right`).
+const fn compute_anchored_window_x(
+    monitor_left: i32,
+    monitor_width: i32,
+    phys_w: i32,
+    anchor: IslandAnchor,
+) -> i32 {
+    match anchor {
+        IslandAnchor::Left => monitor_left,
+        IslandAnchor::Center => monitor_left + (monitor_width - phys_w) / 2,
+        IslandAnchor::Right => {
+            let offset = monitor_width - phys_w;
+            if offset > 0 {
+                monitor_left + offset
+            } else {
+                monitor_left
+            }
+        }
+    }
+}
+
+/// Computes the physical horizontal `[pill_left, pill_right]` span of the compact pill on screen
+/// so Smart Dodge and Auto-Tuck only activate when a top-snapped window actually overlaps it.
+const fn compute_anchored_pill_band(
+    monitor_left: i32,
+    monitor_right: i32,
+    pill_width_px: i32,
+    margin_px: i32,
+    anchor: IslandAnchor,
+) -> (i32, i32) {
+    match anchor {
+        IslandAnchor::Left => (
+            monitor_left + margin_px,
+            monitor_left + margin_px + pill_width_px,
+        ),
+        IslandAnchor::Center => {
+            let center = (monitor_left + monitor_right) / 2;
+            let half = pill_width_px / 2;
+            (center - half, center + half)
+        }
+        IslandAnchor::Right => (
+            monitor_right - margin_px - pill_width_px,
+            monitor_right - margin_px,
+        ),
+    }
+}
+
+/// Maps a logical interaction band of width `span_w` onto the 840px canvas for `anchor`.
+fn anchored_x_range(anchor: IslandAnchor, span_w: f32) -> (f32, f32) {
+    let clamped = span_w.clamp(0.0, CANVAS_WIDTH);
+    match anchor {
+        IslandAnchor::Left => (0.0, clamped),
+        IslandAnchor::Center => {
+            let half = clamped * 0.5;
+            (
+                (CANVAS_WIDTH * 0.5 - half).max(0.0),
+                (CANVAS_WIDTH * 0.5 + half).min(CANVAS_WIDTH),
+            )
+        }
+        IslandAnchor::Right => ((CANVAS_WIDTH - clamped).max(0.0), CANVAS_WIDTH),
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct CursorInput {
     cursor: Option<(f32, f32)>,
     hit_rect: HitRect,
+    anchor: IslandAnchor,
     island_expanded: bool,
     want_typing: bool,
     lbutton_down: bool,
@@ -1666,20 +1753,22 @@ fn window_overlaps_top_pill_band(
 
 /// Pure, flicker-free cursor/dodge/hover state machine for Browser Tab Bar Protection.
 fn evaluate_cursor_interaction(input: CursorInput) -> CursorDecision {
-    let center_x = CANVAS_WIDTH * 0.5;
+    let (bezel_min_x, bezel_max_x) = anchored_x_range(input.anchor, BEZEL_WAKE_HALF_W * 2.0);
     let in_bezel_wake = input.cursor.is_some_and(|(cx, cy)| {
-        (0.0..=BEZEL_WAKE_Y).contains(&cy)
-            && (center_x - BEZEL_WAKE_HALF_W..=center_x + BEZEL_WAKE_HALF_W).contains(&cx)
+        (0.0..=BEZEL_WAKE_Y).contains(&cy) && (bezel_min_x..=bezel_max_x).contains(&cx)
     });
 
     // Only widen File Shelf drag capture when dragging from File Explorer / Desktop; for browsers
     // and other apps, require pushing flush against the top 6px bezel so tab reordering never pops the island.
+    let (explorer_drag_min_x, explorer_drag_max_x) = anchored_x_range(input.anchor, 420.0);
+    let (other_drag_min_x, other_drag_max_x) = anchored_x_range(input.anchor, 280.0);
     let drag_over_bezel = input.lbutton_down
         && input.cursor.is_some_and(|(cx, cy)| {
             if input.fg_is_explorer_or_desktop {
-                (0.0..=44.0).contains(&cy) && (center_x - 210.0..=center_x + 210.0).contains(&cx)
+                (0.0..=44.0).contains(&cy)
+                    && (explorer_drag_min_x..=explorer_drag_max_x).contains(&cx)
             } else {
-                (0.0..=6.0).contains(&cy) && (center_x - 140.0..=center_x + 140.0).contains(&cx)
+                (0.0..=6.0).contains(&cy) && (other_drag_min_x..=other_drag_max_x).contains(&cx)
             }
         });
 
@@ -1739,16 +1828,15 @@ fn evaluate_cursor_interaction(input: CursorInput) -> CursorDecision {
                 };
             }
 
-            let dodge_half_w = (input.hit_rect.width * 0.5 + 36.0).max(DODGE_MIN_HALF_W);
+            let dodge_span_w = ((input.hit_rect.width * 0.5 + 36.0).max(DODGE_MIN_HALF_W)) * 2.0;
+            let (dodge_min_x, dodge_max_x) = anchored_x_range(input.anchor, dodge_span_w);
             let dodge_max_y = if input.was_dodged {
                 DODGE_EXIT_Y
             } else {
                 DODGE_ENTER_Y
             };
             let in_dodge_zone = input.cursor.is_some_and(|(cx, cy)| {
-                cy > BEZEL_WAKE_Y
-                    && cy <= dodge_max_y
-                    && (center_x - dodge_half_w..=center_x + dodge_half_w).contains(&cx)
+                cy > BEZEL_WAKE_Y && cy <= dodge_max_y && (dodge_min_x..=dodge_max_x).contains(&cx)
             });
 
             CursorDecision {
@@ -1931,6 +2019,7 @@ mod tests {
         CursorInput {
             cursor: Some((CANVAS_WIDTH * 0.5, 240.0)),
             hit_rect: COMPACT_HIT,
+            anchor: IslandAnchor::Center,
             island_expanded: false,
             want_typing: false,
             lbutton_down: false,
@@ -2155,5 +2244,96 @@ mod tests {
             pill_left,
             pill_right,
         ));
+    }
+
+    #[test]
+    fn anchored_window_x_and_pill_band_cover_left_center_right_including_negative_monitors() {
+        // Primary 1920px monitor with 840px physical overlay canvas
+        assert_eq!(
+            compute_anchored_window_x(0, 1920, 840, IslandAnchor::Left),
+            0
+        );
+        assert_eq!(
+            compute_anchored_window_x(0, 1920, 840, IslandAnchor::Center),
+            540
+        );
+        assert_eq!(
+            compute_anchored_window_x(0, 1920, 840, IslandAnchor::Right),
+            1080
+        );
+
+        // Secondary monitor positioned to the left of primary (`left = -2560`, width = 2560)
+        assert_eq!(
+            compute_anchored_window_x(-2560, 2560, 1050, IslandAnchor::Left),
+            -2560
+        );
+        assert_eq!(
+            compute_anchored_window_x(-2560, 2560, 1050, IslandAnchor::Center),
+            -1805
+        );
+        assert_eq!(
+            compute_anchored_window_x(-2560, 2560, 1050, IslandAnchor::Right),
+            -1050
+        );
+
+        // Anchored physical pill band for top-edge overlap detection
+        assert_eq!(
+            compute_anchored_pill_band(0, 1920, 300, 16, IslandAnchor::Left),
+            (16, 316)
+        );
+        assert_eq!(
+            compute_anchored_pill_band(0, 1920, 300, 16, IslandAnchor::Center),
+            (810, 1110)
+        );
+        assert_eq!(
+            compute_anchored_pill_band(0, 1920, 300, 16, IslandAnchor::Right),
+            (1604, 1904)
+        );
+    }
+
+    #[test]
+    fn smart_dodge_and_bezel_wake_respect_left_and_right_anchors() {
+        let left_hit = HitRect {
+            x: 16.0,
+            y: 0.0,
+            width: 304.0,
+            height: 38.0,
+        };
+        let left_dodge = evaluate_cursor_interaction(CursorInput {
+            cursor: Some((120.0, 22.0)),
+            hit_rect: left_hit,
+            anchor: IslandAnchor::Left,
+            ..base_cursor_input()
+        });
+        assert!(left_dodge.dodged);
+        assert_eq!(left_dodge.focus_mode, FocusMode::Passthrough);
+
+        let left_wake = evaluate_cursor_interaction(CursorInput {
+            cursor: Some((40.0, 2.0)),
+            hit_rect: left_hit,
+            anchor: IslandAnchor::Left,
+            was_dodged: true,
+            hover_dwell_ms: 120,
+            ..base_cursor_input()
+        });
+        assert!(!left_wake.dodged);
+        assert!(left_wake.hover);
+
+        let right_hit = HitRect {
+            x: CANVAS_WIDTH - 304.0 - 16.0,
+            y: 0.0,
+            width: 304.0,
+            height: 38.0,
+        };
+        let right_wake = evaluate_cursor_interaction(CursorInput {
+            cursor: Some((CANVAS_WIDTH - 40.0, 2.0)),
+            hit_rect: right_hit,
+            anchor: IslandAnchor::Right,
+            was_dodged: true,
+            hover_dwell_ms: 120,
+            ..base_cursor_input()
+        });
+        assert!(!right_wake.dodged);
+        assert!(right_wake.hover);
     }
 }

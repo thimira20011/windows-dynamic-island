@@ -7,6 +7,7 @@ import {
   Keyboard,
   Loader2,
   Monitor,
+  MoveHorizontal,
   Music,
   Palette,
   PanelTop,
@@ -17,9 +18,12 @@ import {
   Thermometer,
   Waves,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { buildIslandPath, shapeUsesShoulders } from "../lib/notchGeometry";
 import type {
+  IslandAnchor,
   IslandSettings,
+  IslandShape,
   MonitorDescriptor,
   OledIdleBehavior,
   SurfaceMaterial,
@@ -58,6 +62,29 @@ const SURFACES: ReadonlyArray<{
     label: "Daylight",
     swatch: "linear-gradient(135deg, #ffffff, #cbd5e1)",
   },
+];
+
+const ISLAND_SHAPES: ReadonlyArray<{ id: IslandShape; label: string }> = [
+  { id: "notch", label: "Notch" },
+  { id: "floatingPill", label: "Floating" },
+  { id: "flushCapsule", label: "Capsule" },
+  { id: "chamfer", label: "Chamfer" },
+  { id: "squircle", label: "Squircle" },
+];
+
+const ANCHOR_POSITIONS: ReadonlyArray<{ id: IslandAnchor; label: string }> = [
+  { id: "left", label: "Left" },
+  { id: "center", label: "Center" },
+  { id: "right", label: "Right" },
+];
+
+const ACCENT_SWATCHES: ReadonlyArray<{ hex: string; name: string }> = [
+  { hex: "#e85d75", name: "Rose" },
+  { hex: "#38bdf8", name: "Sky" },
+  { hex: "#34d399", name: "Emerald" },
+  { hex: "#fbbf24", name: "Amber" },
+  { hex: "#a78bfa", name: "Violet" },
+  { hex: "#fb923c", name: "Sunset" },
 ];
 
 const IDLE_MODES: ReadonlyArray<{ id: OledIdleBehavior; label: string }> = [
@@ -108,6 +135,15 @@ export function SettingsTab({
 }: SettingsTabProps) {
   const [opacityDraft, setOpacityDraft] = useState(settings.glassOpacity);
   const [scaleDraft, setScaleDraft] = useState(settings.scale);
+  const customAccentTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (customAccentTimerRef.current !== null) {
+        window.clearTimeout(customAccentTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     setOpacityDraft(settings.glassOpacity);
@@ -140,7 +176,7 @@ export function SettingsTab({
       >
         <div className="flex items-center justify-between">
           <span className="text-[10.5px] font-bold tracking-[0.07em] text-[var(--island-text-secondary)] uppercase">
-            Surface & OLED Care
+            Appearance & OLED Care
           </span>
           {settings.oledCare.enabled && (
             <span
@@ -153,6 +189,166 @@ export function SettingsTab({
               OLED Safe
             </span>
           )}
+        </div>
+
+        {/* Visual Dynamic Island Shape Picker (5 pure-SVG silhouettes, zero idle overhead) */}
+        <div className="flex flex-col gap-1">
+          <span className="text-[11px] font-medium text-[var(--island-text-secondary)]">
+            Island Shape
+          </span>
+          <div
+            className="grid grid-cols-5 gap-1 rounded-[11px] p-1"
+            style={{ backgroundColor: "var(--island-trough)" }}
+          >
+            {ISLAND_SHAPES.map(({ id, label }) => {
+              const active = settings.shape === id;
+              const hasShoulders = shapeUsesShoulders(id);
+              const previewW = hasShoulders ? 30 : 38;
+              const previewH = 12;
+              const shoulder = hasShoulders ? 5 : 0;
+              const totalW = previewW + shoulder * 2;
+              const d = buildIslandPath(id, previewW, previewH, shoulder, 6);
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => patch({ shape: id })}
+                  className="island-focus-ring flex cursor-pointer flex-col items-center gap-1 rounded-[8px] px-1 py-1.5 transition-all duration-150"
+                  style={{
+                    backgroundColor: active ? "var(--island-surface-active)" : "transparent",
+                    color: active
+                      ? "var(--island-text-primary)"
+                      : "var(--island-text-secondary)",
+                    boxShadow: active
+                      ? "inset 0 0 0 1px var(--island-accent-dynamic)"
+                      : "none",
+                  }}
+                >
+                  <div
+                    className="relative flex h-[17px] w-full items-start justify-center overflow-hidden rounded-[4px]"
+                    style={{
+                      backgroundColor: "var(--island-card-subtle)",
+                      borderTop: "1px solid var(--island-hairline)",
+                    }}
+                  >
+                    <svg
+                      width={totalW}
+                      height={previewH}
+                      viewBox={`0 0 ${totalW} ${previewH}`}
+                      className="block"
+                      style={{
+                        marginTop: id === "floatingPill" ? 2.5 : 0,
+                      }}
+                      aria-hidden="true"
+                    >
+                      <path
+                        d={d}
+                        fill={active ? "var(--island-accent-dynamic)" : "currentColor"}
+                        fillOpacity={active ? 0.92 : 0.65}
+                      />
+                    </svg>
+                  </div>
+                  <span className="text-[9.5px] leading-none font-semibold">{label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Custom Accent Color Override (Auto album sync vs locked hex) */}
+        <div className="flex items-center justify-between gap-1.5">
+          <span className="shrink-0 text-[11.5px] font-medium text-[var(--island-text-primary)]">
+            Accent
+          </span>
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => {
+                if (customAccentTimerRef.current !== null) {
+                  window.clearTimeout(customAccentTimerRef.current);
+                  customAccentTimerRef.current = null;
+                }
+                patch({ accentColor: null });
+              }}
+              className="island-focus-ring cursor-pointer rounded-full px-2 py-0.5 text-[10px] font-semibold transition-colors"
+              style={{
+                backgroundColor:
+                  settings.accentColor === null
+                    ? "var(--island-surface-active)"
+                    : "var(--island-trough)",
+                color:
+                  settings.accentColor === null
+                    ? "var(--island-text-primary)"
+                    : "var(--island-text-secondary)",
+                boxShadow:
+                  settings.accentColor === null
+                    ? "inset 0 0 0 1px var(--island-accent-dynamic)"
+                    : "none",
+              }}
+              title="Match playing track album artwork automatically"
+            >
+              Auto
+            </button>
+            {ACCENT_SWATCHES.map(({ hex, name }) => {
+              const selected = settings.accentColor?.toLowerCase() === hex;
+              return (
+                <button
+                  key={hex}
+                  type="button"
+                  aria-label={`Accent ${name}`}
+                  title={name}
+                  onClick={() => {
+                    if (customAccentTimerRef.current !== null) {
+                      window.clearTimeout(customAccentTimerRef.current);
+                      customAccentTimerRef.current = null;
+                    }
+                    patch({ accentColor: hex });
+                  }}
+                  className="island-focus-ring h-4 w-4 shrink-0 cursor-pointer rounded-full transition-transform hover:scale-110"
+                  style={{
+                    backgroundColor: hex,
+                    boxShadow: selected
+                      ? "0 0 0 2px var(--island-surface), 0 0 0 3.5px var(--island-text-primary)"
+                      : "inset 0 0 0 1px rgba(255,255,255,0.22)",
+                  }}
+                />
+              );
+            })}
+            <label
+              title="Custom hex accent color"
+              className="island-focus-ring relative flex h-4 w-4 shrink-0 cursor-pointer items-center justify-center overflow-hidden rounded-full"
+              style={{
+                background:
+                  settings.accentColor &&
+                  !ACCENT_SWATCHES.some((s) => s.hex === settings.accentColor?.toLowerCase())
+                    ? settings.accentColor
+                    : "conic-gradient(from 0deg, #e85d75, #fbbf24, #34d399, #38bdf8, #a78bfa, #e85d75)",
+                boxShadow:
+                  settings.accentColor &&
+                  !ACCENT_SWATCHES.some((s) => s.hex === settings.accentColor?.toLowerCase())
+                    ? "0 0 0 2px var(--island-surface), 0 0 0 3.5px var(--island-text-primary)"
+                    : "inset 0 0 0 1px rgba(255,255,255,0.28)",
+              }}
+            >
+              <input
+                type="color"
+                aria-label="Custom accent color"
+                value={settings.accentColor ?? "#e85d75"}
+                onChange={(e) => {
+                  const nextHex = e.target.value;
+                  document.documentElement.style.setProperty("--island-accent-dynamic", nextHex);
+                  if (customAccentTimerRef.current !== null) {
+                    window.clearTimeout(customAccentTimerRef.current);
+                  }
+                  customAccentTimerRef.current = window.setTimeout(() => {
+                    customAccentTimerRef.current = null;
+                    patch({ accentColor: nextHex });
+                  }, 120);
+                }}
+                className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+              />
+            </label>
+          </div>
         </div>
 
         {/* Surface Material Picker with live preview swatches */}
@@ -389,6 +585,43 @@ export function SettingsTab({
                 </option>
               ))}
             </select>
+          </div>
+
+          {/* Top-Edge Horizontal Anchor Position (Left / Center / Right) */}
+          <div className="flex items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1.5 text-[12px] font-medium">
+              <MoveHorizontal
+                className="h-3.5 w-3.5 text-[var(--island-text-secondary)]"
+                strokeWidth={1.75}
+              />
+              Position
+            </span>
+            <div
+              className="flex rounded-full p-0.5"
+              style={{ backgroundColor: "var(--island-trough)" }}
+            >
+              {ANCHOR_POSITIONS.map(({ id, label }) => {
+                const active = settings.anchor === id;
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => patch({ anchor: id })}
+                    className="island-focus-ring cursor-pointer rounded-full px-2.5 py-0.5 text-[10.5px] font-semibold transition-colors"
+                    style={{
+                      backgroundColor: active
+                        ? "var(--island-surface-active)"
+                        : "transparent",
+                      color: active
+                        ? "var(--island-text-primary)"
+                        : "var(--island-text-secondary)",
+                    }}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
           {/* Browser Tab Bar Protection */}
@@ -641,7 +874,7 @@ export function SettingsTab({
                 <div className="font-mono-tabular text-[11px] font-semibold text-[var(--island-text-primary)]">
                   {updateInfo?.updateAvailable
                     ? `Update v${updateInfo.latestVersion} ready`
-                    : `v${updateInfo?.currentVersion ?? "1.3.0"} · Up to date`}
+                    : `v${updateInfo?.currentVersion ?? "1.3.1"} · Up to date`}
                 </div>
                 {updateInfo?.updateAvailable && updateInfo.notesSummary && (
                   <div className="truncate text-[10.5px] text-[var(--island-text-muted)]">

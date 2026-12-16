@@ -157,6 +157,7 @@ pub fn run() {
             let overlay = Arc::new(Mutex::new(OverlayState {
                 auto_hide_fullscreen: initial_settings.auto_hide_fullscreen,
                 tab_bar_protection: initial_settings.tab_bar_protection,
+                anchor: initial_settings.anchor,
                 scale: initial_settings.scale,
                 preferred_monitor: initial_settings.preferred_monitor,
                 ..Default::default()

@@ -5,6 +5,7 @@ import type { QuickActionId } from "./components/HomeTab";
 import { LiquidWave } from "./components/LiquidWave";
 import { useNotchSpring } from "./hooks/useNotchSpring";
 import { useOledCare } from "./hooks/useOledCare";
+import { shapeUsesShoulders } from "./lib/notchGeometry";
 import {
   adjustAudioVolume,
   checkForUpdates,
@@ -115,6 +116,7 @@ const CommandBarModal = lazy(() =>
 );
 
 const CANVAS_WIDTH = 840;
+const ANCHOR_EDGE_INSET = 16;
 const HOVER_LEAVE_GRACE_MS = 180;
 
 const COMPACT_IDLE_W = 216;
@@ -364,13 +366,16 @@ export function App() {
     (media.status === "playing" || media.status === "paused") &&
     (media.title.length > 0 || media.artist.length > 0);
 
-  // Keep cover-art dominant accent color across both Playing & Paused sessions.
+  // Custom accent override takes priority; otherwise keep live cover-art accent across Playing & Paused.
   const accentHex = useMemo(() => {
+    if (settings.accentColor) {
+      return settings.accentColor;
+    }
     if (media.accentHex && hasMediaSession) {
       return media.accentHex;
     }
     return effectiveSurface === "frostedLight" ? "#be123c" : "#e85d75";
-  }, [media.accentHex, hasMediaSession, effectiveSurface]);
+  }, [settings.accentColor, media.accentHex, hasMediaSession, effectiveSurface]);
 
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", effectiveTheme);
@@ -717,7 +722,17 @@ export function App() {
   );
 
   const scale = settings.scale;
-  const targetShoulder = isTabDodged ? 5 : isStealthCollapsed ? 6 : expanded ? 18 : 13;
+  const isFloatingPill = settings.shape === "floatingPill";
+  const topOffset = isFloatingPill ? (isTucked ? 3 : 8) : 0;
+  const targetShoulder = shapeUsesShoulders(settings.shape)
+    ? isTabDodged
+      ? 5
+      : isStealthCollapsed
+        ? 6
+        : expanded
+          ? 18
+          : 13
+    : 0;
   const targetBottom = isTabDodged ? 3 : isStealthCollapsed ? 4 : expanded ? 24 : 18;
   const compactBaseW = hasHighPriorityActivity
     ? COMPACT_ACTIVE_W
@@ -744,28 +759,48 @@ export function App() {
     !isTucked;
   const waveH = waveActive ? (expanded ? 14 : 10) : 0;
 
-  // Report live target hit-test region to Win32 overlay worker.
+  // Report live target hit-test region to Win32 overlay worker (aligned with horizontal anchor
+  // and keeping `y = 0` active above detached floating pills so top-edge wake has zero dead zone).
   useEffect(() => {
     const totalW = Math.round(targetBodyW + targetShoulder * 2);
-    const x = (CANVAS_WIDTH - totalW) * 0.5;
+    const x =
+      settings.anchor === "left"
+        ? ANCHOR_EDGE_INSET
+        : settings.anchor === "right"
+          ? Math.max(0, CANVAS_WIDTH - totalW - ANCHOR_EDGE_INSET)
+          : (CANVAS_WIDTH - totalW) * 0.5;
+    const bodyHitH = isTabDodged
+      ? DODGE_H
+      : Math.max(
+          isStealthCollapsed ? 22 : Math.round(targetBodyH),
+          Math.round(targetBodyH) + waveH
+        );
     setHitRegion({
       x,
       y: 0,
       width: totalW,
-      height: isTabDodged
-        ? DODGE_H
-        : Math.max(
-            isStealthCollapsed ? 22 : Math.round(targetBodyH),
-            Math.round(targetBodyH) + waveH
-          ),
+      height: bodyHitH + topOffset,
     });
-  }, [targetBodyW, targetBodyH, targetShoulder, waveH, isStealthCollapsed, isTabDodged]);
+  }, [
+    targetBodyW,
+    targetBodyH,
+    targetShoulder,
+    waveH,
+    topOffset,
+    settings.anchor,
+    isStealthCollapsed,
+    isTabDodged,
+  ]);
 
   const handleCollapsedSettled = useCallback(() => {
     setRenderExpandedLayer(false);
   }, []);
 
+  const isGlassSurface = effectiveSurface !== "oledBlack";
+
   const { refs, renderW, renderH, initialTotalW, initialPath } = useNotchSpring({
+    shape: settings.shape,
+    isGlassSurface,
     initialWidth: COMPACT_IDLE_W,
     initialHeight: COMPACT_H,
     targetBodyW,
@@ -777,8 +812,7 @@ export function App() {
     onCollapsedSettled: handleCollapsedSettled,
   });
 
-  const isGlassSurface = effectiveSurface !== "oledBlack";
-  const showCollapsedRim = !settings.oledCare.enabled || expanded || isGlassSurface;
+  const showCollapsedRim = !settings.oledCare.enabled || expanded || isGlassSurface || isFloatingPill;
   const showShellShadow = !isTucked && !isOledDimmed && (expanded || isGlassSurface);
 
   const handleSettingsChange = useCallback((next: IslandSettings) => {
@@ -982,8 +1016,21 @@ export function App() {
         onMouseLeave: () => setHovered(false),
       };
 
+  const anchorAlignClass =
+    settings.anchor === "left"
+      ? "justify-start pl-4"
+      : settings.anchor === "right"
+        ? "justify-end pr-4"
+        : "justify-center";
+
   return (
-    <div className="flex h-full w-full items-start justify-center bg-transparent">
+    <div
+      className={`flex h-full w-full items-start bg-transparent ${anchorAlignClass}`}
+      style={{
+        paddingTop: topOffset,
+        transition: "padding-top 220ms cubic-bezier(0.22, 1, 0.36, 1)",
+      }}
+    >
       <div
         ref={refs.shellRef}
         {...browserDevProps}
@@ -1009,7 +1056,7 @@ export function App() {
             : "none",
         }}
       >
-        {/* Dynamic Zero-Rerender Concave Notch SVG Silhouette with Static Glass Micro-Grain */}
+        {/* Dynamic Zero-Rerender SVG Silhouette (mounts Glass grain/specular layers only when needed) */}
         <svg
           ref={refs.svgRef}
           width={initialTotalW}
@@ -1018,22 +1065,24 @@ export function App() {
           className="pointer-events-none absolute top-0 left-0 block"
           aria-hidden="true"
         >
-          <defs>
-            <linearGradient id="glassSpecular" x1="0%" y1="0%" x2="0%" y2="100%">
-              <stop offset="0%" stopColor="var(--island-shell-specular)" />
-              <stop offset="42%" stopColor="transparent" />
-              <stop offset="100%" stopColor="var(--island-shell-rim)" />
-            </linearGradient>
-            {/* Zero-GPU-filter static frosted micro-grain texture (24x24 tiled dots) */}
-            <pattern id="glassGrain" width="24" height="24" patternUnits="userSpaceOnUse">
-              <circle cx="3" cy="5" r="0.65" fill="var(--island-shell-specular)" opacity="0.32" />
-              <circle cx="14" cy="3" r="0.55" fill="var(--island-shell-rim)" opacity="0.24" />
-              <circle cx="9" cy="15" r="0.6" fill="var(--island-shell-specular)" opacity="0.28" />
-              <circle cx="20" cy="12" r="0.5" fill="var(--island-shell-rim)" opacity="0.22" />
-              <circle cx="17" cy="21" r="0.65" fill="var(--island-shell-specular)" opacity="0.26" />
-              <circle cx="5" cy="20" r="0.5" fill="var(--island-shell-rim)" opacity="0.2" />
-            </pattern>
-          </defs>
+          {isGlassSurface && (
+            <defs>
+              <linearGradient id="glassSpecular" x1="0%" y1="0%" x2="0%" y2="100%">
+                <stop offset="0%" stopColor="var(--island-shell-specular)" />
+                <stop offset="42%" stopColor="transparent" />
+                <stop offset="100%" stopColor="var(--island-shell-rim)" />
+              </linearGradient>
+              {/* Zero-GPU-filter static frosted micro-grain texture (24x24 tiled dots) */}
+              <pattern id="glassGrain" width="24" height="24" patternUnits="userSpaceOnUse">
+                <circle cx="3" cy="5" r="0.65" fill="var(--island-shell-specular)" opacity="0.32" />
+                <circle cx="14" cy="3" r="0.55" fill="var(--island-shell-rim)" opacity="0.24" />
+                <circle cx="9" cy="15" r="0.6" fill="var(--island-shell-specular)" opacity="0.28" />
+                <circle cx="20" cy="12" r="0.5" fill="var(--island-shell-rim)" opacity="0.22" />
+                <circle cx="17" cy="21" r="0.65" fill="var(--island-shell-specular)" opacity="0.26" />
+                <circle cx="5" cy="20" r="0.5" fill="var(--island-shell-rim)" opacity="0.2" />
+              </pattern>
+            </defs>
+          )}
           <path
             ref={refs.fillPathRef}
             d={initialPath}
@@ -1041,27 +1090,39 @@ export function App() {
             fillOpacity={isGlassSurface && isOledDimmed && !isTucked ? 0.65 : 1}
             style={{ transition: "fill-opacity 500ms ease-out" }}
           />
-          <path
-            ref={refs.grainPathRef}
-            d={initialPath}
-            fill="url(#glassGrain)"
-            opacity={isGlassSurface && !isTucked ? (isOledDimmed ? 0.22 : 0.55) : 0}
-            style={{ transition: "opacity 500ms ease-out" }}
-          />
-          <path
-            ref={refs.specPathRef}
-            d={initialPath}
-            fill="url(#glassSpecular)"
-            opacity={isGlassSurface && !isTucked ? (isOledDimmed ? 0.16 : 0.44) : 0}
-            style={{ transition: "opacity 500ms ease-out" }}
-          />
+          {isGlassSurface && (
+            <>
+              <path
+                ref={refs.grainPathRef}
+                d={initialPath}
+                fill="url(#glassGrain)"
+                opacity={!isTucked ? (isOledDimmed ? 0.22 : 0.55) : 0}
+                style={{ transition: "opacity 500ms ease-out" }}
+              />
+              <path
+                ref={refs.specPathRef}
+                d={initialPath}
+                fill="url(#glassSpecular)"
+                opacity={!isTucked ? (isOledDimmed ? 0.16 : 0.44) : 0}
+                style={{ transition: "opacity 500ms ease-out" }}
+              />
+            </>
+          )}
           <path
             ref={refs.rimPathRef}
             d={initialPath}
             fill="none"
             stroke="var(--island-shell-rim)"
             strokeWidth="1"
-            opacity={showCollapsedRim && !isTucked ? (isOledDimmed ? 0.32 : 1) : 0}
+            opacity={
+              showCollapsedRim && !isTucked
+                ? isOledDimmed
+                  ? 0.22
+                  : isFloatingPill && !isGlassSurface && !expanded
+                    ? 0.65
+                    : 1
+                : 0
+            }
             style={{ transition: "opacity 500ms ease-out" }}
           />
         </svg>
