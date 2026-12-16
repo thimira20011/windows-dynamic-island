@@ -9,8 +9,11 @@ use crate::http::shared_http_client;
 
 const REPO_OWNER: &str = "thimira20011";
 const REPO_NAME: &str = "windows-dynamic-island";
+const ALLOWED_RELEASE_TAG_PREFIX: &str =
+    "https://github.com/thimira20011/windows-dynamic-island/releases/tag/";
 const ALLOWED_DOWNLOAD_PREFIX: &str =
     "https://github.com/thimira20011/windows-dynamic-island/releases/download/";
+const MAX_MANIFEST_BYTES: usize = 64 * 1024;
 
 /// How this copy of Windows Dynamic Island is installed on the host machine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -90,6 +93,45 @@ pub fn is_official_release_download_url(url: &str) -> bool {
         && !trimmed.chars().any(char::is_control)
 }
 
+/// Extracts a validated semver release tag from an official GitHub `/releases/tag/<tag>` redirect URL.
+#[must_use]
+pub fn extract_tag_from_release_url(url: &str) -> Option<String> {
+    let trimmed = url.trim();
+    let tail = trimmed.strip_prefix(ALLOWED_RELEASE_TAG_PREFIX)?;
+    let tag = tail.split(['/', '?', '#']).next()?.trim();
+    if tag.is_empty()
+        || tag.contains("..")
+        || tag.chars().any(char::is_control)
+        || parse_semver(tag).is_none()
+    {
+        return None;
+    }
+    Some(tag.to_owned())
+}
+
+fn parse_sha256_line(raw_line: &str) -> Option<(String, String)> {
+    let line = raw_line.trim();
+    if line.is_empty() || line.starts_with('#') {
+        return None;
+    }
+    let mut parts = line.split_whitespace();
+    let hash = parts.next()?;
+    if hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let rest = line[hash.len()..].trim_start();
+    let file = rest.strip_prefix('*').unwrap_or(rest).trim();
+    if file.is_empty()
+        || file.contains("..")
+        || file.contains('/')
+        || file.contains('\\')
+        || file.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
+        return None;
+    }
+    Some((hash.to_ascii_lowercase(), file.to_owned()))
+}
+
 /// Parses a standard `SHA256SUMS.txt` file and returns the expected lowercase 64-char hex digest
 /// for `asset_name`, if present and well-formed.
 #[must_use]
@@ -100,19 +142,86 @@ pub fn parse_sha256_sums(text: &str, asset_name: &str) -> Option<String> {
     }
     let clean_text = text.strip_prefix('\u{feff}').unwrap_or(text);
     for raw_line in clean_text.lines() {
-        let line = raw_line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let mut parts = line.split_whitespace();
-        let hash = parts.next()?;
-        let rest = line[hash.len()..].trim_start();
-        let file = rest.strip_prefix('*').unwrap_or(rest).trim();
-        if file == target && hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return Some(hash.to_ascii_lowercase());
+        if let Some((hash, file)) = parse_sha256_line(raw_line)
+            && file == target
+        {
+            return Some(hash);
         }
     }
     None
+}
+
+/// Extracts all validated asset filenames listed inside an official `SHA256SUMS.txt` manifest.
+#[must_use]
+pub fn parse_sha256_manifest_files(text: &str) -> Vec<String> {
+    let clean_text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let mut files = Vec::new();
+    for raw_line in clean_text.lines() {
+        if let Some((_hash, file)) = parse_sha256_line(raw_line)
+            && !files.contains(&file)
+        {
+            files.push(file);
+        }
+    }
+    files
+}
+
+/// Builds an [`UpdateInfo`] directly from a redirected release tag and optional `SHA256SUMS.txt`
+/// manifest body (bypassing GitHub's 60 req/hr unauthenticated REST API quota completely).
+#[must_use]
+pub fn build_update_info_from_manifest(
+    tag: &str,
+    sums_text: Option<&str>,
+    current_version: &str,
+    install_kind: InstallKind,
+) -> UpdateInfo {
+    let clean_tag = tag.trim();
+    let latest_clean = clean_tag.trim_start_matches(['v', 'V']).to_owned();
+    let update_available = is_newer_semver(current_version, &latest_clean);
+    let release_url = format!("{ALLOWED_RELEASE_TAG_PREFIX}{clean_tag}");
+
+    let (asset_name, download_url, sha256_url, is_installer) = if let Some(manifest) = sums_text {
+        let assets: Vec<GhAsset> = parse_sha256_manifest_files(manifest)
+            .into_iter()
+            .map(|name| GhAsset {
+                browser_download_url: format!("{ALLOWED_DOWNLOAD_PREFIX}{clean_tag}/{name}"),
+                name,
+            })
+            .collect();
+        let chosen = select_release_asset(&assets, install_kind);
+        let sums_candidate = format!("{ALLOWED_DOWNLOAD_PREFIX}{clean_tag}/SHA256SUMS.txt");
+        let valid_sums = if is_official_release_download_url(&sums_candidate) {
+            Some(sums_candidate)
+        } else {
+            None
+        };
+        match chosen {
+            Some((name, url, installer)) => (Some(name), Some(url), valid_sums, installer),
+            None => (None, None, valid_sums, false),
+        }
+    } else {
+        (None, None, None, false)
+    };
+
+    let notes_summary = if update_available && download_url.is_some() {
+        "SHA-256 verified Windows update ready".to_owned()
+    } else {
+        String::new()
+    };
+
+    UpdateInfo {
+        current_version: current_version.trim_start_matches(['v', 'V']).to_owned(),
+        latest_version: latest_clean,
+        update_available,
+        install_kind,
+        release_url,
+        asset_name,
+        download_url,
+        sha256_url,
+        is_installer,
+        notes_summary,
+        published_at: String::new(),
+    }
 }
 
 #[derive(Deserialize)]
@@ -130,19 +239,102 @@ struct GhAsset {
     browser_download_url: String,
 }
 
-/// Checks GitHub Releases API for the newest published version of Windows Dynamic Island,
+/// Checks GitHub Releases for the newest published version of Windows Dynamic Island,
 /// matching the exact release artifact for `install_kind` (`.msi`, `*-setup.exe`, or portable `.exe`).
+///
+/// Primary path uses `HEAD /releases/latest` (redirected tag) + `SHA256SUMS.txt` on GitHub's
+/// download CDN so update checks NEVER consume GitHub's 60 req/hr unauthenticated `api.github.com`
+/// IP rate limit (HTTP 403). Falls back to the GitHub REST API only if the web redirect fails.
 ///
 /// # Errors
 ///
-/// Returns [`IslandError::Network`] if GitHub API is unreachable or returns an error status.
+/// Returns [`IslandError::Network`] if both GitHub Releases web redirect and API fallback fail.
 pub async fn check_latest_release(
     current_version: &str,
     install_kind: InstallKind,
 ) -> Result<UpdateInfo> {
-    let api_url = format!("https://api.github.com/repos/{REPO_OWNER}/{REPO_NAME}/releases/latest");
     let client = shared_http_client()?;
 
+    match check_latest_via_web_redirect(client, current_version, install_kind).await {
+        Ok(info) => Ok(info),
+        Err(_) => check_latest_via_api(client, current_version, install_kind).await,
+    }
+}
+
+async fn check_latest_via_web_redirect(
+    client: &reqwest::Client,
+    current_version: &str,
+    install_kind: InstallKind,
+) -> Result<UpdateInfo> {
+    let latest_url = format!("https://github.com/{REPO_OWNER}/{REPO_NAME}/releases/latest");
+    let resp = client
+        .head(&latest_url)
+        .timeout(Duration::from_secs(12))
+        .send()
+        .await
+        .map_err(|e| IslandError::Network(format!("Update check failed: {e}")))?;
+
+    if !resp.status().is_success() {
+        return Err(IslandError::Network(format!(
+            "GitHub Releases redirect returned HTTP {}",
+            resp.status()
+        )));
+    }
+
+    let tag = extract_tag_from_release_url(resp.url().as_str()).ok_or_else(|| {
+        IslandError::Network("Unable to determine latest release tag from GitHub redirect".into())
+    })?;
+
+    // Fast path: already up to date — finish after a single zero-body HEAD request.
+    if !is_newer_semver(current_version, &tag) {
+        return Ok(build_update_info_from_manifest(
+            &tag,
+            None,
+            current_version,
+            install_kind,
+        ));
+    }
+
+    // Newer release available: fetch official SHA256SUMS.txt manifest from GitHub's download CDN.
+    let sums_url = format!("{ALLOWED_DOWNLOAD_PREFIX}{tag}/SHA256SUMS.txt");
+    if is_official_release_download_url(&sums_url)
+        && let Ok(sums_resp) = client
+            .get(&sums_url)
+            .timeout(Duration::from_secs(12))
+            .send()
+            .await
+        && sums_resp.status().is_success()
+        && let Ok(bytes) = sums_resp.bytes().await
+        && bytes.len() <= MAX_MANIFEST_BYTES
+    {
+        let text = String::from_utf8_lossy(&bytes);
+        let info =
+            build_update_info_from_manifest(&tag, Some(&text), current_version, install_kind);
+        if info.download_url.is_some() {
+            return Ok(info);
+        }
+    }
+
+    // Release tag exists, but SHA256SUMS.txt or matching artifact isn't published yet;
+    // try API once for richer metadata, otherwise gracefully report update pending without 403 error.
+    if let Ok(api_info) = check_latest_via_api(client, current_version, install_kind).await {
+        return Ok(api_info);
+    }
+
+    Ok(build_update_info_from_manifest(
+        &tag,
+        None,
+        current_version,
+        install_kind,
+    ))
+}
+
+async fn check_latest_via_api(
+    client: &reqwest::Client,
+    current_version: &str,
+    install_kind: InstallKind,
+) -> Result<UpdateInfo> {
+    let api_url = format!("https://api.github.com/repos/{REPO_OWNER}/{REPO_NAME}/releases/latest");
     let resp = client
         .get(&api_url)
         .timeout(Duration::from_secs(12))
@@ -150,6 +342,13 @@ pub async fn check_latest_release(
         .send()
         .await
         .map_err(|e| IslandError::Network(format!("Update check failed: {e}")))?;
+
+    if resp.status().as_u16() == 403 || resp.status().as_u16() == 429 {
+        return Err(IslandError::Network(
+            "GitHub rate limit reached — click Release to download directly or retry shortly"
+                .into(),
+        ));
+    }
 
     if !resp.status().is_success() {
         return Err(IslandError::Network(format!(
@@ -409,5 +608,106 @@ mod tests {
         );
         assert_eq!(parse_sha256_sums(&sums, "bad.exe"), None);
         assert_eq!(parse_sha256_sums(&sums, "missing.exe"), None);
+    }
+
+    #[test]
+    fn extracts_semver_tag_from_official_release_redirect_url_only() {
+        assert_eq!(
+            extract_tag_from_release_url(
+                "https://github.com/thimira20011/windows-dynamic-island/releases/tag/v1.3.2"
+            ),
+            Some("v1.3.2".to_owned())
+        );
+        assert_eq!(
+            extract_tag_from_release_url(
+                "https://github.com/thimira20011/windows-dynamic-island/releases/tag/v1.3.2?utm=test"
+            ),
+            Some("v1.3.2".to_owned())
+        );
+        assert_eq!(
+            extract_tag_from_release_url(
+                "https://github.com/thimira20011/windows-dynamic-island/releases/latest"
+            ),
+            None
+        );
+        assert_eq!(
+            extract_tag_from_release_url(
+                "https://evil.example/thimira20011/windows-dynamic-island/releases/tag/v1.3.2"
+            ),
+            None
+        );
+        assert_eq!(
+            extract_tag_from_release_url(
+                "https://github.com/thimira20011/windows-dynamic-island/releases/tag/not-a-version"
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn builds_update_info_from_sha256_manifest_for_all_install_kinds() {
+        let h1 = "1".repeat(64);
+        let h2 = "2".repeat(64);
+        let h3 = "3".repeat(64);
+        let manifest = format!(
+            "\u{feff}{h1}  windows-dynamic-island-v1.3.2-windows-x64.exe\r\n\
+             {h2}  windows-dynamic-island-v1.3.2-x64-setup.exe\r\n\
+             {h3}  windows-dynamic-island-v1.3.2-x64.msi\r\n\
+             {h1}  ../traversal.exe\r\n"
+        );
+
+        let msi = build_update_info_from_manifest(
+            "v1.3.2",
+            Some(&manifest),
+            "1.3.0",
+            InstallKind::MachineMsi,
+        );
+        assert!(msi.update_available);
+        assert!(msi.is_installer);
+        assert_eq!(
+            msi.asset_name.as_deref(),
+            Some("windows-dynamic-island-v1.3.2-x64.msi")
+        );
+        assert_eq!(
+            msi.download_url.as_deref(),
+            Some(
+                "https://github.com/thimira20011/windows-dynamic-island/releases/download/v1.3.2/windows-dynamic-island-v1.3.2-x64.msi"
+            )
+        );
+        assert_eq!(
+            msi.sha256_url.as_deref(),
+            Some(
+                "https://github.com/thimira20011/windows-dynamic-island/releases/download/v1.3.2/SHA256SUMS.txt"
+            )
+        );
+
+        let nsis = build_update_info_from_manifest(
+            "v1.3.2",
+            Some(&manifest),
+            "1.3.0",
+            InstallKind::UserNsis,
+        );
+        assert!(nsis.is_installer);
+        assert_eq!(
+            nsis.asset_name.as_deref(),
+            Some("windows-dynamic-island-v1.3.2-x64-setup.exe")
+        );
+
+        let portable = build_update_info_from_manifest(
+            "v1.3.2",
+            Some(&manifest),
+            "1.3.0",
+            InstallKind::Portable,
+        );
+        assert!(!portable.is_installer);
+        assert_eq!(
+            portable.asset_name.as_deref(),
+            Some("windows-dynamic-island-v1.3.2-windows-x64.exe")
+        );
+
+        let up_to_date =
+            build_update_info_from_manifest("v1.3.2", None, "1.3.2", InstallKind::Portable);
+        assert!(!up_to_date.update_available);
+        assert!(up_to_date.download_url.is_none());
     }
 }
