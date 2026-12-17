@@ -2,25 +2,34 @@ import {
   Activity as ActivityIcon,
   ArrowDown,
   ArrowUp,
+  Check,
   ChevronDown,
   Crop,
   Disc3,
   Eraser,
+  Lock,
   Mic,
   MicOff,
   Monitor,
+  Moon,
+  MoonStar,
   Music2,
   Pause,
+  Pencil,
   Pipette,
   Play,
   Plus,
   QrCode,
+  RotateCcw,
   ScanText,
   Search,
+  Settings,
   SkipBack,
   SkipForward,
   SlidersHorizontal,
   Square,
+  Sun,
+  Timer,
   Video,
   Volume2,
   VolumeX,
@@ -31,13 +40,15 @@ import {
   setAppSessionVolume,
   toggleAppSessionMute,
 } from "../lib/bridge";
-import type {
-  AppAudioSession,
-  AudioState,
-  MediaCommand,
-  MediaSnapshot,
-  PinnedApp,
-  SystemTelemetry,
+import {
+  DEFAULT_HOME_TILES,
+  type AppAudioSession,
+  type AudioState,
+  type HomeTileId,
+  type MediaCommand,
+  type MediaSnapshot,
+  type PinnedApp,
+  type SystemTelemetry,
 } from "../types";
 import { FluidSlider } from "./FluidSlider";
 import { NetworkSparkline } from "./NetworkSparkline";
@@ -50,6 +61,9 @@ interface HomeTabProps {
   netDownHistory: readonly number[];
   netUpHistory: readonly number[];
   pinnedApps: PinnedApp[];
+  homeTiles: readonly HomeTileId[];
+  isWindowsDark: boolean;
+  stopwatchRunning: boolean;
   accentHex: string;
   livePositionSecs: number;
   activeLyric: string | null;
@@ -61,27 +75,23 @@ interface HomeTabProps {
   onToggleMicMute: () => void;
   onSelectAudioDevice: (id: string) => void;
   onQuickAction: (actionId: QuickActionId) => void;
+  onUpdateHomeTiles: (nextTiles: HomeTileId[]) => void;
   onPinApp: () => void;
   onLaunchApp: (id: number) => void;
   onRemoveApp: (id: number) => void;
+  onReorderApps: (orderedIds: number[]) => void;
 }
 
-export type QuickActionId =
-  | "area"
-  | "fullscreen"
-  | "ocr"
-  | "qr"
-  | "color"
-  | "plain"
-  | "record"
-  | "command";
+export type QuickActionId = HomeTileId;
 
-const QUICK_ACTIONS: ReadonlyArray<{
-  id: QuickActionId;
+interface TileMeta {
+  id: HomeTileId;
   label: string;
   Icon: typeof Crop;
   tint: string;
-}> = [
+}
+
+const ALL_HOME_TILES: ReadonlyArray<TileMeta> = [
   { id: "area", label: "Area", Icon: Crop, tint: "var(--island-accent-sky)" },
   { id: "fullscreen", label: "Full screen", Icon: Monitor, tint: "var(--island-accent-indigo)" },
   { id: "ocr", label: "Screen text", Icon: ScanText, tint: "var(--island-accent-violet)" },
@@ -90,7 +100,21 @@ const QUICK_ACTIONS: ReadonlyArray<{
   { id: "plain", label: "Plain text", Icon: Eraser, tint: "var(--island-accent-amber)" },
   { id: "record", label: "Record screen", Icon: Video, tint: "var(--island-accent-rose)" },
   { id: "command", label: "Command", Icon: Search, tint: "var(--island-accent-cyan)" },
+  { id: "micMute", label: "Mic mute", Icon: MicOff, tint: "var(--island-accent-rose)" },
+  { id: "lockPc", label: "Lock PC", Icon: Lock, tint: "var(--island-accent-amber)" },
+  { id: "sleepPc", label: "Sleep", Icon: MoonStar, tint: "var(--island-accent-indigo)" },
+  { id: "darkMode", label: "Dark mode", Icon: Moon, tint: "var(--island-accent-violet)" },
+  { id: "stopwatch", label: "Stopwatch", Icon: Timer, tint: "var(--island-accent-cyan)" },
+  { id: "settings", label: "Settings", Icon: Settings, tint: "var(--island-accent-emerald)" },
 ];
+
+const TILE_MAP: Record<HomeTileId, TileMeta> = ALL_HOME_TILES.reduce(
+  (acc, item) => {
+    acc[item.id] = item;
+    return acc;
+  },
+  {} as Record<HomeTileId, TileMeta>
+);
 
 function formatClock(secs: number): string {
   const safe = Math.max(0, Math.floor(secs));
@@ -121,6 +145,9 @@ export function HomeTab({
   netDownHistory,
   netUpHistory,
   pinnedApps,
+  homeTiles,
+  isWindowsDark,
+  stopwatchRunning,
   accentHex,
   livePositionSecs,
   activeLyric,
@@ -132,15 +159,53 @@ export function HomeTab({
   onToggleMicMute,
   onSelectAudioDevice,
   onQuickAction,
+  onUpdateHomeTiles,
   onPinApp,
   onLaunchApp,
   onRemoveApp,
+  onReorderApps,
 }: HomeTabProps) {
   const [deviceMenuOpen, setDeviceMenuOpen] = useState(false);
   const [mixerOpen, setMixerOpen] = useState(false);
   const [appSessions, setAppSessions] = useState<AppAudioSession[]>([]);
   const [loadingMixer, setLoadingMixer] = useState(false);
   const [peekTelemetry, setPeekTelemetry] = useState(false);
+  const [editingSlot, setEditingSlot] = useState<number | null>(null);
+  const [dragAppId, setDragAppId] = useState<number | null>(null);
+  const [dropAppId, setDropAppId] = useState<number | null>(null);
+
+  const visibleTiles: HomeTileId[] =
+    homeTiles.length === 8 ? [...homeTiles] : [...DEFAULT_HOME_TILES];
+
+  const assignTileAtSlot = (slotIdx: number, nextTile: HomeTileId) => {
+    const updated = [...visibleTiles];
+    const existingIdx = updated.indexOf(nextTile);
+    if (existingIdx !== -1 && existingIdx !== slotIdx) {
+      // Swap cleanly when choosing a tile already present in another slot.
+      updated[existingIdx] = updated[slotIdx];
+    }
+    updated[slotIdx] = nextTile;
+    onUpdateHomeTiles(updated);
+    setEditingSlot(null);
+  };
+
+  const handleDockDrop = (targetAppId: number) => {
+    if (dragAppId === null || dragAppId === targetAppId) {
+      setDragAppId(null);
+      setDropAppId(null);
+      return;
+    }
+    const ids = pinnedApps.map((a) => a.id);
+    const fromIdx = ids.indexOf(dragAppId);
+    const toIdx = ids.indexOf(targetAppId);
+    if (fromIdx !== -1 && toIdx !== -1) {
+      const [moved] = ids.splice(fromIdx, 1);
+      ids.splice(toIdx, 0, moved);
+      onReorderApps(ids);
+    }
+    setDragAppId(null);
+    setDropAppId(null);
+  };
 
   const toggleMixer = () => {
     setDeviceMenuOpen(false);
@@ -635,57 +700,164 @@ export function HomeTab({
           </div>
         </div>
 
-        {/* Right column: Symmetrical 2x4 Tactile Quick Action Grid */}
-        <div className="grid min-w-0 grid-cols-2 gap-2">
-          {QUICK_ACTIONS.map(({ id, label, Icon, tint }) => {
-            const activeRecord = id === "record" && isRecording;
-            return (
-              <button
-                key={id}
-                type="button"
-                onClick={() => onQuickAction(id)}
-                className="island-focus-ring group flex h-[48px] cursor-pointer items-center gap-2 rounded-[13px] px-2 text-left transition-all duration-150 hover:-translate-y-[0.5px] hover:bg-[var(--island-surface-hover)] active:scale-[0.97]"
-                style={{
-                  backgroundColor: activeRecord
-                    ? "var(--island-badge-danger-bg)"
-                    : "var(--island-surface)",
-                  border: activeRecord
-                    ? "1px solid var(--island-badge-danger-border)"
-                    : "1px solid var(--island-hairline)",
-                  boxShadow: "inset 0 1px 0 var(--island-inset-rim)",
-                }}
-              >
-                <span
-                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[8px] transition-transform duration-150 group-hover:scale-105"
+        {/* Right column: Customizable 2x4 Tactile Quick Action Grid */}
+        <div className="relative min-w-0">
+          <div className="grid min-w-0 grid-cols-2 gap-2">
+            {visibleTiles.map((id, slotIdx) => {
+              const meta = TILE_MAP[id] ?? TILE_MAP.area;
+              const activeRecord = id === "record" && isRecording;
+              const activeMicMuted = id === "micMute" && audio.micMuted;
+              const activeStopwatch = id === "stopwatch" && stopwatchRunning;
+              const TileIcon =
+                id === "micMute"
+                  ? audio.micMuted
+                    ? MicOff
+                    : Mic
+                  : id === "darkMode"
+                    ? isWindowsDark
+                      ? Sun
+                      : Moon
+                    : meta.Icon;
+              const label = activeRecord
+                ? "Stop rec"
+                : activeMicMuted
+                  ? "Unmute mic"
+                  : id === "darkMode"
+                    ? isWindowsDark
+                      ? "Light mode"
+                      : "Dark mode"
+                    : meta.label;
+              const isDangerActive = activeRecord || activeMicMuted;
+
+              return (
+                <button
+                  key={`${slotIdx}-${id}`}
+                  type="button"
+                  onClick={() => onQuickAction(id)}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    setEditingSlot(slotIdx);
+                  }}
+                  title={`${label} (Right-click to swap tile)`}
+                  className="island-focus-ring group flex h-[48px] cursor-pointer items-center gap-2 rounded-[13px] px-2 text-left transition-all duration-150 hover:-translate-y-[0.5px] hover:bg-[var(--island-surface-hover)] active:scale-[0.97]"
                   style={{
-                    backgroundColor: activeRecord
+                    backgroundColor: isDangerActive
                       ? "var(--island-badge-danger-bg)"
-                      : `color-mix(in srgb, ${tint} 15%, transparent)`,
-                    color: activeRecord ? "var(--island-danger)" : tint,
+                      : activeStopwatch
+                        ? "var(--island-badge-info-bg)"
+                        : "var(--island-surface)",
+                    border: isDangerActive
+                      ? "1px solid var(--island-badge-danger-border)"
+                      : activeStopwatch
+                        ? "1px solid var(--island-badge-info-border)"
+                        : "1px solid var(--island-hairline)",
+                    boxShadow: "inset 0 1px 0 var(--island-inset-rim)",
                   }}
                 >
-                  {activeRecord ? (
-                    <Square className="h-[13px] w-[13px] fill-current" strokeWidth={2} />
-                  ) : (
-                    <Icon className="h-[14px] w-[14px]" strokeWidth={1.85} />
-                  )}
-                </span>
-                <span className="min-w-0 flex-1 truncate text-[11.5px] font-medium text-[var(--island-text-primary)]">
-                  {activeRecord ? "Stop rec" : label}
-                </span>
-                {activeRecord && (
                   <span
-                    className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full"
-                    style={{ backgroundColor: "var(--island-danger)" }}
-                  />
-                )}
-              </button>
-            );
-          })}
+                    className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[8px] transition-transform duration-150 group-hover:scale-105"
+                    style={{
+                      backgroundColor: isDangerActive
+                        ? "var(--island-badge-danger-bg)"
+                        : `color-mix(in srgb, ${meta.tint} 15%, transparent)`,
+                      color: isDangerActive ? "var(--island-danger)" : meta.tint,
+                    }}
+                  >
+                    {activeRecord ? (
+                      <Square className="h-[13px] w-[13px] fill-current" strokeWidth={2} />
+                    ) : (
+                      <TileIcon className="h-[14px] w-[14px]" strokeWidth={1.85} />
+                    )}
+                  </span>
+                  <span className="min-w-0 flex-1 truncate text-[11.5px] font-medium text-[var(--island-text-primary)]">
+                    {label}
+                  </span>
+                  {(activeRecord || activeStopwatch) && (
+                    <span
+                      className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full"
+                      style={{
+                        backgroundColor: activeRecord
+                          ? "var(--island-danger)"
+                          : "var(--island-accent-cyan)",
+                      }}
+                    />
+                  )}
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Inline 2x4 Slot Customizer Overlay (0 idle DOM when closed) */}
+          {editingSlot !== null && (
+            <div
+              className="tab-enter absolute inset-0 z-30 flex flex-col justify-between rounded-[14px] p-2.5 shadow-2xl"
+              style={{
+                backgroundColor: "var(--island-popover)",
+                border: "1px solid var(--island-hairline)",
+              }}
+            >
+              <div className="flex items-center justify-between gap-1.5">
+                <span className="text-[10.5px] font-bold tracking-[0.06em] text-[var(--island-text-secondary)] uppercase">
+                  Slot {editingSlot + 1} · Pick Tile
+                </span>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onUpdateHomeTiles([...DEFAULT_HOME_TILES]);
+                      setEditingSlot(null);
+                    }}
+                    className="island-focus-ring inline-flex cursor-pointer items-center gap-0.5 rounded-md px-1.5 py-0.5 text-[10px] font-semibold text-[var(--island-text-secondary)] hover:bg-[var(--island-surface-hover)] hover:text-[var(--island-text-primary)]"
+                    title="Reset all 8 tiles to defaults"
+                  >
+                    <RotateCcw className="h-2.5 w-2.5" />
+                    Reset
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setEditingSlot(null)}
+                    className="island-focus-ring inline-flex cursor-pointer items-center gap-0.5 rounded-md px-1.5 py-0.5 text-[10px] font-semibold text-[var(--island-text-primary)]"
+                    style={{ backgroundColor: "var(--island-surface-active)" }}
+                  >
+                    <Check className="h-2.5 w-2.5" />
+                    Done
+                  </button>
+                </div>
+              </div>
+
+              <div className="island-scroll mt-1.5 grid flex-1 grid-cols-2 gap-1 overflow-y-auto pr-0.5">
+                {ALL_HOME_TILES.map(({ id, label, Icon, tint }) => {
+                  const isCurrent = visibleTiles[editingSlot] === id;
+                  const alreadyInGrid = visibleTiles.includes(id);
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => assignTileAtSlot(editingSlot, id)}
+                      className="island-focus-ring flex cursor-pointer items-center gap-1.5 rounded-[8px] px-2 py-1 text-left text-[10.5px] font-medium transition-colors hover:bg-[var(--island-surface-hover)]"
+                      style={{
+                        backgroundColor: isCurrent
+                          ? "var(--island-surface-active)"
+                          : "var(--island-surface)",
+                        border: isCurrent
+                          ? "1px solid var(--island-accent-dynamic)"
+                          : "1px solid var(--island-hairline)",
+                        color: "var(--island-text-primary)",
+                        opacity: alreadyInGrid && !isCurrent ? 0.72 : 1,
+                      }}
+                    >
+                      <Icon className="h-3 w-3 shrink-0" style={{ color: tint }} strokeWidth={2} />
+                      <span className="min-w-0 flex-1 truncate">{label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
         </div>
       </div>
 
-      {/* Bottom Live Quick App Launcher Dock */}
+      {/* Bottom Live Quick App Launcher Dock (drag-to-reorder persisted in SQLite) */}
       <div
         className="flex h-12 items-center justify-between gap-2 rounded-[14px] px-2.5"
         style={{
@@ -694,33 +866,65 @@ export function HomeTab({
         }}
       >
         <div className="no-scrollbar flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto overflow-y-hidden py-1">
-          {pinnedApps.map((app) => (
-            <button
-              key={app.id}
-              type="button"
-              onClick={() => onLaunchApp(app.id)}
-              onContextMenu={(e) => {
-                e.preventDefault();
-                onRemoveApp(app.id);
-              }}
-              title={`${app.name} (Right-click to unpin)`}
-              aria-label={`Launch ${app.name}`}
-              className="island-focus-ring flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-[9px] transition-all duration-150 hover:scale-105 hover:bg-[var(--island-surface-hover)] active:scale-95"
-            >
-              {app.iconDataUrl ? (
-                <img
-                  src={app.iconDataUrl}
-                  alt={app.name}
-                  className="h-6 w-6 object-contain"
-                  draggable={false}
-                />
-              ) : (
-                <span className="text-[11px] font-bold text-[var(--island-text-secondary)]">
-                  {app.name.slice(0, 2).toUpperCase()}
-                </span>
-              )}
-            </button>
-          ))}
+          {pinnedApps.map((app) => {
+            const isDragging = dragAppId === app.id;
+            const isDropTarget = dropAppId === app.id && dragAppId !== app.id;
+            return (
+              <button
+                key={app.id}
+                type="button"
+                draggable
+                onDragStart={(e) => {
+                  setDragAppId(app.id);
+                  e.dataTransfer.effectAllowed = "move";
+                  e.dataTransfer.setData("text/plain", String(app.id));
+                }}
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  e.dataTransfer.dropEffect = "move";
+                  if (dropAppId !== app.id) setDropAppId(app.id);
+                }}
+                onDragLeave={() => {
+                  if (dropAppId === app.id) setDropAppId(null);
+                }}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  handleDockDrop(app.id);
+                }}
+                onDragEnd={() => {
+                  setDragAppId(null);
+                  setDropAppId(null);
+                }}
+                onClick={() => onLaunchApp(app.id)}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  onRemoveApp(app.id);
+                }}
+                title={`${app.name} (Drag to reorder · Right-click to unpin)`}
+                aria-label={`Launch ${app.name}`}
+                className="island-focus-ring flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-[9px] transition-all duration-150 hover:scale-105 hover:bg-[var(--island-surface-hover)] active:scale-95"
+                style={{
+                  opacity: isDragging ? 0.45 : 1,
+                  boxShadow: isDropTarget
+                    ? "inset 0 0 0 1.5px var(--island-accent-dynamic)"
+                    : "none",
+                }}
+              >
+                {app.iconDataUrl ? (
+                  <img
+                    src={app.iconDataUrl}
+                    alt={app.name}
+                    className="h-6 w-6 object-contain"
+                    draggable={false}
+                  />
+                ) : (
+                  <span className="text-[11px] font-bold text-[var(--island-text-secondary)]">
+                    {app.name.slice(0, 2).toUpperCase()}
+                  </span>
+                )}
+              </button>
+            );
+          })}
 
           <button
             type="button"
@@ -730,6 +934,24 @@ export function HomeTab({
             aria-label="Pin an application"
           >
             <Plus className="h-4 w-4" strokeWidth={1.75} />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setEditingSlot((cur) => (cur === null ? 0 : null))}
+            className="island-focus-ring flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-[8px] text-[var(--island-text-muted)] transition-colors hover:bg-[var(--island-surface-hover)] hover:text-[var(--island-text-primary)]"
+            style={{
+              backgroundColor:
+                editingSlot !== null ? "var(--island-surface-active)" : "transparent",
+              color:
+                editingSlot !== null
+                  ? "var(--island-accent-dynamic)"
+                  : "var(--island-text-muted)",
+            }}
+            title="Customize 2×4 Home action tiles (or right-click any tile)"
+            aria-label="Customize Home action tiles"
+          >
+            <Pencil className="h-3.5 w-3.5" strokeWidth={1.85} />
           </button>
         </div>
 

@@ -1,6 +1,6 @@
 //! Shared runtime flags and application state types coordinating Tauri IPC and background workers.
 
-use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use island_core::{IslandSettings, IslandStore};
@@ -28,6 +28,8 @@ pub struct RuntimeFlags {
     pub show_network_speed: AtomicBool,
     pub use_24_hour_clock: AtomicBool,
     pub status_hud_enabled: AtomicBool,
+    /// `0` = auto-expire disabled; otherwise unpinned clipboard TTL in hours (`1`, `24`, or `168`).
+    pub clipboard_retention_hours: AtomicU32,
 }
 
 impl RuntimeFlags {
@@ -43,6 +45,9 @@ impl RuntimeFlags {
             show_network_speed: AtomicBool::new(settings.show_network_speed),
             use_24_hour_clock: AtomicBool::new(settings.use_24_hour_clock),
             status_hud_enabled: AtomicBool::new(settings.status_hud_enabled),
+            clipboard_retention_hours: AtomicU32::new(
+                settings.clipboard_retention_hours.unwrap_or(0),
+            ),
         })
     }
 
@@ -55,6 +60,10 @@ impl RuntimeFlags {
             .store(settings.use_24_hour_clock, Ordering::Release);
         self.status_hud_enabled
             .store(settings.status_hud_enabled, Ordering::Release);
+        self.clipboard_retention_hours.store(
+            settings.clipboard_retention_hours.unwrap_or(0),
+            Ordering::Release,
+        );
     }
 
     #[must_use]
@@ -91,6 +100,11 @@ impl RuntimeFlags {
     #[must_use]
     pub fn status_hud_enabled(&self) -> bool {
         self.status_hud_enabled.load(Ordering::Acquire)
+    }
+
+    #[must_use]
+    pub fn clipboard_retention_hours(&self) -> u32 {
+        self.clipboard_retention_hours.load(Ordering::Acquire)
     }
 
     #[must_use]

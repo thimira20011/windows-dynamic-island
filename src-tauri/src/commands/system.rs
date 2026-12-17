@@ -60,6 +60,16 @@ pub fn open_vpn_settings() -> Result<(), String> {
 }
 
 #[tauri::command]
+pub fn lock_workstation() -> Result<(), String> {
+    toggles::lock_workstation()
+}
+
+#[tauri::command]
+pub fn sleep_workstation() -> Result<(), String> {
+    toggles::sleep_workstation()
+}
+
+#[tauri::command]
 pub async fn search_weather_locations(query: String) -> Result<Vec<WeatherLocation>, String> {
     search_weather_cities(&query)
         .await

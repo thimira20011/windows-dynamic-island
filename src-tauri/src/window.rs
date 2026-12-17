@@ -180,6 +180,7 @@ mod win32 {
     use windows::Win32::Foundation::{
         CloseHandle, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
     };
+    use windows::Win32::Globalization::LCIDToLocaleName;
     use windows::Win32::Graphics::Dwm::{
         DWMNCRP_DISABLED, DWMWA_BORDER_COLOR, DWMWA_CLOAKED, DWMWA_COLOR_NONE,
         DWMWA_EXTENDED_FRAME_BOUNDS, DWMWA_NCRENDERING_POLICY, DWMWA_WINDOW_CORNER_PREFERENCE,
@@ -195,7 +196,7 @@ mod win32 {
     };
     use windows::Win32::UI::HiDpi::GetDpiForWindow;
     use windows::Win32::UI::Input::KeyboardAndMouse::{
-        GetAsyncKeyState, GetKeyState, VK_CAPITAL, VK_LBUTTON, VK_MENU,
+        GetAsyncKeyState, GetKeyState, GetKeyboardLayout, VK_CAPITAL, VK_LBUTTON, VK_MENU,
     };
     use windows::Win32::UI::Shell::{
         ABE_TOP, ABM_NEW, ABM_QUERYPOS, ABM_REMOVE, ABM_SETPOS, APPBARDATA, QUNS_BUSY,
@@ -306,6 +307,41 @@ mod win32 {
     fn is_caps_lock_on() -> bool {
         // SAFETY: `GetKeyState(VK_CAPITAL)` is a side-effect-free Win32 toggle-state query.
         unsafe { (GetKeyState(i32::from(VK_CAPITAL.0)) & 1) != 0 }
+    }
+
+    /// Queries the active keyboard layout handle (`HKL` as `usize`) of `hwnd`'s owning thread
+    /// with zero heap allocations.
+    fn window_keyboard_layout_raw(hwnd: HWND) -> usize {
+        if hwnd.0.is_null() {
+            return 0;
+        }
+        // SAFETY: Read-only thread-ID and keyboard-layout queries for a live window handle.
+        unsafe {
+            let tid = GetWindowThreadProcessId(hwnd, None);
+            if tid == 0 {
+                return 0;
+            }
+            GetKeyboardLayout(tid).0 as usize
+        }
+    }
+
+    /// Converts the low-word `LANGID` of a Windows `HKL` into an uppercase BCP-47 tag (e.g. `EN-US`).
+    fn format_keyboard_layout_tag(hkl_raw: usize) -> String {
+        let lang_id = (hkl_raw & 0xFFFF) as u32;
+        if lang_id == 0 {
+            return "KEY".to_owned();
+        }
+        let mut buf = [0u16; 32];
+        // SAFETY: `buf` is a valid mutable UTF-16 stack buffer; `LCIDToLocaleName` writes at most `buf.len()`.
+        let written = unsafe { LCIDToLocaleName(lang_id, Some(&mut buf), 0) };
+        if written > 1 {
+            let end = (written as usize - 1).min(buf.len());
+            let tag = String::from_utf16_lossy(&buf[..end]).to_ascii_uppercase();
+            if !tag.is_empty() {
+                return tag;
+            }
+        }
+        format!("0x{lang_id:04X}")
     }
 
     struct ProcessHandleGuard(HANDLE);
@@ -683,6 +719,8 @@ mod win32 {
         let mut last_monitor_refresh = Instant::now();
         let mut appbar = TopAppBarGuard::new();
         let mut last_caps_lock = is_caps_lock_on();
+        let mut last_layout_hwnd: Option<HWND> = None;
+        let mut last_layout_hkl: usize = 0;
 
         while !cancel.is_cancelled() {
             // 1. Read shared overlay configuration quickly without holding the lock across Win32 waits.
@@ -849,7 +887,7 @@ mod win32 {
                 continue;
             }
 
-            // 5. Instant Caps Lock toggle micro-HUD (zero hooks, zero extra threads).
+            // 5. Instant Caps Lock & Input Language toggle micro-HUD (zero hooks, zero extra threads).
             let caps_now = is_caps_lock_on();
             if caps_now != last_caps_lock {
                 last_caps_lock = caps_now;
@@ -863,6 +901,31 @@ mod win32 {
                             active: caps_now,
                         },
                     );
+                }
+            }
+
+            if let Some(ext_fg) = last_external_hwnd {
+                let hkl_now = window_keyboard_layout_raw(ext_fg);
+                if hkl_now != 0 {
+                    if last_layout_hwnd == Some(ext_fg)
+                        && last_layout_hkl != 0
+                        && hkl_now != last_layout_hkl
+                        && flags.status_hud_enabled()
+                        && !flags.is_expanded()
+                    {
+                        let tag = format_keyboard_layout_tag(hkl_now);
+                        let _ = app.emit(
+                            "island://status-hud",
+                            island_core::StatusHudEvent {
+                                kind: "keyboard".into(),
+                                label: "Keyboard".into(),
+                                detail: tag,
+                                active: true,
+                            },
+                        );
+                    }
+                    last_layout_hwnd = Some(ext_fg);
+                    last_layout_hkl = hkl_now;
                 }
             }
 

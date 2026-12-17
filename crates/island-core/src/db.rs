@@ -385,13 +385,14 @@ impl IslandStore {
     ///
     /// Returns [`crate::IslandError::Database`] on query failure.
     pub fn list_clipboard(&self, query: Option<&str>, limit: usize) -> Result<Vec<ClipboardItem>> {
-        let cap = i64::try_from(limit.min(200)).unwrap_or(50);
+        let cap_usize = limit.min(200);
+        let cap = i64::try_from(cap_usize).unwrap_or(50);
         let search = query.map(str::trim).filter(|q| !q.is_empty());
 
-        let mut items = Vec::new();
+        let mut items = Vec::with_capacity(cap_usize.min(64));
         if let Some(q) = search {
             let pattern = format!("%{q}%");
-            let mut stmt = self.conn.prepare(
+            let mut stmt = self.conn.prepare_cached(
                 "SELECT id, kind, COALESCE(content_text, ''), thumb_data_url, pinned, created_at
                  FROM clipboard_items
                  WHERE content_text LIKE ?1
@@ -403,7 +404,7 @@ impl IslandStore {
                 items.push(row?);
             }
         } else {
-            let mut stmt = self.conn.prepare(
+            let mut stmt = self.conn.prepare_cached(
                 "SELECT id, kind, COALESCE(content_text, ''), thumb_data_url, pinned, created_at
                  FROM clipboard_items
                  ORDER BY pinned DESC, created_at DESC, id DESC
@@ -415,6 +416,41 @@ impl IslandStore {
             }
         }
         Ok(items)
+    }
+
+    /// Prunes unpinned clipboard entries older than `retention_hours` and returns evicted PNG asset
+    /// paths so the caller can remove orphaned screenshot files from disk. Pinned entries are kept.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::IslandError::Database`] on SQLite failure.
+    pub fn prune_expired_clipboard(&self, retention_hours: u32) -> Result<Vec<String>> {
+        if retention_hours == 0 {
+            return Ok(Vec::new());
+        }
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let ttl_ms = i64::from(retention_hours).saturating_mul(3_600_000);
+        let cutoff_ms = now_ms.saturating_sub(ttl_ms);
+        self.prune_expired_clipboard_before(cutoff_ms)
+    }
+
+    fn prune_expired_clipboard_before(&self, cutoff_ms: i64) -> Result<Vec<String>> {
+        let mut evicted = Vec::new();
+        {
+            let mut stmt = self.conn.prepare_cached(
+                "SELECT asset_path FROM clipboard_items
+                 WHERE pinned = 0 AND created_at < ?1 AND asset_path IS NOT NULL",
+            )?;
+            let rows = stmt.query_map(params![cutoff_ms], |row| row.get::<_, String>(0))?;
+            for row in rows {
+                evicted.push(row?);
+            }
+        }
+        self.conn.execute(
+            "DELETE FROM clipboard_items WHERE pinned = 0 AND created_at < ?1",
+            params![cutoff_ms],
+        )?;
+        Ok(evicted)
     }
 
     /// Toggles the pinned flag of a clipboard entry.
@@ -468,7 +504,7 @@ impl IslandStore {
     ///
     /// Returns [`crate::IslandError::Database`] on SQLite error.
     pub fn list_pinned_apps(&self) -> Result<Vec<PinnedApp>> {
-        let mut stmt = self.conn.prepare(
+        let mut stmt = self.conn.prepare_cached(
             "SELECT id, name, target_path, icon_cache_path
              FROM pinned_apps ORDER BY sort_order ASC, id ASC",
         )?;
@@ -480,11 +516,33 @@ impl IslandStore {
                 icon_data_url: row.get(3)?,
             })
         })?;
-        let mut out = Vec::new();
+        let mut out = Vec::with_capacity(12);
         for row in rows {
             out.push(row?);
         }
         Ok(out)
+    }
+
+    /// Atomically updates `sort_order` for pinned Quick App Dock entries matching `ordered_ids`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::IslandError::Database`] on SQLite transaction error.
+    pub fn reorder_pinned_apps(&self, ordered_ids: &[i64]) -> Result<()> {
+        if ordered_ids.is_empty() {
+            return Ok(());
+        }
+        let tx = self.conn.unchecked_transaction()?;
+        {
+            let mut stmt =
+                tx.prepare_cached("UPDATE pinned_apps SET sort_order = ?1 WHERE id = ?2")?;
+            for (idx, &id) in ordered_ids.iter().enumerate() {
+                let order = i64::try_from(idx).unwrap_or(i64::MAX);
+                stmt.execute(params![order, id])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
     }
 
     /// Upserts a pinned dock application with an optional cached icon data URL.
@@ -550,7 +608,7 @@ impl IslandStore {
     ///
     /// Returns [`crate::IslandError::Database`] on SQLite error.
     pub fn list_shelf_items(&self) -> Result<Vec<ShelfItem>> {
-        let mut stmt = self.conn.prepare(
+        let mut stmt = self.conn.prepare_cached(
             "SELECT id, file_path, display_name, size_bytes, added_at
              FROM shelf_items ORDER BY added_at DESC, id DESC LIMIT 100",
         )?;
@@ -1275,17 +1333,51 @@ mod tests {
         }
         assert!(first.is_some());
 
-        // Pinned dock apps
+        // Pinned dock apps & drag-to-reorder persistence
         store.add_pinned_app("Notepad", r"C:\Windows\notepad.exe", None)?;
+        store.add_pinned_app("Calc", r"C:\Windows\System32\calc.exe", None)?;
         let apps = store.list_pinned_apps()?;
-        assert_eq!(apps.len(), 1);
+        assert_eq!(apps.len(), 2);
+        assert_eq!(apps[0].name, "Notepad");
+        assert_eq!(apps[1].name, "Calc");
+        store.reorder_pinned_apps(&[apps[1].id, apps[0].id])?;
+        let reordered = store.list_pinned_apps()?;
+        assert_eq!(reordered[0].name, "Calc");
+        assert_eq!(reordered[1].name, "Notepad");
         assert_eq!(
             store.find_pinned_app_path(apps[0].id)?,
             Some(r"C:\Windows\notepad.exe".to_owned())
         );
         assert_eq!(store.find_pinned_app_path(99_999)?, None);
         store.remove_pinned_app(apps[0].id)?;
+        store.remove_pinned_app(apps[1].id)?;
         assert!(store.list_pinned_apps()?.is_empty());
+
+        // Clipboard auto-expire prunes old unpinned items (with asset paths) while sparing pinned
+        let Some((old_text, _)) = store.record_clipboard_text("stale-unpinned")? else {
+            return Err(crate::IslandError::InvalidInput("missing clip".into()));
+        };
+        let (old_img, _) = store.record_clipboard_image(
+            "Old Shot",
+            "old-img-hash",
+            r"C:\Temp\old-shot.png",
+            "data:image/png;base64,AA==",
+        )?;
+        let Some((old_pinned, _)) = store.record_clipboard_text("keep-pinned")? else {
+            return Err(crate::IslandError::InvalidInput(
+                "missing pinned clip".into(),
+            ));
+        };
+        store.toggle_clipboard_pin(old_pinned.id)?;
+        let evicted_expired = store.prune_expired_clipboard_before(i64::MAX)?;
+        assert!(evicted_expired.contains(&r"C:\Temp\old-shot.png".to_owned()));
+        let remaining = store.list_clipboard(None, 20)?;
+        assert!(
+            remaining
+                .iter()
+                .all(|c| c.id != old_text.id && c.id != old_img.id)
+        );
+        assert!(remaining.iter().any(|c| c.id == old_pinned.id));
 
         // Shelf items
         store.add_shelf_item(r"C:\Temp\demo.txt", "demo.txt", 1024)?;

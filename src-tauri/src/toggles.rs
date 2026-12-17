@@ -130,6 +130,30 @@ pub fn open_vpn_settings() -> Result<(), String> {
     }
 }
 
+/// Immediately locks the Windows workstation via native `LockWorkStation` (zero subprocesses).
+pub fn lock_workstation() -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        win32::lock_pc()
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(())
+    }
+}
+
+/// Puts Windows into standby/sleep mode via native `SetSuspendState` (zero subprocesses).
+pub fn sleep_workstation() -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        win32::sleep_pc()
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(())
+    }
+}
+
 #[cfg(windows)]
 mod win32 {
     use std::mem::size_of;
@@ -153,10 +177,12 @@ mod win32 {
     use windows::Win32::Foundation::{DEVPROPKEY, ERROR_SUCCESS, HWND, LPARAM, POINT, WPARAM};
     use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTOPRIMARY, MonitorFromPoint};
     use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
+    use windows::Win32::System::Power::SetSuspendState;
     use windows::Win32::System::Registry::{
         HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE, REG_DWORD, REG_VALUE_TYPE, RegCloseKey,
         RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
     };
+    use windows::Win32::System::Shutdown::LockWorkStation;
     use windows::Win32::UI::Shell::ShellExecuteW;
     use windows::Win32::UI::WindowsAndMessaging::{
         HWND_BROADCAST, SMTO_ABORTIFHUNG, SW_SHOWNORMAL, SendMessageTimeoutW, WM_SETTINGCHANGE,
@@ -651,6 +677,21 @@ mod win32 {
             .collect();
         let s = String::from_utf16_lossy(&units).trim().to_owned();
         if s.is_empty() { None } else { Some(s) }
+    }
+
+    pub fn lock_pc() -> Result<(), String> {
+        // SAFETY: `LockWorkStation` is a side-effect-only Win32 shell command locking the active session.
+        unsafe { LockWorkStation() }.map_err(|e| format!("failed to lock workstation: {e}"))
+    }
+
+    pub fn sleep_pc() -> Result<(), String> {
+        // SAFETY: `SetSuspendState(0, 0, 0)` (Win32 `BOOLEAN` = `u8`) requests standard S3/Modern
+        // Standby sleep without forcing open apps to abort or disabling wakeup events.
+        if unsafe { SetSuspendState(0, 0, 0) } != 0 {
+            Ok(())
+        } else {
+            Err("Windows declined sleep request".into())
+        }
     }
 
     fn to_wide(s: &str) -> Vec<u16> {

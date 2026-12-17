@@ -28,6 +28,7 @@ import type {
   OledIdleBehavior,
   SurfaceMaterial,
   TabBarProtection,
+  ToolHotkeys,
   UpdateInfo,
 } from "../types";
 import { FluidSlider } from "./FluidSlider";
@@ -85,6 +86,67 @@ const ACCENT_SWATCHES: ReadonlyArray<{ hex: string; name: string }> = [
   { hex: "#fbbf24", name: "Amber" },
   { hex: "#a78bfa", name: "Violet" },
   { hex: "#fb923c", name: "Sunset" },
+];
+
+const CLIPBOARD_RETENTION_OPTIONS: ReadonlyArray<{
+  hours: number | null;
+  label: string;
+}> = [
+  { hours: null, label: "Off" },
+  { hours: 1, label: "1h" },
+  { hours: 24, label: "24h" },
+  { hours: 168, label: "7d" },
+];
+
+const TOOL_HOTKEY_FIELDS: ReadonlyArray<{
+  key: keyof ToolHotkeys;
+  label: string;
+  options: ReadonlyArray<{ value: string; label: string }>;
+}> = [
+  {
+    key: "area",
+    label: "Area",
+    options: [
+      { value: "alt+shift+s", label: "Alt+Shift+S" },
+      { value: "ctrl+shift+s", label: "Ctrl+Shift+S" },
+      { value: "ctrl+alt+s", label: "Ctrl+Alt+S" },
+      { value: "alt+f1", label: "Alt+F1" },
+      { value: "off", label: "Off" },
+    ],
+  },
+  {
+    key: "ocr",
+    label: "OCR",
+    options: [
+      { value: "alt+shift+o", label: "Alt+Shift+O" },
+      { value: "ctrl+shift+o", label: "Ctrl+Shift+O" },
+      { value: "ctrl+alt+o", label: "Ctrl+Alt+O" },
+      { value: "alt+f2", label: "Alt+F2" },
+      { value: "off", label: "Off" },
+    ],
+  },
+  {
+    key: "micMute",
+    label: "Mic",
+    options: [
+      { value: "alt+shift+m", label: "Alt+Shift+M" },
+      { value: "ctrl+shift+m", label: "Ctrl+Shift+M" },
+      { value: "ctrl+alt+m", label: "Ctrl+Alt+M" },
+      { value: "alt+f3", label: "Alt+F3" },
+      { value: "off", label: "Off" },
+    ],
+  },
+  {
+    key: "clipboard",
+    label: "Clip",
+    options: [
+      { value: "alt+shift+v", label: "Alt+Shift+V" },
+      { value: "ctrl+shift+v", label: "Ctrl+Shift+V" },
+      { value: "ctrl+alt+v", label: "Ctrl+Alt+V" },
+      { value: "alt+f4", label: "Alt+F4" },
+      { value: "off", label: "Off" },
+    ],
+  },
 ];
 
 const IDLE_MODES: ReadonlyArray<{ id: OledIdleBehavior; label: string }> = [
@@ -822,7 +884,7 @@ export function SettingsTab({
             </select>
           </div>
 
-          <div className="flex flex-col gap-1">
+          <div className="flex flex-col gap-1.5">
             <ToggleRow
               icon={<Keyboard className="h-3.5 w-3.5" strokeWidth={1.75} />}
               label="Quick Tool Hotkeys"
@@ -830,15 +892,81 @@ export function SettingsTab({
               onToggle={(v) => patch({ quickToolHotkeys: v })}
             />
             {settings.quickToolHotkeys && (
-              <p className="font-mono-tabular text-[10px] leading-[1.35] text-[var(--island-text-muted)]">
-                Alt+Shift+S Area · O OCR · M Mic · V Clip
-              </p>
+              <div className="grid grid-cols-2 gap-1.5">
+                {TOOL_HOTKEY_FIELDS.map(({ key, label, options }) => (
+                  <label
+                    key={key}
+                    className="flex items-center justify-between gap-1 rounded-[8px] px-1.5 py-1 text-[10px]"
+                    style={{
+                      backgroundColor: "var(--island-card-subtle)",
+                      border: "1px solid var(--island-hairline)",
+                    }}
+                  >
+                    <span className="shrink-0 font-semibold text-[var(--island-text-secondary)]">
+                      {label}
+                    </span>
+                    <select
+                      aria-label={`${label} global hotkey`}
+                      value={settings.toolHotkeys[key]}
+                      onChange={(e) =>
+                        patch({
+                          toolHotkeys: { ...settings.toolHotkeys, [key]: e.target.value },
+                        })
+                      }
+                      className="island-focus-ring font-mono-tabular min-w-0 cursor-pointer bg-transparent text-right text-[10px] font-medium text-[var(--island-text-primary)] outline-none"
+                    >
+                      {options.map((opt) => (
+                        <option
+                          key={opt.value}
+                          value={opt.value}
+                          style={{ backgroundColor: "var(--island-popover)" }}
+                        >
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                ))}
+              </div>
             )}
+          </div>
+
+          <div className="flex items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1.5 text-[12px] font-medium">
+              <Clock className="h-3.5 w-3.5 text-[var(--island-text-secondary)]" strokeWidth={1.75} />
+              Clip Auto-Expire
+            </span>
+            <div
+              className="flex rounded-full p-0.5"
+              style={{ backgroundColor: "var(--island-trough)" }}
+            >
+              {CLIPBOARD_RETENTION_OPTIONS.map(({ hours, label }) => {
+                const active = settings.clipboardRetentionHours === hours;
+                return (
+                  <button
+                    key={label}
+                    type="button"
+                    onClick={() => patch({ clipboardRetentionHours: hours })}
+                    className="island-focus-ring font-mono-tabular cursor-pointer rounded-full px-2 py-0.5 text-[10px] font-semibold transition-colors"
+                    style={{
+                      backgroundColor: active
+                        ? "var(--island-surface-active)"
+                        : "transparent",
+                      color: active
+                        ? "var(--island-text-primary)"
+                        : "var(--island-text-secondary)",
+                    }}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
           <ToggleRow
             icon={<Sparkles className="h-3.5 w-3.5" strokeWidth={1.75} />}
-            label="Caps Lock / BT Pill HUD"
+            label="Status Pill HUD (Caps/KB/BT)"
             checked={settings.statusHudEnabled}
             onToggle={(v) => patch({ statusHudEnabled: v })}
           />
@@ -874,7 +1002,7 @@ export function SettingsTab({
                 <div className="font-mono-tabular text-[11px] font-semibold text-[var(--island-text-primary)]">
                   {updateInfo?.updateAvailable
                     ? `Update v${updateInfo.latestVersion} ready`
-                    : `v${updateInfo?.currentVersion ?? "1.3.2"} · Up to date`}
+                    : `v${updateInfo?.currentVersion ?? "1.4.0"} · Up to date`}
                 </div>
                 {updateInfo?.updateAvailable && updateInfo.notesSummary && (
                   <div className="truncate text-[10.5px] text-[var(--island-text-muted)]">

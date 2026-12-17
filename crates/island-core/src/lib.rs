@@ -44,11 +44,12 @@ pub use reminder::{ParsedReminder, parse_natural_reminder};
 pub use text_tools::{TextStats, TextTransformKind, analyze_text, transform_text};
 pub use types::{
     AiMessage, AiThread, AppAudioSession, AudioDevice, AudioState, BluetoothBatteryDevice,
-    CharacterStyle, ClipId, ClipboardItem, FolderId, HitRect, IslandAnchor, IslandSettings,
-    IslandShape, MediaCommand, MediaSnapshot, MonitorDescriptor, NoteFolder, NoteId, NoteItem,
-    OledCareSettings, OledIdleBehavior, PinnedApp, PlaybackStatus, ReminderId, ReminderItem,
-    ShelfItem, StatusHudEvent, SurfaceMaterial, SystemTelemetry, TabBarProtection, TabId,
-    ThemeMode, TimerSnapshot, VolumeHudEvent,
+    CharacterStyle, ClipId, ClipboardItem, FolderId, HitRect, HomeTileId, HotkeyChord,
+    IslandAnchor, IslandSettings, IslandShape, MediaCommand, MediaSnapshot, MonitorDescriptor,
+    NoteFolder, NoteId, NoteItem, OledCareSettings, OledIdleBehavior, PinnedApp, PlaybackStatus,
+    ReminderId, ReminderItem, ShelfItem, StatusHudEvent, SurfaceMaterial, SystemTelemetry,
+    TabBarProtection, TabId, ThemeMode, TimerSnapshot, ToolHotkeys, VolumeHudEvent,
+    parse_hotkey_chord, sanitize_home_tiles,
 };
 pub use updater::{
     InstallKind, UpdateInfo, check_latest_release, detect_install_kind_from_path, is_newer_semver,

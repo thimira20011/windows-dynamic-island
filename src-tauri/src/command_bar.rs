@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
+use island_core::ToolHotkeys;
 use serde::{Deserialize, Serialize};
 use tauri::AppHandle;
 use tokio_util::sync::CancellationToken;
@@ -48,7 +49,7 @@ impl CommandIndex {
         }
     }
 
-    /// Returns indexed Start Menu entries filtered by `query` (case-insensitive substring/prefix match).
+    /// Returns indexed Start Menu entries filtered by `query` (zero-allocation ASCII case-insensitive match).
     #[must_use]
     pub fn search(&self, query: &str, limit: usize) -> Vec<CommandAppEntry> {
         self.ensure_loaded();
@@ -62,18 +63,23 @@ impl CommandIndex {
         if q.is_empty() {
             return items.iter().take(limit).cloned().collect();
         }
-        let mut prefix_hits = Vec::new();
-        let mut substr_hits = Vec::new();
+        let q_bytes = q.as_bytes();
+        let mut prefix_hits = Vec::with_capacity(limit);
+        let mut substr_hits = Vec::with_capacity(limit);
         for entry in items {
-            let lower = entry.name.to_ascii_lowercase();
-            if lower.starts_with(&q) {
+            if starts_with_ascii_lower(entry.name.as_bytes(), q_bytes) {
                 prefix_hits.push(entry.clone());
-            } else if lower.contains(&q) {
+                if prefix_hits.len() >= limit {
+                    return prefix_hits;
+                }
+            } else if substr_hits.len() < limit
+                && contains_ascii_lower(entry.name.as_bytes(), q_bytes)
+            {
                 substr_hits.push(entry.clone());
             }
         }
-        prefix_hits.extend(substr_hits);
-        prefix_hits.truncate(limit);
+        let remaining = limit.saturating_sub(prefix_hits.len());
+        prefix_hits.extend(substr_hits.into_iter().take(remaining));
         prefix_hits
     }
 
@@ -159,10 +165,32 @@ fn collect_lnk_recursive(
     }
 }
 
+/// Zero-allocation check whether `haystack` starts with pre-lowercased ASCII `needle_lower`.
+fn starts_with_ascii_lower(haystack: &[u8], needle_lower: &[u8]) -> bool {
+    haystack.len() >= needle_lower.len()
+        && haystack[..needle_lower.len()]
+            .iter()
+            .zip(needle_lower)
+            .all(|(&h, &n)| h.to_ascii_lowercase() == n)
+}
+
+/// Zero-allocation check whether `haystack` contains pre-lowercased ASCII `needle_lower`.
+fn contains_ascii_lower(haystack: &[u8], needle_lower: &[u8]) -> bool {
+    if needle_lower.is_empty() {
+        return true;
+    }
+    haystack.windows(needle_lower.len()).any(|win| {
+        win.iter()
+            .zip(needle_lower)
+            .all(|(&h, &n)| h.to_ascii_lowercase() == n)
+    })
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct HotkeyDesiredConfig {
     command_shortcut: String,
     quick_tool_hotkeys: bool,
+    tool_hotkeys: ToolHotkeys,
 }
 
 /// Controller for live-rebinding global Command Bar & Quick Tool hotkeys without restarting.
@@ -173,11 +201,12 @@ pub struct HotkeyController {
 }
 
 impl HotkeyController {
-    /// Applies updated global hotkey settings (`command_shortcut` + `quick_tool_hotkeys`).
-    pub fn configure(&self, shortcut: &str, quick_tool_hotkeys: bool) {
+    /// Applies updated global hotkey settings (`command_shortcut`, `quick_tool_hotkeys`, and `tool_hotkeys`).
+    pub fn configure(&self, shortcut: &str, quick_tool_hotkeys: bool, tool_hotkeys: &ToolHotkeys) {
         let next = HotkeyDesiredConfig {
             command_shortcut: shortcut.to_owned(),
             quick_tool_hotkeys,
+            tool_hotkeys: tool_hotkeys.clone(),
         };
         if let Ok(mut g) = self.desired.lock() {
             if *g == next {
@@ -191,17 +220,19 @@ impl HotkeyController {
 }
 
 /// Spawns a zero-idle-CPU Win32 global hotkey listener supporting live rebinding for the
-/// Command Bar (`Alt+Space` etc.) and optional Quick Tool Hotkeys (`Alt+Shift+S/O/M/V`).
+/// Command Bar (`Alt+Space` etc.) and customizable per-tool hotkeys.
 pub fn spawn_command_hotkey_listener(
     app: AppHandle,
     audio: AudioBridge,
     initial_shortcut: String,
     initial_quick_tools: bool,
+    initial_tool_hotkeys: ToolHotkeys,
     cancel: CancellationToken,
 ) -> HotkeyController {
     let desired = Arc::new(Mutex::new(HotkeyDesiredConfig {
         command_shortcut: initial_shortcut,
         quick_tool_hotkeys: initial_quick_tools,
+        tool_hotkeys: initial_tool_hotkeys,
     }));
     let thread_id = Arc::new(AtomicU32::new(0));
 
@@ -247,13 +278,14 @@ mod win32 {
     use std::sync::atomic::{AtomicU32, Ordering};
     use std::sync::{Arc, Mutex};
 
+    use island_core::{HotkeyChord, ToolHotkeys, parse_hotkey_chord};
     use tauri::{AppHandle, Emitter};
     use tokio_util::sync::CancellationToken;
     use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
     use windows::Win32::System::Threading::GetCurrentThreadId;
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, RegisterHotKey,
-        UnregisterHotKey, VK_K, VK_M, VK_O, VK_S, VK_SPACE, VK_V,
+        UnregisterHotKey,
     };
     use windows::Win32::UI::Shell::ShellExecuteW;
     use windows::Win32::UI::WindowsAndMessaging::{
@@ -309,40 +341,39 @@ mod win32 {
         }
     }
 
-    fn parse_hotkey_spec(spec: &str) -> Option<(HOT_KEY_MODIFIERS, u32)> {
-        match spec.trim().to_ascii_lowercase().as_str() {
-            "alt+space" => Some((MOD_ALT | MOD_NOREPEAT, u32::from(VK_SPACE.0))),
-            "ctrl+space" => Some((MOD_CONTROL | MOD_NOREPEAT, u32::from(VK_SPACE.0))),
-            "ctrl+shift+space" => Some((
-                MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT,
-                u32::from(VK_SPACE.0),
-            )),
-            "alt+k" => Some((MOD_ALT | MOD_NOREPEAT, u32::from(VK_K.0))),
-            _ => None,
+    fn chord_to_win32(chord: HotkeyChord) -> (HOT_KEY_MODIFIERS, u32) {
+        let mut mods = MOD_NOREPEAT;
+        if chord.alt {
+            mods |= MOD_ALT;
         }
+        if chord.ctrl {
+            mods |= MOD_CONTROL;
+        }
+        if chord.shift {
+            mods |= MOD_SHIFT;
+        }
+        (mods, chord.vk)
     }
 
     fn apply_registration(guard: &mut HotkeyGuard, cfg: &HotkeyDesiredConfig) {
         guard.clear_all();
-        if let Some((mods, vk)) = parse_hotkey_spec(&cfg.command_shortcut) {
-            guard.register(HOTKEY_ID_COMMAND_BAR, mods, vk, &cfg.command_shortcut);
-        }
+        let mut claimed: Vec<HotkeyChord> = Vec::with_capacity(5);
+        let mut register_unique = |id: i32, spec: &str| {
+            if let Some(chord) = parse_hotkey_chord(spec)
+                && !claimed.contains(&chord)
+            {
+                let (mods, vk) = chord_to_win32(chord);
+                guard.register(id, mods, vk, spec);
+                claimed.push(chord);
+            }
+        };
+
+        register_unique(HOTKEY_ID_COMMAND_BAR, &cfg.command_shortcut);
         if cfg.quick_tool_hotkeys {
-            let tool_mods = MOD_ALT | MOD_SHIFT | MOD_NOREPEAT;
-            guard.register(HOTKEY_ID_AREA, tool_mods, u32::from(VK_S.0), "Alt+Shift+S");
-            guard.register(HOTKEY_ID_OCR, tool_mods, u32::from(VK_O.0), "Alt+Shift+O");
-            guard.register(
-                HOTKEY_ID_MIC_MUTE,
-                tool_mods,
-                u32::from(VK_M.0),
-                "Alt+Shift+M",
-            );
-            guard.register(
-                HOTKEY_ID_CLIPBOARD,
-                tool_mods,
-                u32::from(VK_V.0),
-                "Alt+Shift+V",
-            );
+            register_unique(HOTKEY_ID_AREA, &cfg.tool_hotkeys.area);
+            register_unique(HOTKEY_ID_OCR, &cfg.tool_hotkeys.ocr);
+            register_unique(HOTKEY_ID_MIC_MUTE, &cfg.tool_hotkeys.mic_mute);
+            register_unique(HOTKEY_ID_CLIPBOARD, &cfg.tool_hotkeys.clipboard);
         }
     }
 
@@ -376,6 +407,7 @@ mod win32 {
                     .unwrap_or(HotkeyDesiredConfig {
                         command_shortcut: "alt+space".into(),
                         quick_tool_hotkeys: true,
+                        tool_hotkeys: ToolHotkeys::default(),
                     });
                 apply_registration(&mut guard, &initial);
 
@@ -423,6 +455,7 @@ mod win32 {
                                 .unwrap_or(HotkeyDesiredConfig {
                                     command_shortcut: "off".into(),
                                     quick_tool_hotkeys: false,
+                                    tool_hotkeys: ToolHotkeys::default(),
                                 });
                         apply_registration(&mut guard, &next);
                     }
@@ -449,5 +482,19 @@ mod win32 {
         } else {
             Err("failed to open URL in default browser".into())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zero_alloc_ascii_case_insensitive_search_helpers_match_accurately() {
+        assert!(starts_with_ascii_lower(b"Visual Studio Code", b"visual"));
+        assert!(!starts_with_ascii_lower(b"Code", b"visual"));
+        assert!(contains_ascii_lower(b"Visual Studio Code", b"studio"));
+        assert!(contains_ascii_lower(b"PowerShell", b"shell"));
+        assert!(!contains_ascii_lower(b"Notepad", b"calc"));
     }
 }

@@ -150,6 +150,13 @@ pub fn run() {
             })?;
             dock::seed_defaults_if_empty(&store_inner);
             let initial_settings = store_inner.load_settings().unwrap_or_default();
+            if let Some(hours) = initial_settings.clipboard_retention_hours
+                && let Ok(evicted) = store_inner.prune_expired_clipboard(hours)
+            {
+                for old_asset in evicted {
+                    let _ = std::fs::remove_file(old_asset);
+                }
+            }
             let initial_shelf_count = store_inner.list_shelf_items().map(|v| v.len()).unwrap_or(0);
             let store = Arc::new(Mutex::new(store_inner));
 
@@ -186,6 +193,7 @@ pub fn run() {
             clipboard_win::spawn_clipboard_listener(
                 app_handle.clone(),
                 Arc::clone(&store),
+                Arc::clone(&flags),
                 cancel.clone(),
             );
             spawn_all_monitors(Arc::clone(&activity), Arc::clone(&flags), cancel.clone());
@@ -194,6 +202,7 @@ pub fn run() {
                 audio.clone(),
                 initial_settings.command_shortcut,
                 initial_settings.quick_tool_hotkeys,
+                initial_settings.tool_hotkeys,
                 cancel.clone(),
             );
             let capture = Arc::new(CaptureManager::new());
@@ -285,6 +294,9 @@ pub fn run() {
             commands::media::toggle_app_session_mute,
             commands::media::get_synced_lyrics,
             commands::clipboard::list_clipboard,
+            commands::clipboard::read_clipboard_image_bytes,
+            commands::clipboard::save_clipboard_image_file,
+            commands::clipboard::send_clipboard_image_to_shelf,
             commands::clipboard::paste_clipboard_item,
             commands::clipboard::paste_clipboard_image,
             commands::clipboard::toggle_clipboard_pin,
@@ -296,6 +308,7 @@ pub fn run() {
             commands::clipboard::pick_and_pin_app,
             commands::clipboard::launch_pinned_app,
             commands::clipboard::remove_pinned_app,
+            commands::clipboard::reorder_pinned_apps,
             commands::clipboard::pick_and_add_shelf_files,
             commands::clipboard::remove_shelf_item,
             commands::clipboard::clear_shelf_items,
@@ -333,6 +346,8 @@ pub fn run() {
             commands::system::set_windows_dark_mode,
             commands::system::set_display_brightness,
             commands::system::open_vpn_settings,
+            commands::system::lock_workstation,
+            commands::system::sleep_workstation,
             commands::system::search_weather_locations,
             commands::system::get_cached_weather,
             commands::system::get_weather_forecast,

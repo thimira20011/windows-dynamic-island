@@ -133,6 +133,188 @@ pub enum IslandAnchor {
     Right,
 }
 
+/// Customizable tile identifiers for the 2×4 Home Quick Action Grid.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum HomeTileId {
+    Area,
+    Fullscreen,
+    Ocr,
+    Qr,
+    Color,
+    Plain,
+    Record,
+    Command,
+    MicMute,
+    LockPc,
+    SleepPc,
+    DarkMode,
+    Stopwatch,
+    Settings,
+}
+
+impl HomeTileId {
+    /// Default 8 tiles rendered in the symmetrical 2×4 Home action grid.
+    pub const DEFAULTS: [Self; 8] = [
+        Self::Area,
+        Self::Fullscreen,
+        Self::Ocr,
+        Self::Qr,
+        Self::Color,
+        Self::Plain,
+        Self::Record,
+        Self::Command,
+    ];
+}
+
+/// Validated modifier + virtual-key combination parsed from a hotkey string such as `"alt+shift+s"`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct HotkeyChord {
+    pub alt: bool,
+    pub ctrl: bool,
+    pub shift: bool,
+    /// Standard Windows Virtual-Key code (`VK_SPACE`, `'A'..='Z'`, `'0'..='9'`, `VK_F1..=VK_F12`).
+    pub vk: u32,
+}
+
+/// Parses a normalized global hotkey specification (`"alt+shift+s"`, `"ctrl+shift+o"`, `"alt+f2"`, etc.)
+/// into a validated [`HotkeyChord`]. Rejects `"off"`, bare unmodified keys, and unknown tokens.
+#[must_use]
+pub fn parse_hotkey_chord(spec: &str) -> Option<HotkeyChord> {
+    let trimmed = spec.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("off") {
+        return None;
+    }
+
+    let mut alt = false;
+    let mut ctrl = false;
+    let mut shift = false;
+    let mut vk: Option<u32> = None;
+
+    for raw_part in trimmed.split('+') {
+        let part = raw_part.trim().to_ascii_lowercase();
+        match part.as_str() {
+            "" => return None,
+            "alt" => alt = true,
+            "ctrl" | "control" => ctrl = true,
+            "shift" => shift = true,
+            key => {
+                if vk.is_some() {
+                    return None;
+                }
+                vk = parse_hotkey_vk(key);
+                vk?;
+            }
+        }
+    }
+
+    let key_code = vk?;
+    // Require at least one modifier so single letters/numbers never hijack regular typing.
+    if !(alt || ctrl || shift) {
+        return None;
+    }
+    // Reject bare Shift+letter/digit/space (would break capitalized typing).
+    if shift && !alt && !ctrl && !(0x70..=0x7B).contains(&key_code) {
+        return None;
+    }
+
+    Some(HotkeyChord {
+        alt,
+        ctrl,
+        shift,
+        vk: key_code,
+    })
+}
+
+fn parse_hotkey_vk(key: &str) -> Option<u32> {
+    if key == "space" {
+        return Some(0x20);
+    }
+    let bytes = key.as_bytes();
+    if bytes.len() == 1 {
+        let b = bytes[0];
+        if b.is_ascii_lowercase() {
+            return Some(u32::from(b.to_ascii_uppercase()));
+        }
+        if b.is_ascii_digit() {
+            return Some(u32::from(b));
+        }
+    }
+    if let Some(rest) = key.strip_prefix('f')
+        && let Ok(num) = rest.parse::<u32>()
+        && (1..=12).contains(&num)
+    {
+        return Some(0x6F + num); // VK_F1 (0x70) .. VK_F12 (0x7B)
+    }
+    None
+}
+
+fn sanitize_hotkey_spec(raw: &str, fallback: &str) -> String {
+    let clean = raw.trim().to_ascii_lowercase();
+    if clean == "off" {
+        return "off".to_owned();
+    }
+    if parse_hotkey_chord(&clean).is_some() {
+        clean
+    } else {
+        fallback.to_owned()
+    }
+}
+
+/// Customizable per-tool global hotkeys (`"off"` disables an individual tool shortcut).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolHotkeys {
+    #[serde(default = "default_area_hotkey")]
+    pub area: String,
+    #[serde(default = "default_ocr_hotkey")]
+    pub ocr: String,
+    #[serde(default = "default_mic_hotkey")]
+    pub mic_mute: String,
+    #[serde(default = "default_clipboard_hotkey")]
+    pub clipboard: String,
+}
+
+fn default_area_hotkey() -> String {
+    "alt+shift+s".to_owned()
+}
+
+fn default_ocr_hotkey() -> String {
+    "alt+shift+o".to_owned()
+}
+
+fn default_mic_hotkey() -> String {
+    "alt+shift+m".to_owned()
+}
+
+fn default_clipboard_hotkey() -> String {
+    "alt+shift+v".to_owned()
+}
+
+impl Default for ToolHotkeys {
+    fn default() -> Self {
+        Self {
+            area: default_area_hotkey(),
+            ocr: default_ocr_hotkey(),
+            mic_mute: default_mic_hotkey(),
+            clipboard: default_clipboard_hotkey(),
+        }
+    }
+}
+
+impl ToolHotkeys {
+    /// Normalizes all 4 tool hotkey specs, falling back to safe defaults on malformed strings.
+    #[must_use]
+    pub fn sanitized(self) -> Self {
+        Self {
+            area: sanitize_hotkey_spec(&self.area, "alt+shift+s"),
+            ocr: sanitize_hotkey_spec(&self.ocr, "alt+shift+o"),
+            mic_mute: sanitize_hotkey_spec(&self.mic_mute, "alt+shift+m"),
+            clipboard: sanitize_hotkey_spec(&self.clipboard, "alt+shift+v"),
+        }
+    }
+}
+
 /// Optional animated character living inside the compact pill.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -220,6 +402,15 @@ pub struct IslandSettings {
     /// Optional fixed `#RRGGBB` accent override; `None` samples live album-art colors automatically.
     #[serde(default)]
     pub accent_color: Option<String>,
+    /// Ordered 8-slot customization for the Home tab 2×4 Quick Action Grid.
+    #[serde(default = "default_home_tiles")]
+    pub home_tiles: Vec<HomeTileId>,
+    /// Optional auto-expire retention window (hours) for unpinned clipboard items (`None`, `1`, `24`, `168`).
+    #[serde(default)]
+    pub clipboard_retention_hours: Option<u32>,
+    /// Customizable global hotkeys for Area Screenshot, OCR, Mic Mute, and Clipboard Vault.
+    #[serde(default)]
+    pub tool_hotkeys: ToolHotkeys,
 }
 
 const fn default_scale() -> f32 {
@@ -240,6 +431,42 @@ const fn default_oled_timeout() -> u16 {
 
 fn default_command_shortcut() -> String {
     "alt+space".into()
+}
+
+fn default_home_tiles() -> Vec<HomeTileId> {
+    HomeTileId::DEFAULTS.to_vec()
+}
+
+/// Ensures the Home action grid always holds exactly 8 unique tiles, padding missing slots from defaults.
+#[must_use]
+pub fn sanitize_home_tiles(tiles: &[HomeTileId]) -> Vec<HomeTileId> {
+    let mut out = Vec::with_capacity(8);
+    for &tile in tiles {
+        if out.len() == 8 {
+            break;
+        }
+        if !out.contains(&tile) {
+            out.push(tile);
+        }
+    }
+    for tile in HomeTileId::DEFAULTS {
+        if out.len() == 8 {
+            break;
+        }
+        if !out.contains(&tile) {
+            out.push(tile);
+        }
+    }
+    out
+}
+
+const fn sanitize_clipboard_retention(hours: Option<u32>) -> Option<u32> {
+    match hours {
+        Some(1) => Some(1),
+        Some(24) => Some(24),
+        Some(168) => Some(168),
+        _ => None,
+    }
 }
 
 impl Default for IslandSettings {
@@ -268,6 +495,9 @@ impl Default for IslandSettings {
             shape: IslandShape::Notch,
             anchor: IslandAnchor::Center,
             accent_color: None,
+            home_tiles: default_home_tiles(),
+            clipboard_retention_hours: None,
+            tool_hotkeys: ToolHotkeys::default(),
         }
     }
 }
@@ -305,6 +535,10 @@ impl IslandSettings {
             _ => default_command_shortcut(),
         };
         self.accent_color = self.accent_color.as_deref().and_then(sanitize_hex_color);
+        self.home_tiles = sanitize_home_tiles(&self.home_tiles);
+        self.clipboard_retention_hours =
+            sanitize_clipboard_retention(self.clipboard_retention_hours);
+        self.tool_hotkeys = self.tool_hotkeys.sanitized();
         self
     }
 }
@@ -655,7 +889,83 @@ mod tests {
         assert_eq!(parsed.shape, IslandShape::Notch);
         assert_eq!(parsed.anchor, IslandAnchor::Center);
         assert_eq!(parsed.accent_color, None);
+        assert_eq!(parsed.home_tiles, HomeTileId::DEFAULTS);
+        assert_eq!(parsed.clipboard_retention_hours, None);
+        assert_eq!(parsed.tool_hotkeys, ToolHotkeys::default());
         Ok(())
+    }
+
+    #[test]
+    fn settings_sanitize_dedups_home_tiles_and_validates_retention_and_hotkeys() {
+        let s = IslandSettings {
+            home_tiles: vec![
+                HomeTileId::LockPc,
+                HomeTileId::LockPc,
+                HomeTileId::Stopwatch,
+            ],
+            clipboard_retention_hours: Some(42),
+            tool_hotkeys: ToolHotkeys {
+                area: " CTRL+SHIFT+S ".into(),
+                ocr: "shift+o".into(), // unsafe bare shift+letter -> falls back
+                mic_mute: "off".into(),
+                clipboard: "alt+f4".into(),
+            },
+            ..Default::default()
+        }
+        .sanitized();
+
+        assert_eq!(s.home_tiles.len(), 8);
+        assert_eq!(s.home_tiles[0], HomeTileId::LockPc);
+        assert_eq!(s.home_tiles[1], HomeTileId::Stopwatch);
+        assert_eq!(s.home_tiles[2], HomeTileId::Area);
+        assert_eq!(s.clipboard_retention_hours, None);
+        assert_eq!(s.tool_hotkeys.area, "ctrl+shift+s");
+        assert_eq!(s.tool_hotkeys.ocr, "alt+shift+o");
+        assert_eq!(s.tool_hotkeys.mic_mute, "off");
+        assert_eq!(s.tool_hotkeys.clipboard, "alt+f4");
+
+        let valid_ret = IslandSettings {
+            clipboard_retention_hours: Some(24),
+            ..Default::default()
+        }
+        .sanitized();
+        assert_eq!(valid_ret.clipboard_retention_hours, Some(24));
+    }
+
+    #[test]
+    fn parses_valid_hotkey_chords_and_rejects_unmodified_or_bare_shift_keys() {
+        assert_eq!(
+            parse_hotkey_chord("alt+shift+s"),
+            Some(HotkeyChord {
+                alt: true,
+                ctrl: false,
+                shift: true,
+                vk: u32::from(b'S'),
+            })
+        );
+        assert_eq!(
+            parse_hotkey_chord("ctrl+space"),
+            Some(HotkeyChord {
+                alt: false,
+                ctrl: true,
+                shift: false,
+                vk: 0x20,
+            })
+        );
+        assert_eq!(
+            parse_hotkey_chord("alt+f9"),
+            Some(HotkeyChord {
+                alt: true,
+                ctrl: false,
+                shift: false,
+                vk: 0x78,
+            })
+        );
+        assert_eq!(parse_hotkey_chord("off"), None);
+        assert_eq!(parse_hotkey_chord("s"), None);
+        assert_eq!(parse_hotkey_chord("shift+s"), None);
+        assert_eq!(parse_hotkey_chord("ctrl+alt"), None);
+        assert_eq!(parse_hotkey_chord("ctrl+f13"), None);
     }
 
     #[test]
