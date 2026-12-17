@@ -2,6 +2,53 @@ export type ThemeMode = "dark" | "light";
 export type SurfaceMaterial = "oledBlack" | "liquidGlassDark" | "frostedLight";
 export type IslandShape = "notch" | "floatingPill" | "flushCapsule" | "chamfer" | "squircle";
 export type IslandAnchor = "left" | "center" | "right";
+export type HomeTileId =
+  | "area"
+  | "fullscreen"
+  | "ocr"
+  | "qr"
+  | "color"
+  | "plain"
+  | "record"
+  | "command"
+  | "micMute"
+  | "lockPc"
+  | "sleepPc"
+  | "darkMode"
+  | "stopwatch"
+  | "settings";
+
+export interface ToolHotkeys {
+  area: string;
+  ocr: string;
+  micMute: string;
+  clipboard: string;
+}
+
+export interface StopwatchState {
+  running: boolean;
+  startedAtMs: number | null;
+  accumulatedMs: number;
+  laps: number[];
+}
+
+export const DEFAULT_HOME_TILES: readonly HomeTileId[] = [
+  "area",
+  "fullscreen",
+  "ocr",
+  "qr",
+  "color",
+  "plain",
+  "record",
+  "command",
+];
+
+export const DEFAULT_TOOL_HOTKEYS: ToolHotkeys = {
+  area: "alt+shift+s",
+  ocr: "alt+shift+o",
+  micMute: "alt+shift+m",
+  clipboard: "alt+shift+v",
+};
 export type OledIdleBehavior = "off" | "dim" | "stealthCollapse";
 export type TabBarProtection = "smartDodge" | "reserveTopSpace" | "autoTuckBrowsers" | "off";
 export type CharacterStyle = "none" | "cat";
@@ -55,6 +102,9 @@ export interface IslandSettings {
   shape: IslandShape;
   anchor: IslandAnchor;
   accentColor: string | null;
+  homeTiles: HomeTileId[];
+  clipboardRetentionHours: number | null;
+  toolHotkeys: ToolHotkeys;
 }
 
 export interface MediaSnapshot {
@@ -114,7 +164,7 @@ export interface BluetoothBatteryDevice {
 }
 
 export interface StatusHudEvent {
-  kind: "capsLock" | "micMute" | "bluetooth" | string;
+  kind: "capsLock" | "micMute" | "bluetooth" | "keyboard" | string;
   label: string;
   detail: string;
   active: boolean;
@@ -460,4 +510,7 @@ export const DEFAULT_SETTINGS: IslandSettings = {
   shape: "notch",
   anchor: "center",
   accentColor: null,
+  homeTiles: [...DEFAULT_HOME_TILES],
+  clipboardRetentionHours: null,
+  toolHotkeys: { ...DEFAULT_TOOL_HOTKEYS },
 };

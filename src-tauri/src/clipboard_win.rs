@@ -8,6 +8,8 @@ use island_core::IslandStore;
 use tauri::AppHandle;
 use tokio_util::sync::CancellationToken;
 
+use crate::state::RuntimeFlags;
+
 /// Suppresses self-recording when the island itself writes to the clipboard for pasting.
 static IGNORE_NEXT_CLIP_EVENT: AtomicBool = AtomicBool::new(false);
 
@@ -15,14 +17,15 @@ static IGNORE_NEXT_CLIP_EVENT: AtomicBool = AtomicBool::new(false);
 pub fn spawn_clipboard_listener(
     app: AppHandle,
     store: Arc<Mutex<IslandStore>>,
+    flags: Arc<RuntimeFlags>,
     cancel: CancellationToken,
 ) {
     #[cfg(windows)]
-    win32::spawn(app, store, cancel);
+    win32::spawn(app, store, flags, cancel);
 
     #[cfg(not(windows))]
     {
-        let _ = (app, store, cancel);
+        let _ = (app, store, flags, cancel);
     }
 }
 
@@ -171,23 +174,34 @@ mod win32 {
     struct ListenerContext {
         app: AppHandle,
         store: Arc<Mutex<IslandStore>>,
+        flags: Arc<crate::state::RuntimeFlags>,
         exclude_fmt: u32,
         history_fmt: u32,
         cloud_fmt: u32,
         viewer_ignore_fmt: u32,
     }
 
-    pub fn spawn(app: AppHandle, store: Arc<Mutex<IslandStore>>, cancel: CancellationToken) {
+    pub fn spawn(
+        app: AppHandle,
+        store: Arc<Mutex<IslandStore>>,
+        flags: Arc<crate::state::RuntimeFlags>,
+        cancel: CancellationToken,
+    ) {
         let res = std::thread::Builder::new()
             .name("island-clipboard-win32".into())
-            .spawn(move || run_message_loop(app, store, cancel));
+            .spawn(move || run_message_loop(app, store, flags, cancel));
 
         if let Err(err) = res {
             tracing::error!(error = %err, "failed to spawn clipboard listener thread");
         }
     }
 
-    fn run_message_loop(app: AppHandle, store: Arc<Mutex<IslandStore>>, cancel: CancellationToken) {
+    fn run_message_loop(
+        app: AppHandle,
+        store: Arc<Mutex<IslandStore>>,
+        flags: Arc<crate::state::RuntimeFlags>,
+        cancel: CancellationToken,
+    ) {
         let class_name: Vec<u16> = "IslandClipboardSink\0".encode_utf16().collect();
         let wc = WNDCLASSW {
             lpfnWndProc: Some(clipboard_wnd_proc),
@@ -251,6 +265,7 @@ mod win32 {
         let ctx = ListenerContext {
             app,
             store,
+            flags,
             exclude_fmt,
             history_fmt,
             cloud_fmt,
@@ -347,11 +362,17 @@ mod win32 {
             return;
         }
 
+        let retention_hours = ctx.flags.clipboard_retention_hours();
         match capture_clipboard_atomically(ctx) {
             Some(CapturedClipboard::Text(text)) => {
                 if let Ok(store) = ctx.store.lock()
-                    && let Ok(Some((item, evicted))) = store.record_clipboard_text(&text)
+                    && let Ok(Some((item, mut evicted))) = store.record_clipboard_text(&text)
                 {
+                    if retention_hours > 0
+                        && let Ok(expired) = store.prune_expired_clipboard(retention_hours)
+                    {
+                        evicted.extend(expired);
+                    }
                     for old_asset in evicted {
                         let _ = std::fs::remove_file(old_asset);
                     }
@@ -364,9 +385,14 @@ mod win32 {
                 {
                     let label = format!("Image {width}×{height}");
                     if let Ok(store) = ctx.store.lock()
-                        && let Ok((item, evicted)) =
+                        && let Ok((item, mut evicted)) =
                             store.record_clipboard_image(&label, &hash, &asset_path, &thumb_url)
                     {
+                        if retention_hours > 0
+                            && let Ok(expired) = store.prune_expired_clipboard(retention_hours)
+                        {
+                            evicted.extend(expired);
+                        }
                         for old_asset in evicted {
                             let _ = std::fs::remove_file(old_asset);
                         }

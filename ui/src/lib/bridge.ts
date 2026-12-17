@@ -274,6 +274,20 @@ export async function listClipboard(query?: string): Promise<ClipboardItem[]> {
   return invoke<ClipboardItem[]>("list_clipboard", { query: query ?? null });
 }
 
+export async function readClipboardImageBytes(id: number): Promise<ArrayBuffer> {
+  return invoke<ArrayBuffer>("read_clipboard_image_bytes", { id });
+}
+
+export async function saveClipboardImageFile(id: number): Promise<string> {
+  if (!isTauriRuntime()) return "Pictures/Screenshots/preview.png";
+  return invoke<string>("save_clipboard_image_file", { id });
+}
+
+export async function sendClipboardImageToShelf(id: number): Promise<ShelfItem[]> {
+  if (!isTauriRuntime()) return [];
+  return invoke<ShelfItem[]>("send_clipboard_image_to_shelf", { id });
+}
+
 export async function pasteClipboardItem(text: string): Promise<void> {
   if (!isTauriRuntime()) return;
   return invoke("paste_clipboard_item", { text });
@@ -337,6 +351,11 @@ export async function launchPinnedApp(id: number): Promise<void> {
 export async function removePinnedApp(id: number): Promise<PinnedApp[]> {
   if (!isTauriRuntime()) return [];
   return invoke<PinnedApp[]>("remove_pinned_app", { id });
+}
+
+export async function reorderPinnedApps(orderedIds: number[]): Promise<PinnedApp[]> {
+  if (!isTauriRuntime()) return [];
+  return invoke<PinnedApp[]>("reorder_pinned_apps", { orderedIds });
 }
 
 // Phase 4: Drag-and-Drop File Shelf
@@ -564,6 +583,16 @@ export async function openVpnSettings(): Promise<void> {
   return invoke("open_vpn_settings");
 }
 
+export async function lockWorkstation(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  return invoke("lock_workstation");
+}
+
+export async function sleepWorkstation(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  return invoke("sleep_workstation");
+}
+
 export async function searchWeatherLocations(query: string): Promise<WeatherLocation[]> {
   if (!isTauriRuntime()) return [];
   return invoke<WeatherLocation[]>("search_weather_locations", { query });
@@ -670,8 +699,8 @@ export async function testAiConnection(params: {
 export async function checkForUpdates(): Promise<UpdateInfo> {
   if (!isTauriRuntime()) {
     return {
-      currentVersion: "1.3.2",
-      latestVersion: "1.3.2",
+      currentVersion: "1.4.0",
+      latestVersion: "1.4.0",
       updateAvailable: false,
       installKind: "portable",
       releaseUrl: "https://github.com/thimira20011/windows-dynamic-island/releases",

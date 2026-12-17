@@ -26,6 +26,7 @@ import {
   launchPinnedApp,
   listClipboard,
   loadFolderNote,
+  lockWorkstation,
   openExternalUrl,
   pasteClipboardImage,
   pasteClipboardItem,
@@ -35,8 +36,11 @@ import {
   refreshAudio,
   removePinnedApp,
   removeShelfItem,
+  reorderPinnedApps,
   revealShelfItem,
+  saveClipboardImageFile,
   saveNote,
+  sendClipboardImageToShelf,
   sendMediaCommand,
   setAudioDevice,
   setAudioVolume,
@@ -44,6 +48,7 @@ import {
   setIslandVisibility,
   setTypingFocus,
   setWindowsDarkMode,
+  sleepWorkstation,
   snoozeReminder,
   startCaptureTool,
   startShelfDrag,
@@ -66,6 +71,7 @@ import {
   type Activity,
   type AudioState,
   type ClipboardItem,
+  type HomeTileId,
   type IslandSettings,
   type LyricLine,
   type MediaCommand,
@@ -79,6 +85,7 @@ import {
   type ReminderItem,
   type ShelfItem,
   type StatusHudEvent,
+  type StopwatchState,
   type SurfaceMaterial,
   type SystemTelemetry,
   type TabId,
@@ -265,6 +272,13 @@ export function App() {
   const [activeNote, setActiveNote] = useState<NoteItem | null>(null);
   const [reminders, setReminders] = useState<ReminderItem[]>([]);
   const [timer, setTimer] = useState<TimerSnapshot>(EMPTY_TIMER);
+  const [noteClockMode, setNoteClockMode] = useState<"timer" | "stopwatch">("timer");
+  const [stopwatch, setStopwatch] = useState<StopwatchState>({
+    running: false,
+    startedAtMs: null,
+    accumulatedMs: 0,
+    laps: [],
+  });
   const [recording, setRecording] = useState<RecordingStatus>({
     active: false,
     elapsedSecs: 0,
@@ -837,6 +851,43 @@ export function App() {
     toggleMicMute();
   }, []);
 
+  const handleStopwatchToggle = useCallback(() => {
+    const now = Date.now();
+    setStopwatch((prev) => {
+      if (prev.running && prev.startedAtMs !== null) {
+        return {
+          ...prev,
+          running: false,
+          startedAtMs: null,
+          accumulatedMs: prev.accumulatedMs + Math.max(0, now - prev.startedAtMs),
+        };
+      }
+      return {
+        ...prev,
+        running: true,
+        startedAtMs: now,
+      };
+    });
+  }, []);
+
+  const handleStopwatchLap = useCallback(() => {
+    const now = Date.now();
+    setStopwatch((prev) => {
+      const elapsed =
+        prev.accumulatedMs +
+        (prev.running && prev.startedAtMs !== null ? Math.max(0, now - prev.startedAtMs) : 0);
+      if (elapsed <= 0) return prev;
+      return {
+        ...prev,
+        laps: [...prev.laps.slice(-19), elapsed],
+      };
+    });
+  }, []);
+
+  const handleStopwatchReset = useCallback(() => {
+    setStopwatch({ running: false, startedAtMs: null, accumulatedMs: 0, laps: [] });
+  }, []);
+
   // Mouse-wheel volume control directly on the collapsed compact pill (no expansion needed).
   useEffect(() => {
     const el = compactWheelRef.current;
@@ -874,6 +925,38 @@ export function App() {
         setTypingFocus(true);
         return;
       }
+      if (actionId === "micMute") {
+        handleToggleMicMute();
+        return;
+      }
+      if (actionId === "lockPc") {
+        setPinned(false);
+        setHovered(false);
+        void lockWorkstation().catch((e) => showNotice(String(e)));
+        return;
+      }
+      if (actionId === "sleepPc") {
+        setPinned(false);
+        setHovered(false);
+        void sleepWorkstation().catch((e) => showNotice(String(e)));
+        return;
+      }
+      if (actionId === "darkMode") {
+        const nextDark = !isWindowsDark;
+        void setWindowsDarkMode(nextDark)
+          .then(() => showNotice(nextDark ? "Windows set to Dark Mode" : "Windows set to Light Mode"))
+          .catch((e) => showNotice(String(e)));
+        return;
+      }
+      if (actionId === "stopwatch") {
+        setNoteClockMode("stopwatch");
+        setActiveTab("note");
+        return;
+      }
+      if (actionId === "settings") {
+        setActiveTab("settings");
+        return;
+      }
       if (actionId === "record" && recording.active) {
         void stopScreenRecording().then((status) => setRecording(status));
         return;
@@ -890,7 +973,7 @@ export function App() {
       setHovered(false);
       void startCaptureTool(modeMap[actionId]).catch((e) => showNotice(String(e)));
     },
-    [recording.active, showNotice]
+    [recording.active, isWindowsDark, handleToggleMicMute, showNotice]
   );
   quickActionRef.current = handleQuickAction;
 
@@ -1309,6 +1392,9 @@ export function App() {
                         netDownHistory={netDownHistory}
                         netUpHistory={netUpHistory}
                         pinnedApps={pinnedApps}
+                        homeTiles={settings.homeTiles}
+                        isWindowsDark={isWindowsDark}
+                        stopwatchRunning={stopwatch.running}
                         accentHex={accentHex}
                         livePositionSecs={livePosSecs}
                         activeLyric={activeLyric}
@@ -1330,6 +1416,9 @@ export function App() {
                         onToggleMicMute={handleToggleMicMute}
                         onSelectAudioDevice={(id) => setAudioDevice(id)}
                         onQuickAction={handleQuickAction}
+                        onUpdateHomeTiles={(nextTiles: HomeTileId[]) =>
+                          handleSettingsChange({ ...settings, homeTiles: nextTiles })
+                        }
                         onPinApp={() => {
                           void pickAndPinApp().then((apps) => setPinnedApps(apps));
                         }}
@@ -1342,6 +1431,20 @@ export function App() {
                             showNotice("App unpinned");
                           });
                         }}
+                        onReorderApps={(orderedIds) => {
+                          // Optimistically reorder immediately, then persist via SQLite transaction.
+                          setPinnedApps((prev) => {
+                            const byId = new Map(prev.map((a) => [a.id, a]));
+                            return orderedIds
+                              .map((id) => byId.get(id))
+                              .filter((a): a is PinnedApp => a !== undefined);
+                          });
+                          void reorderPinnedApps(orderedIds)
+                            .then((apps) => {
+                              if (apps.length > 0) setPinnedApps(apps);
+                            })
+                            .catch((e) => showNotice(String(e)));
+                        }}
                       />
                     )}
                     {activeTab === "clipboard" && (
@@ -1349,6 +1452,19 @@ export function App() {
                         items={clipboard}
                         onPaste={handlePasteText}
                         onPasteImage={handlePasteImage}
+                        onSaveImage={(id) => {
+                          void saveClipboardImageFile(id)
+                            .then(() => showNotice("Saved PNG to Pictures/Screenshots"))
+                            .catch((e) => showNotice(String(e)));
+                        }}
+                        onSendImageToShelf={(id) => {
+                          void sendClipboardImageToShelf(id)
+                            .then((items) => {
+                              setShelfItems(items);
+                              showNotice("Image added to Shelf");
+                            })
+                            .catch((e) => showNotice(String(e)));
+                        }}
                         onTogglePin={(id) => {
                           void toggleClipboardPin(id).then((next) => {
                             setClipboard(next);
@@ -1407,6 +1523,12 @@ export function App() {
                         activeNote={activeNote}
                         reminders={reminders}
                         timer={timer}
+                        stopwatch={stopwatch}
+                        clockMode={noteClockMode}
+                        onClockModeChange={setNoteClockMode}
+                        onStopwatchToggle={handleStopwatchToggle}
+                        onStopwatchLap={handleStopwatchLap}
+                        onStopwatchReset={handleStopwatchReset}
                         onSelectFolder={(folderId) => {
                           void loadFolderNote(folderId).then(setActiveNote);
                         }}

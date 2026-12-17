@@ -10,6 +10,7 @@ import {
   Camera,
   CaseUpper,
   Disc3,
+  Globe,
   Inbox,
   Mic,
   MicOff,
@@ -265,28 +266,31 @@ export const CompactPill = memo(function CompactPill({
     );
   }
 
-  // -1.5. Transient Status Micro-HUD (Caps Lock, Mic Mute hotkey, Bluetooth battery connect)
+  // -1.5. Transient Status Micro-HUD (Caps Lock, Input Language, Mic Mute hotkey, Bluetooth connect)
   if (statusHud) {
     const isBt = statusHud.kind === "bluetooth";
+    const isKb = statusHud.kind === "keyboard";
     const isMic = statusHud.kind === "micMute";
-    const badgeBg = isBt
-      ? "var(--island-badge-info-bg)"
-      : isMic
-        ? statusHud.active
-          ? "var(--island-badge-danger-bg)"
-          : "var(--island-badge-ok-bg)"
-        : statusHud.active
-          ? "var(--island-badge-warn-bg)"
-          : "var(--island-surface-active)";
-    const badgeFg = isBt
-      ? "var(--island-accent-sky)"
-      : isMic
-        ? statusHud.active
-          ? "var(--island-danger)"
-          : "var(--island-ok)"
-        : statusHud.active
-          ? "var(--island-warn)"
-          : "var(--island-text-secondary)";
+    const badgeBg =
+      isBt || isKb
+        ? "var(--island-badge-info-bg)"
+        : isMic
+          ? statusHud.active
+            ? "var(--island-badge-danger-bg)"
+            : "var(--island-badge-ok-bg)"
+          : statusHud.active
+            ? "var(--island-badge-warn-bg)"
+            : "var(--island-surface-active)";
+    const badgeFg =
+      isBt || isKb
+        ? "var(--island-accent-sky)"
+        : isMic
+          ? statusHud.active
+            ? "var(--island-danger)"
+            : "var(--island-ok)"
+          : statusHud.active
+            ? "var(--island-warn)"
+            : "var(--island-text-secondary)";
 
     return (
       <div
@@ -300,6 +304,8 @@ export const CompactPill = memo(function CompactPill({
           >
             {isBt ? (
               <Bluetooth className="h-3 w-3" strokeWidth={2.2} />
+            ) : isKb ? (
+              <Globe className="h-3 w-3" strokeWidth={2.2} />
             ) : isMic ? (
               statusHud.active ? (
                 <MicOff className="h-3 w-3" strokeWidth={2.2} />

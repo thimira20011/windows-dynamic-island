@@ -65,16 +65,16 @@ Most desktop overlays either burn 300 MB of RAM on Electron, steal focus from yo
 ### Live Media, Audio HUD & Real-Time Activities
 - **YouTube-Music-Style Wavy Media Player + Synced Lyrics:** Native Windows SMTC integration with album art, dominant-color ambient wash, animated wavy visual progress bar (flattens calmly when paused), real WASAPI peak-driven equalizer bars + album-tinted bottom liquid wave, smooth title/lyric marquee, and SQLite-cached LRCLIB synced lyrics.
 - **Hardware Volume HUD, Per-App Mixer & Scroll-Wheel Everywhere:** Pressing hardware Volume/Mute keys (via zero-polling WASAPI `IAudioEndpointVolumeCallback`) or **scrolling your mouse wheel directly over the compact pill** morphs the notch into a live volume HUD. Open the **Per-App WASAPI Mixer** right from the Home audio bar to control individual apps (Spotify, Chrome, Discord, Games) with mouse-wheel sliders and per-app mute.
-- **Bluetooth Battery, Caps Lock & Mic-Mute Micro-HUD:** Native Windows PnP Bluetooth battery indicators in Quick Toggles plus AirPods-style connect pill badges, instant **Caps Lock** toggle HUD, one-click system **Mic Mute** (`Alt+Shift+M`), and kernel-event `RegNotifyChangeKeyValue` mic & webcam privacy alerts (<5 ms latency, 0% idle CPU).
+- **Bluetooth Battery, Caps Lock, Input Language & Mic-Mute Micro-HUD:** Native Windows PnP Bluetooth battery indicators in Quick Toggles plus AirPods-style connect pill badges, instant **Caps Lock** and **Keyboard Input Language** (`EN-US`, `SI-LK`, etc.) toggle HUDs, one-click system **Mic Mute**, and kernel-event `RegNotifyChangeKeyValue` mic & webcam privacy alerts (<5 ms latency, 0% idle CPU).
 - **Real-Time Network Traffic (`↓ / ↑` + Dual-Trace Oscilloscope):** Zero-allocation 64-bit kernel `GetIfTable2` per-`NET_LUID` throughput sampler in the compact pill, live 24-second dual-trace SVG oscilloscope on Home, and a quick-peek sparkline capsule while music is playing.
 - **Active Downloads, VPN & AI Coding Agent Monitor:** Kernel-event `ReadDirectoryChangesW` Downloads progress tracker (`MB/s`), VPN tunnel detection (WireGuard / Tailscale / OpenVPN / Wintun / PPP), and live **Claude Code** / **Codex** transcript + loopback webhook (`127.0.0.1:47821/agent`) monitoring.
 
 ### Complete Non-Focus-Stealing Productivity Hub
-- **Home Control Center:** Live WASAPI Master Volume, Mic Mute, **Audio Output Device Switcher**, native-icon **Quick App Dock** (`SHGetFileInfoW`), and one-click **Plain Text** clipboard formatting strip.
-- **Text & Image Clipboard History:** Event-driven `WM_CLIPBOARDUPDATE` listener storing SHA-256 deduplicated text and `CF_DIB` screenshot thumbnails locally (honoring password-manager exclusion markers). Click any text or image entry to paste directly into your active window via `SendInput(Ctrl+V)` without stealing focus.
+- **Customizable Home Control Center & Drag-to-Reorder App Dock:** Personalize all 8 tiles in the 2×4 Home grid (right-click any tile or tap the pencil icon to swap in `Mic Mute`, `Lock PC`, `Sleep`, `Dark Mode`, `Stopwatch`, or `Settings`), drag pinned app icons left/right in the native-icon dock (`SHGetFileInfoW`), control WASAPI Volume / Per-App Mixer / Audio Output Devices, and strip rich clipboard formatting in 1 click.
+- **Text & Image Clipboard History with Full-Size Preview & Auto-Expire:** Event-driven `WM_CLIPBOARDUPDATE` listener storing SHA-256 deduplicated text and `CF_DIB` screenshots locally (honoring password-manager exclusion markers). Click any entry to paste directly into your active window via `SendInput(Ctrl+V)` without stealing focus, click the eye icon on screenshots for a lazy binary-streamed full-resolution preview (*Paste / Save PNG / Send to Shelf*), and set optional auto-expire (`Off / 1h / 24h / 7d`) for unpinned items.
 - **Drag-and-Drop File Shelf:** Drag files from Explorer onto the top bezel to stage them, then drag staged cards straight out into browsers, chat apps, or Explorer via native Windows OLE (`SHCreateDataObject` + `DoDragDrop`), or reveal in Explorer in one click.
 - **Screen Capture Suite:** Area & Full-Screen capture with built-in Canvas Markup Editor (Arrow, Box, Pen, Blur/Pixelate redaction, Text, Undo/Redo → Copy / Save / Send to Shelf), offline **Windows OCR** (`Windows::Media::Ocr`), pure-Rust **QR Code Scanner**, **11×11 Magnified Color Picker Loupe** (HEX/RGB/HSL + swatches), and native **Screen Recorder** to hardware H.264 `.mp4` (Media Foundation) or `.gif` with live `● 0:14 | MP4 | ■ Stop` pill HUD.
-- **Notes, Pomodoro Timer & Natural-Language Reminders:** Multi-folder Markdown-lite notes with interactive checklists, circular Pomodoro countdown ring (`5m / 15m / 25m / 45m`, `+1m`, gentle Web Audio chime), and offline natural-language reminders (`"Call mum tomorrow at 9"`, `"Review PR in 25 min"`) with `+5m` snooze.
+- **Notes, Pomodoro Timer, Stopwatch & Natural-Language Reminders:** Multi-folder Markdown-lite notes with interactive checklists, circular ring card switching between **Pomodoro Countdown** (`5m / 15m / 25m / 45m`, `+1m`, gentle Web Audio chime) and **Stopwatch** (with lap splits & 0% idle CPU when collapsed), plus offline natural-language reminders (`"Call mum tomorrow at 9"`, `"Review PR in 25 min"`) with `+5m` snooze.
 - **Offline Text Tools:** `UPPER`, `lower`, `Title`, `camelCase`, `snake_case`, `kebab-case`, whitespace clean, sort/dedup, JSON pretty/minify, URL & Base64 codec, SHA-256 hash, and live `chars / words / lines / bytes` stats.
 - **Quick Toggles, Weather, Command Bar & Local BYOK AI Chat:** Native Windows Wi-Fi & Bluetooth toggles, Windows Dark/Light Mode switch, DDC/CI + WMI display brightness bar, keyless Open-Meteo 7-day Weather forecast, live-rebindable **Command Bar** (`Alt+Space` — Start Menu app launcher, math/unit calculator, `/slash` commands), and streaming OpenAI-compatible **BYOK AI Chat** (**Gemini**, **OpenAI**, **OpenRouter**, **Groq**, **DeepSeek**, **Ollama**, **LM Studio**) with Windows DPAPI-encrypted keys, **Test Connection**, Markdown code copy blocks, and Stop streaming.
 - **Built-In Rate-Limit-Free SHA-256 Verified Auto-Updater:** Resolves releases via zero-quota GitHub redirect + `SHA256SUMS.txt` CDN manifest (never hitting `api.github.com` HTTP 403 limits), matches your exact installation type (`.msi`, `*-setup.exe`, or portable `.exe`), verifies SHA-256 digests, and upgrades cleanly in 1 click via native UAC `ShellExecuteW` or atomic NTFS swap.
@@ -88,9 +88,9 @@ Grab the latest release from the [**GitHub Releases page**](https://github.com/t
 
 | Package | Best For | Filename |
 | :--- | :--- | :--- |
-| **MSI Installer** | System-wide install (`C:\Program Files\`) | `windows-dynamic-island-v1.3.2-x64.msi` |
-| **NSIS Setup** | Per-user install (no admin needed) | `windows-dynamic-island-v1.3.2-x64-setup.exe` |
-| **Portable `.exe`** | Run anywhere with zero installation | `windows-dynamic-island-v1.3.2-windows-x64.exe` |
+| **MSI Installer** | System-wide install (`C:\Program Files\`) | `windows-dynamic-island-v1.4.0-x64.msi` |
+| **NSIS Setup** | Per-user install (no admin needed) | `windows-dynamic-island-v1.4.0-x64-setup.exe` |
+| **Portable `.exe`** | Run anywhere with zero installation | `windows-dynamic-island-v1.4.0-windows-x64.exe` |
 
 > **Note:** Windows 10 & 11 include Microsoft Edge WebView2 out of the box. Future updates appear right inside **Settings** with 1-click SHA-256 verified installation.
 
@@ -120,7 +120,7 @@ cargo build --release -p windows-dynamic-island
 | **Instant Volume Control** | **Scroll mouse wheel** directly over the compact pill (or any slider bar) |
 | **Instant Click-Through** | **Hold `Alt`** anytime to retract the pill and click tabs underneath |
 | **Open Command Bar** | `Alt + Space` *(customizable in Settings: `Ctrl+Space`, `Ctrl+Shift+Space`, `Alt+K`, `Off`)* |
-| **Quick Tool Hotkeys** | `Alt+Shift+S` Area Screenshot · `Alt+Shift+O` OCR · `Alt+Shift+M` Mic Mute · `Alt+Shift+V` Clipboard *(toggleable in Settings)* |
+| **Quick Tool Hotkeys** | Customizable per-tool in Settings (defaults: `Alt+Shift+S` Area · `O` OCR · `M` Mic Mute · `V` Clipboard, or `Off`) |
 | **Stage Files on Shelf** | Drag files from File Explorer onto the top bezel |
 | **Dismiss Hub / Modal** | `Esc` |
 

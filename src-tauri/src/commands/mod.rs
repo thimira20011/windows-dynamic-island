@@ -160,15 +160,22 @@ pub fn update_settings(
     state: State<'_, AppState>,
     app: AppHandle,
 ) -> Result<IslandSettings, String> {
-    let (prev_launch_at_login, saved) = {
+    let (prev_launch_at_login, saved, evicted_clips) = {
         let store = state
             .store
             .lock()
             .map_err(|_| "settings store lock poisoned".to_owned())?;
         let prev = store.load_settings().unwrap_or_default();
         let saved = store.save_settings(&settings).map_err(|e| e.to_string())?;
-        (prev.launch_at_login, saved)
+        let evicted = saved
+            .clipboard_retention_hours
+            .and_then(|h| store.prune_expired_clipboard(h).ok())
+            .unwrap_or_default();
+        (prev.launch_at_login, saved, evicted)
     };
+    for old_asset in evicted_clips {
+        let _ = std::fs::remove_file(old_asset);
+    }
 
     state.flags.sync_from_settings(&saved);
 
@@ -188,9 +195,11 @@ pub fn update_settings(
         }
     }
 
-    state
-        .hotkeys
-        .configure(&saved.command_shortcut, saved.quick_tool_hotkeys);
+    state.hotkeys.configure(
+        &saved.command_shortcut,
+        saved.quick_tool_hotkeys,
+        &saved.tool_hotkeys,
+    );
 
     if prev_launch_at_login != saved.launch_at_login
         && let Err(err) = startup::set_launch_at_login(saved.launch_at_login)

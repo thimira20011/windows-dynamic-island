@@ -4,6 +4,7 @@ import {
   Check,
   CheckSquare,
   Copy,
+  Flag,
   Highlighter,
   Italic,
   List,
@@ -17,13 +18,25 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { copyPlainText } from "../lib/bridge";
-import type { NoteFolder, NoteItem, ReminderItem, TimerSnapshot } from "../types";
+import type {
+  NoteFolder,
+  NoteItem,
+  ReminderItem,
+  StopwatchState,
+  TimerSnapshot,
+} from "../types";
 
 interface NoteTabProps {
   folders: NoteFolder[];
   activeNote: NoteItem | null;
   reminders: ReminderItem[];
   timer: TimerSnapshot;
+  stopwatch: StopwatchState;
+  clockMode: "timer" | "stopwatch";
+  onClockModeChange: (mode: "timer" | "stopwatch") => void;
+  onStopwatchToggle: () => void;
+  onStopwatchLap: () => void;
+  onStopwatchReset: () => void;
   onSelectFolder: (folderId: number) => void;
   onCreateFolder: (name: string) => void;
   onDeleteFolder: (folderId: number) => void;
@@ -47,6 +60,14 @@ function formatTimerClock(secs: number): string {
   const m = Math.floor(safe / 60);
   const s = safe % 60;
   return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+}
+
+function formatStopwatchMs(ms: number): string {
+  const safe = Math.max(0, Math.floor(ms));
+  const mins = Math.floor(safe / 60_000);
+  const secs = Math.floor((safe % 60_000) / 1000);
+  const tenths = Math.floor((safe % 1000) / 100);
+  return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}.${tenths}`;
 }
 
 function formatDueLabel(dueAtSecs: number): { label: string; overdue: boolean } {
@@ -94,6 +115,12 @@ export function NoteTab({
   activeNote,
   reminders,
   timer,
+  stopwatch,
+  clockMode,
+  onClockModeChange,
+  onStopwatchToggle,
+  onStopwatchLap,
+  onStopwatchReset,
   onSelectFolder,
   onCreateFolder,
   onDeleteFolder,
@@ -115,6 +142,21 @@ export function NoteTab({
   const [newFolderName, setNewFolderName] = useState("");
   const [reminderInput, setReminderInput] = useState("");
   const [previewMode, setPreviewMode] = useState(false);
+  const [swNowMs, setSwNowMs] = useState(() => Date.now());
+
+  // Tick Stopwatch display ONLY while NoteTab is mounted in Stopwatch mode & running (0% idle CPU).
+  useEffect(() => {
+    if (clockMode !== "stopwatch" || !stopwatch.running) return;
+    setSwNowMs(Date.now());
+    const id = window.setInterval(() => setSwNowMs(Date.now()), 100);
+    return () => window.clearInterval(id);
+  }, [clockMode, stopwatch.running]);
+
+  const stopwatchElapsedMs =
+    stopwatch.accumulatedMs +
+    (stopwatch.running && stopwatch.startedAtMs !== null
+      ? Math.max(0, swNowMs - stopwatch.startedAtMs)
+      : 0);
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const reminderInputRef = useRef<HTMLInputElement | null>(null);
@@ -508,7 +550,7 @@ export function NoteTab({
         </div>
       </div>
 
-      {/* Right Pane: Circular Pomodoro Timer + Natural-Language Reminders */}
+      {/* Right Pane: Circular Pomodoro Timer / Stopwatch + Natural-Language Reminders */}
       <div
         className="flex min-w-0 flex-col justify-between gap-2 rounded-[16px] p-3"
         style={{
@@ -516,107 +558,248 @@ export function NoteTab({
           border: "1px solid var(--island-hairline)",
         }}
       >
-        {/* Pomodoro Ring + Controls */}
+        {/* Timer / Stopwatch Switch + Ring Controls */}
         <div className="flex flex-col gap-1.5">
-          <div className="flex items-center gap-3">
-            <div className="relative flex h-[62px] w-[62px] shrink-0 items-center justify-center">
-              <svg width="62" height="62" viewBox="0 0 62 62" className="-rotate-90">
-                <circle
-                  cx="31"
-                  cy="31"
-                  r={ringR}
-                  fill="none"
-                  stroke="var(--island-track)"
-                  strokeWidth="4.5"
-                />
-                <circle
-                  cx="31"
-                  cy="31"
-                  r={ringR}
-                  fill="none"
-                  stroke="var(--island-warn)"
-                  strokeWidth="4.5"
-                  strokeLinecap="round"
-                  strokeDasharray={ringCirc}
-                  strokeDashoffset={dashOffset}
-                  style={{ transition: "stroke-dashoffset 280ms ease-out" }}
-                />
-              </svg>
-              <span className="font-mono-tabular absolute text-[13px] font-bold tracking-[-0.03em] text-[var(--island-text-primary)]">
-                {formatTimerClock(timer.remainingSecs)}
-              </span>
+          <div className="flex items-center justify-between gap-2">
+            <div
+              className="flex rounded-full p-0.5"
+              style={{ backgroundColor: "var(--island-trough)" }}
+            >
+              {(["timer", "stopwatch"] as const).map((m) => {
+                const active = clockMode === m;
+                return (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => onClockModeChange(m)}
+                    className="island-focus-ring cursor-pointer rounded-full px-2 py-0.5 text-[10px] font-semibold transition-colors"
+                    style={{
+                      backgroundColor: active ? "var(--island-surface-active)" : "transparent",
+                      color: active
+                        ? "var(--island-text-primary)"
+                        : "var(--island-text-secondary)",
+                    }}
+                  >
+                    {m === "timer" ? "Timer" : "Stopwatch"}
+                  </button>
+                );
+              })}
             </div>
-
-            <div className="flex min-w-0 flex-1 flex-col gap-1.5">
-              <button
-                type="button"
-                onClick={timer.running ? onTimerPause : onTimerStart}
-                className="island-focus-ring flex h-7 w-full cursor-pointer items-center justify-center gap-1.5 rounded-full text-[11.5px] font-semibold transition-all hover:opacity-90 active:scale-[0.97]"
-                style={{
-                  backgroundColor: timer.running
-                    ? "var(--island-surface-active)"
-                    : "var(--island-play-bg)",
-                  color: timer.running ? "var(--island-text-primary)" : "var(--island-play-fg)",
-                }}
-              >
-                {timer.running ? (
-                  <>
-                    <Pause className="h-3 w-3 fill-current" />
-                    Pause
-                  </>
-                ) : (
-                  <>
-                    <Play className="h-3 w-3 fill-current" />
-                    Start
-                  </>
-                )}
-              </button>
-
-              <div className="grid grid-cols-2 gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => onTimerAddMinute(1)}
-                  className="island-focus-ring h-6 cursor-pointer rounded-full text-[10.5px] font-semibold text-[var(--island-text-secondary)] transition-colors hover:bg-[var(--island-surface-hover)] hover:text-[var(--island-text-primary)]"
-                  style={{ backgroundColor: "var(--island-surface-active)" }}
-                >
-                  +1 min
-                </button>
-                <button
-                  type="button"
-                  onClick={onTimerReset}
-                  className="island-focus-ring flex h-6 cursor-pointer items-center justify-center gap-1 rounded-full text-[10.5px] font-semibold text-[var(--island-text-secondary)] transition-colors hover:bg-[var(--island-surface-hover)] hover:text-[var(--island-text-primary)]"
-                  style={{ backgroundColor: "var(--island-surface-active)" }}
-                >
-                  <RotateCcw className="h-2.5 w-2.5" strokeWidth={2.2} />
-                  Reset
-                </button>
+            {clockMode === "timer" ? (
+              <div className="flex shrink-0 items-center gap-0.5">
+                {PRESET_MINUTES.map((m) => (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => onTimerSetPreset(m)}
+                    className="island-focus-ring font-mono-tabular cursor-pointer rounded px-1 py-0.5 text-[10px] font-semibold transition-colors hover:bg-[var(--island-surface-hover)]"
+                    style={{
+                      color:
+                        Math.round(timer.totalSecs / 60) === m
+                          ? "var(--island-warn)"
+                          : "var(--island-text-muted)",
+                    }}
+                  >
+                    {m}m
+                  </button>
+                ))}
               </div>
-            </div>
+            ) : (
+              <span className="font-mono-tabular text-[10px] text-[var(--island-text-muted)]">
+                {stopwatch.laps.length > 0
+                  ? `${stopwatch.laps.length} ${stopwatch.laps.length === 1 ? "lap" : "laps"}`
+                  : "60s sweep"}
+              </span>
+            )}
           </div>
 
-          <div className="flex items-center justify-between gap-1">
-            <span className="font-mono-tabular truncate text-[10.5px] text-[var(--island-text-muted)]">
-              {finishCaption}
-            </span>
-            <div className="flex shrink-0 items-center gap-0.5">
-              {PRESET_MINUTES.map((m) => (
-                <button
-                  key={m}
-                  type="button"
-                  onClick={() => onTimerSetPreset(m)}
-                  className="island-focus-ring font-mono-tabular cursor-pointer rounded px-1 py-0.5 text-[10.5px] font-semibold transition-colors hover:bg-[var(--island-surface-hover)]"
-                  style={{
-                    color:
-                      Math.round(timer.totalSecs / 60) === m
-                        ? "var(--island-warn)"
-                        : "var(--island-text-muted)",
-                  }}
-                >
-                  {m}m
-                </button>
-              ))}
-            </div>
-          </div>
+          {clockMode === "timer" ? (
+            <>
+              <div className="flex items-center gap-3">
+                <div className="relative flex h-[60px] w-[60px] shrink-0 items-center justify-center">
+                  <svg width="60" height="60" viewBox="0 0 62 62" className="-rotate-90">
+                    <circle
+                      cx="31"
+                      cy="31"
+                      r={ringR}
+                      fill="none"
+                      stroke="var(--island-track)"
+                      strokeWidth="4.5"
+                    />
+                    <circle
+                      cx="31"
+                      cy="31"
+                      r={ringR}
+                      fill="none"
+                      stroke="var(--island-warn)"
+                      strokeWidth="4.5"
+                      strokeLinecap="round"
+                      strokeDasharray={ringCirc}
+                      strokeDashoffset={dashOffset}
+                      style={{ transition: "stroke-dashoffset 280ms ease-out" }}
+                    />
+                  </svg>
+                  <span className="font-mono-tabular absolute text-[12.5px] font-bold tracking-[-0.03em] text-[var(--island-text-primary)]">
+                    {formatTimerClock(timer.remainingSecs)}
+                  </span>
+                </div>
+
+                <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+                  <button
+                    type="button"
+                    onClick={timer.running ? onTimerPause : onTimerStart}
+                    className="island-focus-ring flex h-7 w-full cursor-pointer items-center justify-center gap-1.5 rounded-full text-[11.5px] font-semibold transition-all hover:opacity-90 active:scale-[0.97]"
+                    style={{
+                      backgroundColor: timer.running
+                        ? "var(--island-surface-active)"
+                        : "var(--island-play-bg)",
+                      color: timer.running ? "var(--island-text-primary)" : "var(--island-play-fg)",
+                    }}
+                  >
+                    {timer.running ? (
+                      <>
+                        <Pause className="h-3 w-3 fill-current" />
+                        Pause
+                      </>
+                    ) : (
+                      <>
+                        <Play className="h-3 w-3 fill-current" />
+                        Start
+                      </>
+                    )}
+                  </button>
+
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => onTimerAddMinute(1)}
+                      className="island-focus-ring h-6 cursor-pointer rounded-full text-[10.5px] font-semibold text-[var(--island-text-secondary)] transition-colors hover:bg-[var(--island-surface-hover)] hover:text-[var(--island-text-primary)]"
+                      style={{ backgroundColor: "var(--island-surface-active)" }}
+                    >
+                      +1 min
+                    </button>
+                    <button
+                      type="button"
+                      onClick={onTimerReset}
+                      className="island-focus-ring flex h-6 cursor-pointer items-center justify-center gap-1 rounded-full text-[10.5px] font-semibold text-[var(--island-text-secondary)] transition-colors hover:bg-[var(--island-surface-hover)] hover:text-[var(--island-text-primary)]"
+                      style={{ backgroundColor: "var(--island-surface-active)" }}
+                    >
+                      <RotateCcw className="h-2.5 w-2.5" strokeWidth={2.2} />
+                      Reset
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <span className="font-mono-tabular truncate text-[10px] text-[var(--island-text-muted)]">
+                {finishCaption}
+              </span>
+            </>
+          ) : (
+            <>
+              <div className="flex items-center gap-3">
+                <div className="relative flex h-[60px] w-[60px] shrink-0 items-center justify-center">
+                  <svg width="60" height="60" viewBox="0 0 62 62" className="-rotate-90">
+                    <circle
+                      cx="31"
+                      cy="31"
+                      r={ringR}
+                      fill="none"
+                      stroke="var(--island-track)"
+                      strokeWidth="4.5"
+                    />
+                    <circle
+                      cx="31"
+                      cy="31"
+                      r={ringR}
+                      fill="none"
+                      stroke="var(--island-accent-cyan)"
+                      strokeWidth="4.5"
+                      strokeLinecap="round"
+                      strokeDasharray={ringCirc}
+                      strokeDashoffset={ringCirc * (1 - ((stopwatchElapsedMs % 60_000) / 60_000))}
+                    />
+                  </svg>
+                  <span className="font-mono-tabular absolute text-[10.5px] font-bold tracking-[-0.04em] text-[var(--island-text-primary)]">
+                    {formatStopwatchMs(stopwatchElapsedMs)}
+                  </span>
+                </div>
+
+                <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+                  <button
+                    type="button"
+                    onClick={onStopwatchToggle}
+                    className="island-focus-ring flex h-7 w-full cursor-pointer items-center justify-center gap-1.5 rounded-full text-[11.5px] font-semibold transition-all hover:opacity-90 active:scale-[0.97]"
+                    style={{
+                      backgroundColor: stopwatch.running
+                        ? "var(--island-surface-active)"
+                        : "var(--island-play-bg)",
+                      color: stopwatch.running
+                        ? "var(--island-text-primary)"
+                        : "var(--island-play-fg)",
+                    }}
+                  >
+                    {stopwatch.running ? (
+                      <>
+                        <Pause className="h-3 w-3 fill-current" />
+                        Pause
+                      </>
+                    ) : (
+                      <>
+                        <Play className="h-3 w-3 fill-current" />
+                        {stopwatchElapsedMs > 0 ? "Resume" : "Start"}
+                      </>
+                    )}
+                  </button>
+
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      disabled={stopwatchElapsedMs === 0}
+                      onClick={onStopwatchLap}
+                      className="island-focus-ring flex h-6 cursor-pointer items-center justify-center gap-1 rounded-full text-[10.5px] font-semibold text-[var(--island-text-secondary)] transition-colors hover:bg-[var(--island-surface-hover)] hover:text-[var(--island-text-primary)] disabled:opacity-40"
+                      style={{ backgroundColor: "var(--island-surface-active)" }}
+                    >
+                      <Flag className="h-2.5 w-2.5" strokeWidth={2.1} />
+                      Lap
+                    </button>
+                    <button
+                      type="button"
+                      disabled={stopwatchElapsedMs === 0 && stopwatch.laps.length === 0}
+                      onClick={onStopwatchReset}
+                      className="island-focus-ring flex h-6 cursor-pointer items-center justify-center gap-1 rounded-full text-[10.5px] font-semibold text-[var(--island-text-secondary)] transition-colors hover:bg-[var(--island-surface-hover)] hover:text-[var(--island-text-primary)] disabled:opacity-40"
+                      style={{ backgroundColor: "var(--island-surface-active)" }}
+                    >
+                      <RotateCcw className="h-2.5 w-2.5" strokeWidth={2.2} />
+                      Reset
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto text-[10px] text-[var(--island-text-muted)]">
+                {stopwatch.laps.length === 0 ? (
+                  <span>Press Lap to record split times</span>
+                ) : (
+                  stopwatch.laps
+                    .slice(-4)
+                    .reverse()
+                    .map((lapMs, i) => {
+                      const lapNum = stopwatch.laps.length - i;
+                      return (
+                        <span
+                          key={lapNum}
+                          className="font-mono-tabular shrink-0 rounded px-1.5 py-0.5 text-[var(--island-text-secondary)]"
+                          style={{ backgroundColor: "var(--island-card-subtle)" }}
+                        >
+                          #{lapNum} {formatStopwatchMs(lapMs)}
+                        </span>
+                      );
+                    })
+                )}
+              </div>
+            </>
+          )}
         </div>
 
         {/* Reminders Section */}
