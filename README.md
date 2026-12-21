@@ -6,14 +6,15 @@
 
 *Fluid 60–240 Hz liquid spring physics · Zero focus theft · Smart browser tab protection · True OLED care · Built in Rust + Tauri v2 (~8 MB)*
 
+[![Website](https://img.shields.io/badge/website-live-e85d75?style=flat-square)](https://thimira20011.github.io/windows-dynamic-island/)
 [![CI](https://img.shields.io/github/actions/workflow/status/thimira20011/windows-dynamic-island/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/thimira20011/windows-dynamic-island/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/thimira20011/windows-dynamic-island?style=flat-square&label=release&color=10b981)](https://github.com/thimira20011/windows-dynamic-island/releases/latest)
 [![Platform](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4?style=flat-square&logo=windows)](https://github.com/thimira20011/windows-dynamic-island/releases/latest)
-[![Binary Size](https://img.shields.io/badge/binary-~8.1%20MB-6366f1?style=flat-square)](#installation)
+[![Binary Size](https://img.shields.io/badge/binary-~8.2%20MB-6366f1?style=flat-square)](#installation)
 [![Rust](https://img.shields.io/badge/Rust-2024%20Edition-ea580c?style=flat-square&logo=rust)](#architecture)
 [![License: MIT](https://img.shields.io/badge/license-MIT-34d399?style=flat-square)](LICENSE)
 
-[**Download Latest Release**](https://github.com/thimira20011/windows-dynamic-island/releases/latest) · [**Screenshots**](#screenshots) · [**Features**](#features) · [**Gestures & Shortcuts**](#gestures--shortcuts) · [**Architecture**](#architecture)
+[**Download Website**](https://thimira20011.github.io/windows-dynamic-island/) · [**GitHub Releases**](https://github.com/thimira20011/windows-dynamic-island/releases/latest) · [**Screenshots**](#screenshots) · [**Features**](#features) · [**Gestures & Shortcuts**](#gestures--shortcuts) · [**Architecture**](#architecture)
 
 <br />
 

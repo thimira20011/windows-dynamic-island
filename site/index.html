@@ -1,0 +1,803 @@
+<!doctype html>
+<html lang="en" data-surface="liquidGlassDark" data-accent="#e85d75">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Windows Dynamic Island — Native Rust Desktop Hub (~8.2 MB)</title>
+    <meta
+      name="description"
+      content="Free, open-source Dynamic Island for Windows built with Rust, Win32, and Tauri v2. Zero focus theft, 5 SVG shapes, Browser Tab Smart Dodge, per-app WASAPI mixer, and OLED care."
+    />
+    <meta name="theme-color" content="#080b13" />
+
+    <!-- OpenGraph & Twitter Cards -->
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content="Windows Dynamic Island — Native Rust Desktop Hub" />
+    <meta
+      property="og:description"
+      content="8.2 MB standalone Rust + Win32 Dynamic Island for Windows. Zero focus theft, 5 SVG shapes, Smart Dodge over browser tabs, per-app audio mixer, and Frosted Daylight."
+    />
+    <meta
+      property="og:url"
+      content="https://thimira20011.github.io/windows-dynamic-island/"
+    />
+    <meta
+      property="og:image"
+      content="https://thimira20011.github.io/windows-dynamic-island/assets/og-preview.png"
+    />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Windows Dynamic Island — Native Rust Desktop Hub" />
+    <meta
+      name="twitter:description"
+      content="Zero-Electron Dynamic Island for Windows (~8.2 MB). Direct download for Windows 10/11 x64."
+    />
+    <meta
+      name="twitter:image"
+      content="https://thimira20011.github.io/windows-dynamic-island/assets/og-preview.png"
+    />
+
+    <link rel="icon" type="image/png" href="assets/icon.png" />
+    <link rel="shortcut icon" href="assets/favicon.ico" />
+
+    <!-- Distinctive Display + App Body + Technical Mono Typography -->
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700;12..96,800&family=JetBrains+Mono:wght@500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <div class="grain-layer" aria-hidden="true"></div>
+
+    <!-- LIVE INTERACTIVE DYNAMIC ISLAND (Exact buildIslandPath SVG engine from ui/src/lib/notchGeometry.ts) -->
+    <div class="island-dock" id="island-dock" data-anchor="center" data-shape="notch">
+      <div
+        class="live-island"
+        id="live-island"
+        role="region"
+        aria-label="Interactive Windows Dynamic Island demo"
+        tabindex="0"
+        aria-expanded="false"
+      >
+        <svg class="island-svg" id="island-svg" aria-hidden="true">
+          <defs>
+            <linearGradient id="island-spec-grad" x1="0%" y1="0%" x2="0%" y2="100%">
+              <stop offset="0%" stop-color="var(--shell-specular)" />
+              <stop offset="44%" stop-color="transparent" />
+              <stop offset="100%" stop-color="var(--shell-rim)" />
+            </linearGradient>
+          </defs>
+          <path id="island-path-fill" fill="var(--shell-bg)"></path>
+          <path id="island-path-spec" fill="url(#island-spec-grad)" opacity="0.5"></path>
+          <path
+            id="island-path-rim"
+            fill="none"
+            stroke="var(--shell-rim)"
+            stroke-width="1"
+          ></path>
+        </svg>
+
+        <div class="island-inner" id="island-inner">
+          <!-- Compact Pill State -->
+          <div class="island-compact" id="island-compact">
+            <span class="compact-art" aria-hidden="true"></span>
+            <span class="compact-track">Midnight Drive</span>
+            <span class="compact-sep" aria-hidden="true"></span>
+            <span class="compact-net font-mono">↓14M</span>
+            <span class="compact-eq" id="compact-eq" aria-hidden="true">
+              <i></i><i></i><i></i><i></i>
+            </span>
+          </div>
+
+          <!-- Expanded Interactive Hub State -->
+          <div class="island-expanded" id="island-expanded" aria-hidden="true">
+            <div class="exp-head">
+              <div class="exp-tabs">
+                <span class="exp-pill active">Home</span>
+                <a class="exp-pill" href="#showcase">Showcase</a>
+                <a class="exp-pill" href="#smart-dodge">Smart Dodge</a>
+                <a class="exp-pill" href="#download">Download</a>
+              </div>
+              <button
+                type="button"
+                class="exp-close"
+                id="island-close-btn"
+                aria-label="Collapse demo island"
+              >
+                ×
+              </button>
+            </div>
+            <div class="exp-body">
+              <div class="exp-media">
+                <div class="exp-media-top">
+                  <span class="exp-art" aria-hidden="true"></span>
+                  <div class="exp-meta">
+                    <span class="exp-source font-mono">SPOTIFY · SMTC</span>
+                    <strong class="exp-title">Midnight Drive (Deluxe)</strong>
+                    <span class="exp-artist">Neon Harbor</span>
+                  </div>
+                  <button
+                    type="button"
+                    class="exp-play"
+                    id="demo-play-btn"
+                    aria-label="Toggle playback animation"
+                  >
+                    ❚❚
+                  </button>
+                </div>
+                <div class="exp-wave-bar" id="exp-wave-bar" aria-hidden="true">
+                  <svg viewBox="0 0 260 16" preserveAspectRatio="none">
+                    <path
+                      class="wave-bg"
+                      d="M 0 8 L 260 8"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="2"
+                      opacity="0.2"
+                    />
+                    <path
+                      class="wave-fg"
+                      d="M 0 8 Q 8 2 16 8 T 32 8 T 48 8 T 64 8 T 80 8 T 96 8 T 112 8 T 128 8 T 144 8"
+                      fill="none"
+                      stroke="var(--accent)"
+                      stroke-width="2.4"
+                      stroke-linecap="round"
+                    />
+                    <circle cx="144" cy="8" r="3.5" fill="var(--accent)" />
+                  </svg>
+                </div>
+              </div>
+
+              <div class="exp-tiles">
+                <a class="exp-tile" href="#download" data-dl-primary>
+                  <span class="tile-dot"></span>
+                  <span>Download <em class="js-ver">v1.4.0</em></span>
+                </a>
+                <button type="button" class="exp-tile" id="demo-cycle-shape">
+                  <span class="tile-dot sky"></span>
+                  <span>Shape: <em id="exp-shape-label">Notch</em></span>
+                </button>
+                <button type="button" class="exp-tile" id="demo-cycle-surface">
+                  <span class="tile-dot emerald"></span>
+                  <span>Theme: <em id="exp-surface-label">Glass</em></span>
+                </button>
+                <a class="exp-tile" href="#specs">
+                  <span class="tile-dot amber"></span>
+                  <span>8.2 MB Rust</span>
+                </a>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Minimal Top Navigation (sits cleanly below the top-bezel island zone) -->
+    <header class="site-header">
+      <div class="container header-row">
+        <a href="#top" class="brand">
+          <img src="assets/icon.png" alt="" width="28" height="28" class="brand-icon" />
+          <span class="brand-name">Windows Dynamic Island</span>
+        </a>
+        <nav class="site-nav" aria-label="Primary">
+          <a href="#showcase">Showcase</a>
+          <a href="#smart-dodge">Smart Dodge</a>
+          <a href="#specs">Engineering</a>
+          <a href="#download" class="nav-cta">Download</a>
+          <a
+            href="https://github.com/thimira20011/windows-dynamic-island"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="nav-gh"
+          >
+            GitHub
+          </a>
+        </nav>
+      </div>
+    </header>
+
+    <main id="top">
+      <!-- HERO: Asymmetric 7/5 Hardware Editorial Split -->
+      <section class="hero">
+        <div class="container hero-grid">
+          <div class="hero-copy">
+            <div class="eyebrow-row">
+              <span class="ver-pill font-mono">
+                <span class="live-dot" aria-hidden="true"></span>
+                <span class="js-ver">v1.4.0</span>
+              </span>
+              <span class="eyebrow-meta font-mono">Windows 10/11 x64 · Rust + Win32 · MIT</span>
+            </div>
+
+            <h1 class="hero-title">
+              The Dynamic Island Windows deserved — in <span class="accent-text">8.2 MB</span> of
+              Rust.
+            </h1>
+
+            <p class="hero-lead">
+              Zero Electron bloat. Zero focus theft. Hover the live pill docked at the top of this
+              page, switch all 5 SVG shapes in real time, and download the native Windows build in
+              one click.
+            </p>
+
+            <div class="hero-actions">
+              <a
+                id="hero-dl-setup"
+                class="btn btn-primary"
+                href="https://github.com/thimira20011/windows-dynamic-island/releases/download/v1.4.0/windows-dynamic-island-v1.4.0-x64-setup.exe"
+              >
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                  <path
+                    d="M12 3v12m0 0l-4.5-4.5M12 15l4.5-4.5M4 19h16"
+                    stroke="currentColor"
+                    stroke-width="2.2"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  />
+                </svg>
+                <span>Download for Windows</span>
+                <span class="btn-sub font-mono" id="hero-setup-size">Setup · 3.1 MB</span>
+              </a>
+
+              <a
+                id="hero-dl-portable"
+                class="btn btn-secondary"
+                href="https://github.com/thimira20011/windows-dynamic-island/releases/download/v1.4.0/windows-dynamic-island-v1.4.0-windows-x64.exe"
+              >
+                <span>Portable .exe</span>
+                <span class="btn-sub font-mono" id="hero-portable-size">8.2 MB</span>
+              </a>
+            </div>
+
+            <!-- Interactive Live Top-Bezel Playground -->
+            <div class="playground" aria-label="Live top-bezel island controls">
+              <div class="pg-head">
+                <span class="pg-label font-mono">LIVE TOP-BEZEL STUDIO</span>
+                <button type="button" class="pg-expand-btn font-mono" id="pg-toggle-expand">
+                  Expand Live Pill ↑
+                </button>
+              </div>
+
+              <div class="pg-row">
+                <span class="pg-key">Shape</span>
+                <div class="seg-group" role="group" aria-label="Island shape">
+                  <button type="button" class="seg active" data-set-shape="notch">Notch</button>
+                  <button type="button" class="seg" data-set-shape="floatingPill">Floating</button>
+                  <button type="button" class="seg" data-set-shape="flushCapsule">Capsule</button>
+                  <button type="button" class="seg" data-set-shape="chamfer">Chamfer</button>
+                  <button type="button" class="seg" data-set-shape="squircle">Squircle</button>
+                </div>
+              </div>
+
+              <div class="pg-row pg-row-split">
+                <div class="pg-mini">
+                  <span class="pg-key">Anchor</span>
+                  <div class="seg-group" role="group" aria-label="Horizontal anchor">
+                    <button type="button" class="seg" data-set-anchor="left">Left</button>
+                    <button type="button" class="seg active" data-set-anchor="center">Center</button>
+                    <button type="button" class="seg" data-set-anchor="right">Right</button>
+                  </div>
+                </div>
+
+                <div class="pg-mini">
+                  <span class="pg-key">Surface</span>
+                  <div class="seg-group" role="group" aria-label="Surface material">
+                    <button type="button" class="seg" data-set-surface="oledBlack">OLED</button>
+                    <button type="button" class="seg active" data-set-surface="liquidGlassDark">
+                      Glass
+                    </button>
+                    <button type="button" class="seg" data-set-surface="frostedLight">
+                      Daylight
+                    </button>
+                  </div>
+                </div>
+
+                <div class="pg-mini">
+                  <span class="pg-key">Accent</span>
+                  <div class="swatch-group" role="group" aria-label="Accent color">
+                    <button
+                      type="button"
+                      class="swatch active"
+                      data-set-accent="#e85d75"
+                      style="--sw: #e85d75"
+                      aria-label="Rose accent"
+                    ></button>
+                    <button
+                      type="button"
+                      class="swatch"
+                      data-set-accent="#38bdf8"
+                      style="--sw: #38bdf8"
+                      aria-label="Sky accent"
+                    ></button>
+                    <button
+                      type="button"
+                      class="swatch"
+                      data-set-accent="#34d399"
+                      style="--sw: #34d399"
+                      aria-label="Emerald accent"
+                    ></button>
+                    <button
+                      type="button"
+                      class="swatch"
+                      data-set-accent="#fbbf24"
+                      style="--sw: #fbbf24"
+                      aria-label="Amber accent"
+                    ></button>
+                    <button
+                      type="button"
+                      class="swatch"
+                      data-set-accent="#a78bfa"
+                      style="--sw: #a78bfa"
+                      aria-label="Violet accent"
+                    ></button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Right Column: Instant Direct Download Dock -->
+          <aside class="dl-dock" aria-label="Direct Windows downloads">
+            <div class="dock-header">
+              <div>
+                <div class="dock-kicker font-mono">DIRECT GITHUB RELEASES</div>
+                <h2 class="dock-title">
+                  Release <span class="js-ver">v1.4.0</span>
+                </h2>
+              </div>
+              <span class="dock-date font-mono" id="release-date">Latest stable</span>
+            </div>
+
+            <div class="dock-list">
+              <a
+                id="dock-setup"
+                class="dock-item featured"
+                href="https://github.com/thimira20011/windows-dynamic-island/releases/download/v1.4.0/windows-dynamic-island-v1.4.0-x64-setup.exe"
+              >
+                <div class="dock-item-info">
+                  <div class="dock-item-name">
+                    Windows Setup (.exe) <span class="rec-tag font-mono">RECOMMENDED</span>
+                  </div>
+                  <div class="dock-item-desc">Fast NSIS installer · Start Menu + auto-updates</div>
+                </div>
+                <div class="dock-item-right font-mono">
+                  <span id="dock-setup-size">3.1 MB</span>
+                  <span class="dl-arrow" aria-hidden="true">↓</span>
+                </div>
+              </a>
+
+              <a
+                id="dock-msi"
+                class="dock-item"
+                href="https://github.com/thimira20011/windows-dynamic-island/releases/download/v1.4.0/windows-dynamic-island-v1.4.0-x64.msi"
+              >
+                <div class="dock-item-info">
+                  <div class="dock-item-name">Windows Installer (.msi)</div>
+                  <div class="dock-item-desc">Standard MSI package · clean Apps &amp; Features</div>
+                </div>
+                <div class="dock-item-right font-mono">
+                  <span id="dock-msi-size">4.0 MB</span>
+                  <span class="dl-arrow" aria-hidden="true">↓</span>
+                </div>
+              </a>
+
+              <a
+                id="dock-portable"
+                class="dock-item"
+                href="https://github.com/thimira20011/windows-dynamic-island/releases/download/v1.4.0/windows-dynamic-island-v1.4.0-windows-x64.exe"
+              >
+                <div class="dock-item-info">
+                  <div class="dock-item-name">Portable Single Binary (.exe)</div>
+                  <div class="dock-item-desc">Zero install · run from any folder or USB</div>
+                </div>
+                <div class="dock-item-right font-mono">
+                  <span id="dock-portable-size">8.2 MB</span>
+                  <span class="dl-arrow" aria-hidden="true">↓</span>
+                </div>
+              </a>
+            </div>
+
+            <div class="dock-verify">
+              <a
+                id="dock-sha"
+                class="verify-link font-mono"
+                href="https://github.com/thimira20011/windows-dynamic-island/releases/download/v1.4.0/SHA256SUMS.txt"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                SHA256SUMS.txt ↗
+              </a>
+              <a
+                id="dock-notes"
+                class="verify-link font-mono"
+                href="https://github.com/thimira20011/windows-dynamic-island/releases/latest"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                Release Notes ↗
+              </a>
+            </div>
+
+            <p class="smartscreen-note">
+              <strong>Unsigned open-source build:</strong> If Windows SmartScreen prompts on first
+              launch, click <em>More info → Run anyway</em>, verify against
+              <code>SHA256SUMS.txt</code>, or compile from source with
+              <code>cargo tauri build</code>.
+            </p>
+          </aside>
+        </div>
+      </section>
+
+      <!-- REAL UI SHOWCASE -->
+      <section class="section" id="showcase">
+        <div class="container">
+          <div class="section-head">
+            <div>
+              <div class="section-kicker font-mono">01 / SHIPPING INTERFACE</div>
+              <h2 class="section-title">Real pixels from the native app.</h2>
+            </div>
+            <div class="showcase-tabs" role="tablist" aria-label="Product screenshots">
+              <button
+                type="button"
+                role="tab"
+                aria-selected="true"
+                class="sc-tab active"
+                data-sc-idx="0"
+              >
+                Home Hub
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected="false"
+                class="sc-tab"
+                data-sc-idx="1"
+              >
+                5 SVG Shapes
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected="false"
+                class="sc-tab"
+                data-sc-idx="2"
+              >
+                v1.4 Productivity
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected="false"
+                class="sc-tab"
+                data-sc-idx="3"
+              >
+                Smart Dodge &amp; Themes
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected="false"
+                class="sc-tab"
+                data-sc-idx="4"
+              >
+                Frosted Daylight
+              </button>
+            </div>
+          </div>
+
+          <div class="showcase-frame">
+            <img
+              id="showcase-img"
+              src="assets/hero-home.webp"
+              alt="Windows Dynamic Island Liquid Glass Dark Home Hub with wavy media progress, per-app volume mixer button, live network sparkline, and pinned apps"
+              width="1440"
+              height="810"
+            />
+            <div class="showcase-caption">
+              <span class="cap-dot" aria-hidden="true"></span>
+              <span id="showcase-caption-text">
+                Liquid Glass Dark Home Hub — animated wavy SMTC progress, live ↓/↑ network
+                sparkline, customizable 2×4 quick actions, and drag-to-reorder app dock.
+              </span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- INTERACTIVE SMART DODGE SANDBOX -->
+      <section class="section" id="smart-dodge">
+        <div class="container dodge-layout">
+          <div class="dodge-copy">
+            <div class="section-kicker font-mono">02 / DESKTOP ERGONOMICS</div>
+            <h2 class="section-title">Never blocks your Chrome or Edge tabs.</h2>
+            <p class="body-p">
+              Most top-edge overlays sit right over your browser tab bar and fight every click.
+              <strong>Smart Dodge</strong> detects when your cursor enters the browser tab strip and
+              retracts the island into a <code>4px</code> click-through bezel sliver.
+            </p>
+            <ul class="dodge-points">
+              <li>
+                <span class="dp-num font-mono">01</span>
+                <span>Hover near the tabs on the right to see the pill duck out of the way.</span>
+              </li>
+              <li>
+                <span class="dp-num font-mono">02</span>
+                <span>Click any browser tab cleanly — zero missed clicks.</span>
+              </li>
+              <li>
+                <span class="dp-num font-mono">03</span>
+                <span>
+                  Push against the top edge (<code>y = 0</code>) to wake it instantly, or hold
+                  <code>Alt</code> anytime to click through.
+                </span>
+              </li>
+            </ul>
+            <button type="button" class="btn btn-secondary btn-sm" id="dodge-sim-btn">
+              Toggle Smart Dodge State
+            </button>
+          </div>
+
+          <div class="dodge-sandbox" id="dodge-sandbox">
+            <div class="sb-bezel" id="sb-bezel" title="Push cursor here to wake island">
+              <span class="font-mono">TOP MONITOR BEZEL (y = 0) — HOVER TO WAKE</span>
+            </div>
+            <div class="sb-tabbar" id="sb-tabbar">
+              <button type="button" class="sb-tab active" data-sb-tab="0">
+                <i class="sb-dot"></i>GitHub · windows-dynamic-island
+              </button>
+              <button type="button" class="sb-tab" data-sb-tab="1">
+                <i class="sb-dot"></i>Rust Docs · windows-rs
+              </button>
+              <button type="button" class="sb-tab" data-sb-tab="2">
+                <i class="sb-dot"></i>YouTube Music — Midnight Drive
+              </button>
+              <button type="button" class="sb-tab" data-sb-tab="3">
+                <i class="sb-dot"></i>Releases · v1.4.0
+              </button>
+
+              <!-- Interactive Mini Island inside the Sandbox -->
+              <div class="sb-island" id="sb-island" aria-live="polite">
+                <span class="sb-island-full">
+                  <span class="compact-art mini"></span>
+                  <span>Midnight Drive</span>
+                  <span class="font-mono sb-time">19:24</span>
+                </span>
+                <span class="sb-island-sliver" aria-hidden="true"></span>
+              </div>
+            </div>
+            <div class="sb-viewport">
+              <div class="sb-status font-mono" id="sb-status">
+                STATE: VISIBLE · Move pointer over the tab strip above to trigger Smart Dodge
+              </div>
+              <div class="sb-active-page" id="sb-active-page">
+                Viewing tab: <strong>GitHub · windows-dynamic-island</strong>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ENGINEERING SPEC LEDGER -->
+      <section class="section" id="specs">
+        <div class="container">
+          <div class="section-head">
+            <div>
+              <div class="section-kicker font-mono">03 / ARCHITECTURE &amp; RESOURCE BUDGET</div>
+              <h2 class="section-title">Engineered like a native system tool.</h2>
+            </div>
+            <a
+              href="https://github.com/thimira20011/windows-dynamic-island/blob/main/docs/ARCHITECTURE.md"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="verify-link font-mono"
+            >
+              Read docs/ARCHITECTURE.md ↗
+            </a>
+          </div>
+
+          <div class="spec-ledger">
+            <article class="spec-row">
+              <div class="spec-num font-mono">8.2 MB</div>
+              <div class="spec-name">Rust + Tauri v2 Core</div>
+              <p class="spec-desc">
+                Uses Windows' built-in Edge WebView2 instead of shipping Chromium. Single-renderer
+                process limit, 64 MB V8 heap cap, WebView2 <code>TrySuspend</code> when collapsed,
+                and SQLite <code>shrink_memory</code> keep idle RAM tight.
+              </p>
+            </article>
+
+            <article class="spec-row">
+              <div class="spec-num font-mono">0 ms</div>
+              <div class="spec-name">Zero Focus Theft</div>
+              <p class="spec-desc">
+                Borderless top-most overlay styled with <code>WS_EX_NOACTIVATE</code> and custom
+                Win32 hit-testing. Adjust volume, skip tracks, paste clipboard items, or mute your
+                mic without ever pulling focus from VS Code, browsers, or full-screen games.
+              </p>
+            </article>
+
+            <article class="spec-row">
+              <div class="spec-num font-mono">5 SVG</div>
+              <div class="spec-name">Zero-Overhead Silhouettes</div>
+              <p class="spec-desc">
+                Classic Notch, Floating Pill, Flush Capsule, 45° Chamfer HUD, and Soft Squircle —
+                all drawn from pure SVG math with Left / Center / Right multi-monitor anchoring and
+                automatic album-art or locked custom hex accents.
+              </p>
+            </article>
+
+            <article class="spec-row">
+              <div class="spec-num font-mono">14 TILES</div>
+              <div class="spec-name">v1.4.0 Productivity Suite</div>
+              <p class="spec-desc">
+                Customizable 2×4 Home grid (including native <code>LockWorkStation</code> &amp;
+                <code>SetSuspendState</code>), drag-to-reorder app dock, raw-binary clipboard image
+                lightbox with <code>Off/1h/24h/7d</code> auto-expire, multi-folder notes, Pomodoro,
+                lap stopwatch, and custom per-tool global hotkeys.
+              </p>
+            </article>
+
+            <article class="spec-row">
+              <div class="spec-num font-mono">OLED</div>
+              <div class="spec-name">True Burn-In Protection</div>
+              <p class="spec-desc">
+                True <code>#000000</code> pixel-off black surface, subtle <code>±2px</code> orbital
+                pixel shift, configurable idle Dim or Stealth mode, plus WCAG AA Frosted Daylight
+                with optional <em>Follow Windows Theme</em>.
+              </p>
+            </article>
+
+            <article class="spec-row">
+              <div class="spec-num font-mono">SHA-256</div>
+              <div class="spec-name">Rate-Limit-Free Self-Updater</div>
+              <p class="spec-desc">
+                Resolves updates via GitHub Releases redirect + CDN <code>SHA256SUMS.txt</code>
+                manifest (zero API 403 rate limits), verifies cryptographic hashes before replacing
+                the binary, and relaunches cleanly in one click.
+              </p>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <!-- DIRECT DOWNLOAD MATRIX & POWERSHELL VERIFICATION -->
+      <section class="section" id="download">
+        <div class="container">
+          <div class="download-panel">
+            <div class="dl-panel-head">
+              <div>
+                <div class="section-kicker font-mono">04 / GET WINDOWS DYNAMIC ISLAND</div>
+                <h2 class="section-title">
+                  Download <span class="js-ver">v1.4.0</span> for Windows
+                </h2>
+                <p class="body-p">
+                  Free &amp; MIT open source. Requires Windows 10 (1903+) or Windows 11 (x64).
+                </p>
+              </div>
+              <a
+                href="https://github.com/thimira20011/windows-dynamic-island/releases"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="btn btn-secondary btn-sm"
+              >
+                All Releases on GitHub ↗
+              </a>
+            </div>
+
+            <div class="dl-cards">
+              <div class="dl-card primary-card">
+                <div class="dl-card-top">
+                  <span class="dl-card-tag font-mono">MOST USERS</span>
+                  <span class="dl-card-size font-mono" id="card-setup-size">3.1 MB</span>
+                </div>
+                <h3>NSIS Setup (.exe)</h3>
+                <p>
+                  Smallest download. Installs cleanly to your user profile with Start Menu shortcut
+                  and built-in 1-click self-updates.
+                </p>
+                <a
+                  id="card-setup-link"
+                  class="btn btn-primary btn-full"
+                  href="https://github.com/thimira20011/windows-dynamic-island/releases/download/v1.4.0/windows-dynamic-island-v1.4.0-x64-setup.exe"
+                >
+                  Download Setup.exe
+                </a>
+              </div>
+
+              <div class="dl-card">
+                <div class="dl-card-top">
+                  <span class="dl-card-tag font-mono">STANDARD INSTALLER</span>
+                  <span class="dl-card-size font-mono" id="card-msi-size">4.0 MB</span>
+                </div>
+                <h3>Windows Installer (.msi)</h3>
+                <p>
+                  Native Microsoft Installer package for managed setups, silent deployment, and
+                  standard Windows Apps &amp; Features removal.
+                </p>
+                <a
+                  id="card-msi-link"
+                  class="btn btn-secondary btn-full"
+                  href="https://github.com/thimira20011/windows-dynamic-island/releases/download/v1.4.0/windows-dynamic-island-v1.4.0-x64.msi"
+                >
+                  Download .msi
+                </a>
+              </div>
+
+              <div class="dl-card">
+                <div class="dl-card-top">
+                  <span class="dl-card-tag font-mono">NO INSTALL</span>
+                  <span class="dl-card-size font-mono" id="card-portable-size">8.2 MB</span>
+                </div>
+                <h3>Portable Single Binary (.exe)</h3>
+                <p>
+                  Drop anywhere and double-click. Ideal for testing before installing or running
+                  from a portable tools folder.
+                </p>
+                <a
+                  id="card-portable-link"
+                  class="btn btn-secondary btn-full"
+                  href="https://github.com/thimira20011/windows-dynamic-island/releases/download/v1.4.0/windows-dynamic-island-v1.4.0-windows-x64.exe"
+                >
+                  Download Portable .exe
+                </a>
+              </div>
+            </div>
+
+            <div class="checksum-box">
+              <div class="checksum-head">
+                <span class="font-mono">VERIFY SHA-256 IN POWERSHELL</span>
+                <button type="button" class="copy-btn font-mono" id="copy-ps-btn">
+                  Copy Command
+                </button>
+              </div>
+              <pre class="checksum-code font-mono"><code id="ps-verify-cmd">Get-FileHash .\windows-dynamic-island-v1.4.0-x64-setup.exe -Algorithm SHA256</code></pre>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <div class="container footer-row">
+        <div class="footer-left">
+          <img src="assets/icon.png" alt="" width="22" height="22" />
+          <span>Windows Dynamic Island · MIT Open Source</span>
+        </div>
+        <div class="footer-links font-mono">
+          <a
+            href="https://github.com/thimira20011/windows-dynamic-island"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            Source
+          </a>
+          <a
+            href="https://github.com/thimira20011/windows-dynamic-island/releases/latest"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            Releases
+          </a>
+          <a
+            href="https://github.com/thimira20011/windows-dynamic-island/issues"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            Issues
+          </a>
+          <a
+            href="https://github.com/thimira20011/windows-dynamic-island/blob/main/LICENSE"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            MIT License
+          </a>
+        </div>
+      </div>
+    </footer>
+
+    <script src="app.js" defer></script>
+  </body>
+</html>
