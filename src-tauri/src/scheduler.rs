@@ -250,24 +250,31 @@ impl SchedulerHandle {
 
     pub fn set_keep_awake(&self, active: bool, duration_mins: Option<u32>) -> KeepAwakeSnapshot {
         let now_ms = chrono::Utc::now().timestamp_millis();
-        let clamped_mins = duration_mins.map(|m| m.clamp(5, 720));
         let snap = if let Ok(mut rt) = self.state.lock() {
-            rt.awake_active = active;
-            if active {
-                rt.awake_duration_mins = clamped_mins;
-                rt.awake_ends_at_ms =
-                    clamped_mins.map(|m| now_ms + i64::from(m).saturating_mul(60_000));
-            } else {
-                rt.awake_duration_mins = None;
-                rt.awake_ends_at_ms = None;
-            }
-            keep_awake_from_runtime(&rt, now_ms)
+            apply_keep_awake_locked(&mut rt, active, duration_mins, now_ms)
         } else {
             KeepAwakeSnapshot::default()
         };
+        self.publish_keep_awake_change(&snap);
+        snap
+    }
 
+    pub fn toggle_keep_awake(&self, duration_mins: Option<u32>) -> KeepAwakeSnapshot {
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let snap = if let Ok(mut rt) = self.state.lock() {
+            let effective_active = keep_awake_from_runtime(&rt, now_ms).active;
+            let next_active = !(effective_active && duration_mins.is_none());
+            apply_keep_awake_locked(&mut rt, next_active, duration_mins, now_ms)
+        } else {
+            KeepAwakeSnapshot::default()
+        };
+        self.publish_keep_awake_change(&snap);
+        snap
+    }
+
+    fn publish_keep_awake_change(&self, snap: &KeepAwakeSnapshot) {
         let _ = self.wake_tx.send(());
-        let _ = self.app.emit("island://keep-awake-update", &snap);
+        let _ = self.app.emit("island://keep-awake-update", snap);
         if self.flags.status_hud_enabled() && !self.flags.is_screen_locked() {
             let detail = if !snap.active {
                 "Off".to_owned()
@@ -285,16 +292,6 @@ impl SchedulerHandle {
                     active: snap.active,
                 },
             );
-        }
-        snap
-    }
-
-    pub fn toggle_keep_awake(&self, duration_mins: Option<u32>) -> KeepAwakeSnapshot {
-        let currently_active = self.state.lock().is_ok_and(|rt| rt.awake_active);
-        if currently_active && duration_mins.is_none() {
-            self.set_keep_awake(false, None)
-        } else {
-            self.set_keep_awake(true, duration_mins)
         }
     }
 
@@ -331,6 +328,24 @@ fn snapshot_from_runtime(rt: &TimerRuntime, now_ms: i64) -> TimerSnapshot {
         total_secs: rt.total_secs,
         ends_at_ms: rt.ends_at_ms,
     }
+}
+
+fn apply_keep_awake_locked(
+    rt: &mut TimerRuntime,
+    active: bool,
+    duration_mins: Option<u32>,
+    now_ms: i64,
+) -> KeepAwakeSnapshot {
+    let clamped_mins = duration_mins.map(|m| m.clamp(5, 720));
+    rt.awake_active = active;
+    if active {
+        rt.awake_duration_mins = clamped_mins;
+        rt.awake_ends_at_ms = clamped_mins.map(|m| now_ms + i64::from(m).saturating_mul(60_000));
+    } else {
+        rt.awake_duration_mins = None;
+        rt.awake_ends_at_ms = None;
+    }
+    keep_awake_from_runtime(rt, now_ms)
 }
 
 fn format_duration_preset(mins: u32) -> String {
@@ -462,11 +477,11 @@ fn run_scheduler_loop(
                         awake_active_now = true;
                         let snap = keep_awake_from_runtime(&rt, now_ms);
                         awake_rem_secs = snap.remaining_secs;
-                        // Emit periodic countdown refresh at minute granularity (or 15s below 1m)
-                        // so timed Keep Awake UI updates smoothly without 1 Hz IPC overhead.
+                        // Emit periodic countdown refresh at ceiling-minute boundaries (matching
+                        // UI `ceil(remainingSecs / 60)` labels) and at 15s cadence below 1 minute.
                         let bucket = snap
                             .remaining_secs
-                            .map(|s| if s >= 60 { s / 60 } else { s });
+                            .map(|s| if s > 60 { 60 + s.div_ceil(60) } else { s });
                         if bucket != last_awake_bucket {
                             last_awake_bucket = bucket;
                             awake_emit = Some(snap);

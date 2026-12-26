@@ -39,6 +39,7 @@ pub struct OverlayState {
     pub scale: f32,
     pub preferred_monitor: Option<String>,
     pub follow_active_monitor: bool,
+    pub active_monitor_bounds: Option<(i32, i32, u32, u32)>,
     pub position_dirty: bool,
     pub capture_suspended: bool,
 }
@@ -59,6 +60,7 @@ impl Default for OverlayState {
             scale: 1.0,
             preferred_monitor: None,
             follow_active_monitor: false,
+            active_monitor_bounds: None,
             position_dirty: true,
             capture_suspended: false,
         }
@@ -190,7 +192,8 @@ mod win32 {
     };
     use windows::Win32::Graphics::Gdi::{
         EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTONEAREST,
-        MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MONITORINFOEXW, MonitorFromPoint, MonitorFromWindow,
+        MONITOR_DEFAULTTONULL, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MONITORINFOEXW,
+        MonitorFromPoint, MonitorFromWindow,
     };
     use windows::Win32::System::Threading::{
         GetCurrentProcess, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
@@ -768,22 +771,45 @@ mod win32 {
 
             // 2. Periodically re-verify borderless styles, cached monitor placement, AppBar reservation,
             //    and desktop Z-order (recovers cleanly if `Win+D` or a shell flyout bumps our overlay).
-            let refresh_monitor = position_dirty
-                || cached_monitor_rect.is_none()
-                || (!follow_active_monitor
-                    && (cached_monitor_pref != preferred_monitor
-                        || last_monitor_refresh.elapsed() >= Duration::from_secs(6)));
-            if refresh_monitor {
-                cached_monitor_rect = Some(if follow_active_monitor {
-                    last_external_hwnd
-                        .and_then(resolve_window_monitor_rect)
-                        .unwrap_or_else(|| resolve_monitor_rect(preferred_monitor.as_deref()))
-                } else {
-                    resolve_monitor_rect(preferred_monitor.as_deref())
-                });
-                cached_monitor_pref.clone_from(&preferred_monitor);
-                pending_follow_rect = None;
-                last_monitor_refresh = Instant::now();
+            let monitor_stale = last_monitor_refresh.elapsed() >= Duration::from_secs(6);
+            if follow_active_monitor {
+                let disconnected = cached_monitor_rect
+                    .is_some_and(|rect| monitor_stale && !is_monitor_rect_connected(rect));
+                if cached_monitor_rect.is_none() || disconnected {
+                    let resolved = if !flags.is_expanded() && !last_hover && !want_typing {
+                        last_external_hwnd
+                            .and_then(resolve_window_monitor_rect)
+                            .unwrap_or_else(|| resolve_monitor_rect(None))
+                    } else {
+                        resolve_monitor_rect(None)
+                    };
+                    cached_monitor_rect = Some(resolved);
+                    if let Ok(mut guard) = shared.lock() {
+                        guard.active_monitor_bounds = Some(rect_to_capture_bounds(resolved));
+                    }
+                    if disconnected {
+                        position_top_aligned_rect(hwnd, resolved, anchor);
+                    }
+                    pending_follow_rect = None;
+                    last_monitor_refresh = Instant::now();
+                } else if monitor_stale {
+                    last_monitor_refresh = Instant::now();
+                }
+            } else {
+                let refresh_monitor = position_dirty
+                    || cached_monitor_rect.is_none()
+                    || cached_monitor_pref != preferred_monitor
+                    || monitor_stale;
+                if refresh_monitor {
+                    let resolved = resolve_monitor_rect(preferred_monitor.as_deref());
+                    cached_monitor_rect = Some(resolved);
+                    if let Ok(mut guard) = shared.lock() {
+                        guard.active_monitor_bounds = Some(rect_to_capture_bounds(resolved));
+                    }
+                    cached_monitor_pref.clone_from(&preferred_monitor);
+                    pending_follow_rect = None;
+                    last_monitor_refresh = Instant::now();
+                }
             }
 
             if let Some(target_rect) = cached_monitor_rect {
@@ -847,6 +873,10 @@ mod win32 {
                         Some((pending, started)) if pending == fg_rect => {
                             if started.elapsed() >= FOLLOW_MONITOR_HYSTERESIS {
                                 cached_monitor_rect = Some(fg_rect);
+                                if let Ok(mut guard) = shared.lock() {
+                                    guard.active_monitor_bounds =
+                                        Some(rect_to_capture_bounds(fg_rect));
+                                }
                                 pending_follow_rect = None;
                                 position_top_aligned_rect(hwnd, fg_rect, anchor);
                                 let reserve_enabled =
@@ -1631,6 +1661,34 @@ mod win32 {
                 None
             }
         }
+    }
+
+    fn is_monitor_rect_connected(rect: RECT) -> bool {
+        let center = POINT {
+            x: rect.left + (rect.right - rect.left) / 2,
+            y: rect.top + (rect.bottom - rect.top) / 2,
+        };
+        // SAFETY: Read-only Win32 monitor probe with `MONITOR_DEFAULTTONULL` and validated `cbSize`.
+        unsafe {
+            let hmon = MonitorFromPoint(center, MONITOR_DEFAULTTONULL);
+            if hmon.0.is_null() {
+                return false;
+            }
+            let mut info = MONITORINFO {
+                cbSize: size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            GetMonitorInfoW(hmon, &mut info).as_bool() && info.rcMonitor == rect
+        }
+    }
+
+    fn rect_to_capture_bounds(r: RECT) -> (i32, i32, u32, u32) {
+        (
+            r.left,
+            r.top,
+            (r.right - r.left).max(1) as u32,
+            (r.bottom - r.top).max(1) as u32,
+        )
     }
 
     const fn rect_to_bounds(r: RECT) -> Bounds {

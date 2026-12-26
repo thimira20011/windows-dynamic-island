@@ -67,7 +67,15 @@ function formatPillTemp(tempC: number, useFahrenheit: boolean): string {
 }
 
 /** Gently scrolls overflowing song titles or synced lyrics inside the compact pill. */
-function PillMarquee({ text, active }: { text: string; active: boolean }) {
+function PillMarquee({
+  text,
+  active,
+  layoutKey,
+}: {
+  text: string;
+  active: boolean;
+  layoutKey?: string;
+}) {
   const boxRef = useRef<HTMLDivElement | null>(null);
   const textRef = useRef<HTMLSpanElement | null>(null);
   const [overflowPx, setOverflowPx] = useState(0);
@@ -78,7 +86,7 @@ function PillMarquee({ text, active }: { text: string; active: boolean }) {
     if (!box || !span) return;
     const extra = Math.ceil(span.scrollWidth - box.clientWidth);
     setOverflowPx(extra > 4 ? extra + 8 : 0);
-  }, [text]);
+  }, [text, layoutKey]);
 
   const animate = active && overflowPx > 0;
   const durSecs = Math.max(6, Math.min(18, 4.5 + overflowPx / 18));
@@ -639,7 +647,11 @@ export const CompactPill = memo(function CompactPill({
               <Disc3 className="h-3.5 w-3.5" strokeWidth={2} />
             </div>
           )}
-          <PillMarquee text={labelText} active={isPlaying && !paused && !oledDimmed} />
+          <PillMarquee
+            text={labelText}
+            active={isPlaying && !paused && !oledDimmed}
+            layoutKey={`${keepAwakeActive}-${micMuted}`}
+          />
         </div>
 
         <div className="flex shrink-0 items-center gap-2">

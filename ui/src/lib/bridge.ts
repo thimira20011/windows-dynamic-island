@@ -605,11 +605,14 @@ export async function sleepWorkstation(): Promise<void> {
   return invoke("sleep_workstation");
 }
 
+let previewKeepAwakeActive = false;
+
 export async function setKeepAwake(
   active: boolean,
   durationMins: number | null
 ): Promise<KeepAwakeSnapshot> {
   if (!isTauriRuntime()) {
+    previewKeepAwakeActive = active;
     const endsAtMs = active && durationMins ? Date.now() + durationMins * 60_000 : null;
     return {
       active,
@@ -625,7 +628,8 @@ export async function toggleKeepAwake(
   durationMins: number | null = null
 ): Promise<KeepAwakeSnapshot> {
   if (!isTauriRuntime()) {
-    return setKeepAwake(true, durationMins);
+    const nextActive = durationMins === null ? !previewKeepAwakeActive : true;
+    return setKeepAwake(nextActive, durationMins);
   }
   return invoke<KeepAwakeSnapshot>("toggle_keep_awake", { durationMins });
 }

@@ -119,10 +119,18 @@ impl CaptureManager {
         let _opening_guard = OpeningGuard(&self.opening);
 
         let session_id = self.session_seq.fetch_add(1, Ordering::AcqRel) + 1;
-        let preferred_monitor = overlay_state
+        let (preferred_monitor, followed_bounds) = overlay_state
             .lock()
             .ok()
-            .and_then(|g| g.preferred_monitor.clone());
+            .map(|g| {
+                (
+                    g.preferred_monitor.clone(),
+                    g.follow_active_monitor
+                        .then_some(g.active_monitor_bounds)
+                        .flatten(),
+                )
+            })
+            .unwrap_or((None, None));
 
         // 1. Suspend island overlay watchdog & hide island briefly so DWM paints a clean frame.
         if let Ok(mut g) = overlay_state.lock() {
@@ -132,7 +140,8 @@ impl CaptureManager {
         std::thread::sleep(Duration::from_millis(85));
 
         // 2. Grab exact physical monitor rect via Win32 GDI BitBlt.
-        let (left, top, width, height) = active_monitor_rect(preferred_monitor.as_deref());
+        let (left, top, width, height) =
+            followed_bounds.unwrap_or_else(|| active_monitor_rect(preferred_monitor.as_deref()));
         let mut bgra = match capture_rect_bgra(left, top, width, height) {
             Ok(buf) => buf,
             Err(err) => {
