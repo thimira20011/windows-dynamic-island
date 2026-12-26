@@ -10,11 +10,15 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use island_core::{Activity, ActivityKey, IslandStore, ReminderId, TimerSnapshot};
+use island_core::{
+    Activity, ActivityKey, IslandStore, KeepAwakeSnapshot, ReminderId, StatusHudEvent,
+    TimerSnapshot,
+};
 use tauri::{AppHandle, Emitter};
 use tokio_util::sync::CancellationToken;
 
 use crate::monitors::ActivityHub;
+use crate::state::RuntimeFlags;
 
 #[derive(Debug)]
 struct TimerRuntime {
@@ -23,6 +27,9 @@ struct TimerRuntime {
     total_secs: u64,
     ends_at_ms: Option<i64>,
     alerted_reminders: HashSet<i64>,
+    awake_active: bool,
+    awake_duration_mins: Option<u32>,
+    awake_ends_at_ms: Option<i64>,
 }
 
 impl Default for TimerRuntime {
@@ -33,26 +40,31 @@ impl Default for TimerRuntime {
             total_secs: 25 * 60,
             ends_at_ms: None,
             alerted_reminders: HashSet::new(),
+            awake_active: false,
+            awake_duration_mins: None,
+            awake_ends_at_ms: None,
         }
     }
 }
 
-/// Shared handle to control the Pomodoro timer and coordinate reminder alerts.
+/// Shared handle to control the Pomodoro timer, Keep Awake (Caffeine), and reminder alerts.
 #[derive(Debug, Clone)]
 pub struct SchedulerHandle {
     state: Arc<Mutex<TimerRuntime>>,
     next_due_secs: Arc<AtomicI64>,
     wake_tx: Sender<()>,
     hub: Arc<ActivityHub>,
+    flags: Arc<RuntimeFlags>,
     app: AppHandle,
 }
 
 impl SchedulerHandle {
-    /// Spawns the lightweight event-woken timer & reminder scheduler.
+    /// Spawns the lightweight event-woken timer, Keep Awake, and reminder scheduler.
     pub fn spawn(
         app: AppHandle,
         store: Arc<Mutex<IslandStore>>,
         hub: Arc<ActivityHub>,
+        flags: Arc<RuntimeFlags>,
         cancel: CancellationToken,
     ) -> Self {
         let state = Arc::new(Mutex::new(TimerRuntime::default()));
@@ -69,6 +81,7 @@ impl SchedulerHandle {
             next_due_secs: Arc::clone(&next_due_secs),
             wake_tx: wake_tx.clone(),
             hub: Arc::clone(&hub),
+            flags: Arc::clone(&flags),
             app: app.clone(),
         };
 
@@ -86,6 +99,7 @@ impl SchedulerHandle {
                     &app,
                     &store,
                     &hub,
+                    &flags,
                     &state,
                     &next_due_secs,
                     &wake_rx,
@@ -225,6 +239,62 @@ impl SchedulerHandle {
         self.hub.remove(ActivityKey::TimerAlert);
     }
 
+    #[must_use]
+    pub fn keep_awake_snapshot(&self) -> KeepAwakeSnapshot {
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        self.state
+            .lock()
+            .map(|rt| keep_awake_from_runtime(&rt, now_ms))
+            .unwrap_or_default()
+    }
+
+    pub fn set_keep_awake(&self, active: bool, duration_mins: Option<u32>) -> KeepAwakeSnapshot {
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let snap = if let Ok(mut rt) = self.state.lock() {
+            apply_keep_awake_locked(&mut rt, active, duration_mins, now_ms)
+        } else {
+            KeepAwakeSnapshot::default()
+        };
+        self.publish_keep_awake_change(&snap);
+        snap
+    }
+
+    pub fn toggle_keep_awake(&self, duration_mins: Option<u32>) -> KeepAwakeSnapshot {
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let snap = if let Ok(mut rt) = self.state.lock() {
+            let effective_active = keep_awake_from_runtime(&rt, now_ms).active;
+            let next_active = !(effective_active && duration_mins.is_none());
+            apply_keep_awake_locked(&mut rt, next_active, duration_mins, now_ms)
+        } else {
+            KeepAwakeSnapshot::default()
+        };
+        self.publish_keep_awake_change(&snap);
+        snap
+    }
+
+    fn publish_keep_awake_change(&self, snap: &KeepAwakeSnapshot) {
+        let _ = self.wake_tx.send(());
+        let _ = self.app.emit("island://keep-awake-update", snap);
+        if self.flags.status_hud_enabled() && !self.flags.is_screen_locked() {
+            let detail = if !snap.active {
+                "Off".to_owned()
+            } else if let Some(mins) = snap.duration_mins {
+                format_duration_preset(mins)
+            } else {
+                "Indefinite".to_owned()
+            };
+            let _ = self.app.emit(
+                "island://status-hud",
+                StatusHudEvent {
+                    kind: "awake".into(),
+                    label: "Keep Awake".into(),
+                    detail,
+                    active: snap.active,
+                },
+            );
+        }
+    }
+
     fn sync_timer_activity(&self, snap: &TimerSnapshot) {
         if snap.running && snap.remaining_secs > 0 {
             self.hub.upsert(
@@ -260,20 +330,187 @@ fn snapshot_from_runtime(rt: &TimerRuntime, now_ms: i64) -> TimerSnapshot {
     }
 }
 
+fn apply_keep_awake_locked(
+    rt: &mut TimerRuntime,
+    active: bool,
+    duration_mins: Option<u32>,
+    now_ms: i64,
+) -> KeepAwakeSnapshot {
+    let clamped_mins = duration_mins.map(|m| m.clamp(5, 720));
+    rt.awake_active = active;
+    if active {
+        rt.awake_duration_mins = clamped_mins;
+        rt.awake_ends_at_ms = clamped_mins.map(|m| now_ms + i64::from(m).saturating_mul(60_000));
+    } else {
+        rt.awake_duration_mins = None;
+        rt.awake_ends_at_ms = None;
+    }
+    keep_awake_from_runtime(rt, now_ms)
+}
+
+fn format_duration_preset(mins: u32) -> String {
+    if mins >= 60 && mins % 60 == 0 {
+        format!("{}h", mins / 60)
+    } else {
+        format!("{mins}m")
+    }
+}
+
+fn keep_awake_from_runtime(rt: &TimerRuntime, now_ms: i64) -> KeepAwakeSnapshot {
+    if !rt.awake_active {
+        return KeepAwakeSnapshot::default();
+    }
+    if let Some(end) = rt.awake_ends_at_ms {
+        let diff_ms = end.saturating_sub(now_ms).max(0);
+        let rem_secs = ((diff_ms + 999) / 1000) as u64;
+        if rem_secs == 0 {
+            return KeepAwakeSnapshot::default();
+        }
+        KeepAwakeSnapshot {
+            active: true,
+            duration_mins: rt.awake_duration_mins,
+            ends_at_ms: Some(end),
+            remaining_secs: Some(rem_secs),
+        }
+    } else {
+        KeepAwakeSnapshot {
+            active: true,
+            duration_mins: None,
+            ends_at_ms: None,
+            remaining_secs: None,
+        }
+    }
+}
+
+#[cfg(windows)]
+struct KeepAwakeOsGuard {
+    applied: bool,
+}
+
+#[cfg(windows)]
+impl KeepAwakeOsGuard {
+    const fn new() -> Self {
+        Self { applied: false }
+    }
+
+    fn sync(&mut self, active: bool) {
+        if self.applied == active {
+            return;
+        }
+        use windows::Win32::System::Power::{
+            ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED, SetThreadExecutionState,
+        };
+        let state = if active {
+            ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED
+        } else {
+            ES_CONTINUOUS
+        };
+        // SAFETY: Thread-local Win32 power-state hint owned exclusively by the long-lived
+        // `island-timer-reminders` thread and guaranteed cleared via `Drop` on shutdown.
+        let prev = unsafe { SetThreadExecutionState(state) };
+        if prev.0 != 0 {
+            self.applied = active;
+        } else {
+            tracing::warn!(active, "SetThreadExecutionState returned 0");
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for KeepAwakeOsGuard {
+    fn drop(&mut self) {
+        self.sync(false);
+    }
+}
+
+#[cfg(not(windows))]
+struct KeepAwakeOsGuard;
+
+#[cfg(not(windows))]
+impl KeepAwakeOsGuard {
+    const fn new() -> Self {
+        Self
+    }
+
+    const fn sync(&mut self, _active: bool) {}
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "single background scheduler thread owns timer, Keep Awake, and reminder state"
+)]
 fn run_scheduler_loop(
     app: &AppHandle,
     store: &Arc<Mutex<IslandStore>>,
     hub: &Arc<ActivityHub>,
+    flags: &RuntimeFlags,
     state: &Arc<Mutex<TimerRuntime>>,
     next_due_secs: &AtomicI64,
     wake_rx: &Receiver<()>,
     cancel: &CancellationToken,
 ) {
     let mut last_published_rem: Option<u64> = None;
+    let mut last_awake_bucket: Option<u64> = None;
+    let mut awake_guard = KeepAwakeOsGuard::new();
 
     while !cancel.is_cancelled() {
         let now_ms = chrono::Utc::now().timestamp_millis();
         let now_secs = now_ms / 1000;
+
+        // 0. Sync Keep Awake (Caffeine) execution state & timed auto-expiry on this owning thread.
+        let mut awake_active_now = false;
+        let mut awake_rem_secs: Option<u64> = None;
+        let mut awake_expired_now = false;
+        let mut awake_emit: Option<KeepAwakeSnapshot> = None;
+
+        if let Ok(mut rt) = state.lock() {
+            if rt.awake_active {
+                if let Some(end) = rt.awake_ends_at_ms {
+                    if now_ms >= end {
+                        rt.awake_active = false;
+                        rt.awake_duration_mins = None;
+                        rt.awake_ends_at_ms = None;
+                        awake_expired_now = true;
+                        last_awake_bucket = None;
+                        awake_emit = Some(KeepAwakeSnapshot::default());
+                    } else {
+                        awake_active_now = true;
+                        let snap = keep_awake_from_runtime(&rt, now_ms);
+                        awake_rem_secs = snap.remaining_secs;
+                        // Emit periodic countdown refresh at ceiling-minute boundaries (matching
+                        // UI `ceil(remainingSecs / 60)` labels) and at 15s cadence below 1 minute.
+                        let bucket = snap
+                            .remaining_secs
+                            .map(|s| if s > 60 { 60 + s.div_ceil(60) } else { s });
+                        if bucket != last_awake_bucket {
+                            last_awake_bucket = bucket;
+                            awake_emit = Some(snap);
+                        }
+                    }
+                } else {
+                    awake_active_now = true;
+                    last_awake_bucket = None;
+                }
+            } else {
+                last_awake_bucket = None;
+            }
+        }
+
+        awake_guard.sync(awake_active_now);
+        if let Some(snap) = awake_emit {
+            let _ = app.emit("island://keep-awake-update", snap);
+        }
+        if awake_expired_now && flags.status_hud_enabled() && !flags.is_screen_locked() {
+            let _ = app.emit(
+                "island://status-hud",
+                StatusHudEvent {
+                    kind: "awake".into(),
+                    label: "Keep Awake".into(),
+                    detail: "Ended".into(),
+                    active: false,
+                },
+            );
+        }
 
         // 1. Advance active Pomodoro countdown.
         let mut timer_running = false;
@@ -369,16 +606,21 @@ fn run_scheduler_loop(
             }
         }
 
-        // Compute exact sleep duration: 1s while Pomodoro runs, else sleep up to 30s until next due reminder.
+        // Compute exact sleep duration: 1s while Pomodoro runs, bounded by timed Keep Awake and
+        // the next due SQLite reminder (up to 30s when idle).
         let next_due = next_due_secs.load(Ordering::Acquire);
-        let sleep_dur = if timer_running {
-            Duration::from_secs(1)
+        let mut sleep_secs = if timer_running {
+            1
         } else if next_due == i64::MAX {
-            Duration::from_secs(30)
+            30
         } else {
-            let secs_left = next_due.saturating_sub(now_secs).clamp(1, 30) as u64;
-            Duration::from_secs(secs_left)
+            next_due.saturating_sub(now_secs).clamp(1, 30) as u64
         };
+        if let Some(rem) = awake_rem_secs {
+            let awake_wait = if rem <= 15 { rem.max(1) } else { 15 };
+            sleep_secs = sleep_secs.min(awake_wait);
+        }
+        let sleep_dur = Duration::from_secs(sleep_secs);
 
         match wake_rx.recv_timeout(sleep_dur) {
             Ok(()) => while wake_rx.try_recv().is_ok() {},

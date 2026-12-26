@@ -16,6 +16,8 @@ export type HomeTileId =
   | "sleepPc"
   | "darkMode"
   | "stopwatch"
+  | "keepAwake"
+  | "switchAudio"
   | "settings";
 
 export interface ToolHotkeys {
@@ -23,6 +25,14 @@ export interface ToolHotkeys {
   ocr: string;
   micMute: string;
   clipboard: string;
+  switchAudio: string;
+}
+
+export interface KeepAwakeSnapshot {
+  active: boolean;
+  durationMins: number | null;
+  endsAtMs: number | null;
+  remainingSecs: number | null;
 }
 
 export interface StopwatchState {
@@ -48,6 +58,7 @@ export const DEFAULT_TOOL_HOTKEYS: ToolHotkeys = {
   ocr: "alt+shift+o",
   micMute: "alt+shift+m",
   clipboard: "alt+shift+v",
+  switchAudio: "alt+shift+a",
 };
 export type OledIdleBehavior = "off" | "dim" | "stealthCollapse";
 export type TabBarProtection = "smartDodge" | "reserveTopSpace" | "autoTuckBrowsers" | "off";
@@ -87,6 +98,7 @@ export interface IslandSettings {
   autoHideFullscreen: boolean;
   character: CharacterStyle;
   preferredMonitor: string | null;
+  followActiveMonitor: boolean;
   launchAtLogin: boolean;
   liquidWaveEnabled: boolean;
   syncedLyricsEnabled: boolean;
@@ -164,7 +176,7 @@ export interface BluetoothBatteryDevice {
 }
 
 export interface StatusHudEvent {
-  kind: "capsLock" | "micMute" | "bluetooth" | "keyboard" | string;
+  kind: "capsLock" | "micMute" | "bluetooth" | "keyboard" | "power" | "audio" | "awake" | string;
   label: string;
   detail: string;
   active: boolean;
@@ -476,6 +488,7 @@ export interface BootstrapPayload {
   activeNote: NoteItem | null;
   reminders: ReminderItem[];
   timer: TimerSnapshot;
+  keepAwake: KeepAwakeSnapshot;
   recording: RecordingStatus;
   monitors: MonitorDescriptor[];
   windowsDarkMode: boolean;
@@ -495,6 +508,7 @@ export const DEFAULT_SETTINGS: IslandSettings = {
   autoHideFullscreen: true,
   character: "none",
   preferredMonitor: null,
+  followActiveMonitor: false,
   launchAtLogin: false,
   liquidWaveEnabled: true,
   syncedLyricsEnabled: true,

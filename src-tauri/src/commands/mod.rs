@@ -12,8 +12,8 @@ use std::sync::{Arc, Mutex};
 
 use island_core::{
     Activity, ActivityKey, AudioState, ClipboardItem, HitRect, IslandSettings, IslandStore,
-    MediaSnapshot, MonitorDescriptor, NoteFolder, NoteItem, PinnedApp, RecordingStatus,
-    ReminderItem, ShelfItem, SystemTelemetry, TimerSnapshot,
+    KeepAwakeSnapshot, MediaSnapshot, MonitorDescriptor, NoteFolder, NoteItem, PinnedApp,
+    RecordingStatus, ReminderItem, ShelfItem, SystemTelemetry, TimerSnapshot,
 };
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, State};
@@ -43,6 +43,7 @@ pub struct BootstrapPayload {
     pub active_note: Option<NoteItem>,
     pub reminders: Vec<ReminderItem>,
     pub timer: TimerSnapshot,
+    pub keep_awake: KeepAwakeSnapshot,
     pub recording: RecordingStatus,
     pub monitors: Vec<MonitorDescriptor>,
     pub windows_dark_mode: bool,
@@ -121,6 +122,7 @@ pub fn get_bootstrap_state(state: State<'_, AppState>) -> Result<BootstrapPayloa
     let audio = state.audio.snapshot();
     let activity = state.activity.primary();
     let timer = state.scheduler.snapshot();
+    let keep_awake = state.scheduler.keep_awake_snapshot();
     let recording = state.capture.recording_status();
     let telemetry = state
         .telemetry
@@ -144,6 +146,7 @@ pub fn get_bootstrap_state(state: State<'_, AppState>) -> Result<BootstrapPayloa
         active_note,
         reminders,
         timer,
+        keep_awake,
         recording,
         monitors,
         windows_dark_mode,
@@ -191,6 +194,10 @@ pub fn update_settings(
             overlay
                 .preferred_monitor
                 .clone_from(&saved.preferred_monitor);
+            overlay.position_dirty = true;
+        }
+        if overlay.follow_active_monitor != saved.follow_active_monitor {
+            overlay.follow_active_monitor = saved.follow_active_monitor;
             overlay.position_dirty = true;
         }
     }

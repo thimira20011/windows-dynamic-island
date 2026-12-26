@@ -167,6 +167,7 @@ pub fn run() {
                 anchor: initial_settings.anchor,
                 scale: initial_settings.scale,
                 preferred_monitor: initial_settings.preferred_monitor,
+                follow_active_monitor: initial_settings.follow_active_monitor,
                 ..Default::default()
             }));
             let last_external_hwnd = Arc::new(AtomicIsize::new(0));
@@ -188,6 +189,7 @@ pub fn run() {
                 app_handle.clone(),
                 Arc::clone(&store),
                 Arc::clone(&activity),
+                Arc::clone(&flags),
                 cancel.clone(),
             );
             clipboard_win::spawn_clipboard_listener(
@@ -288,6 +290,7 @@ pub fn run() {
             commands::media::toggle_audio_mute,
             commands::media::toggle_mic_mute,
             commands::media::set_audio_device,
+            commands::media::cycle_audio_output,
             commands::media::refresh_audio,
             commands::media::list_audio_sessions,
             commands::media::set_app_session_volume,
@@ -348,6 +351,8 @@ pub fn run() {
             commands::system::open_vpn_settings,
             commands::system::lock_workstation,
             commands::system::sleep_workstation,
+            commands::system::set_keep_awake,
+            commands::system::toggle_keep_awake,
             commands::system::search_weather_locations,
             commands::system::get_cached_weather,
             commands::system::get_weather_forecast,

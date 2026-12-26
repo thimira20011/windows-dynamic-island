@@ -300,6 +300,7 @@ mod win32 {
     const HOTKEY_ID_OCR: i32 = 3;
     const HOTKEY_ID_MIC_MUTE: i32 = 4;
     const HOTKEY_ID_CLIPBOARD: i32 = 5;
+    const HOTKEY_ID_SWITCH_AUDIO: i32 = 6;
     const WM_RELOAD_HOTKEY: u32 = WM_APP + 1;
 
     struct HotkeyGuard {
@@ -357,7 +358,7 @@ mod win32 {
 
     fn apply_registration(guard: &mut HotkeyGuard, cfg: &HotkeyDesiredConfig) {
         guard.clear_all();
-        let mut claimed: Vec<HotkeyChord> = Vec::with_capacity(5);
+        let mut claimed: Vec<HotkeyChord> = Vec::with_capacity(6);
         let mut register_unique = |id: i32, spec: &str| {
             if let Some(chord) = parse_hotkey_chord(spec)
                 && !claimed.contains(&chord)
@@ -374,6 +375,7 @@ mod win32 {
             register_unique(HOTKEY_ID_OCR, &cfg.tool_hotkeys.ocr);
             register_unique(HOTKEY_ID_MIC_MUTE, &cfg.tool_hotkeys.mic_mute);
             register_unique(HOTKEY_ID_CLIPBOARD, &cfg.tool_hotkeys.clipboard);
+            register_unique(HOTKEY_ID_SWITCH_AUDIO, &cfg.tool_hotkeys.switch_audio);
         }
     }
 
@@ -444,6 +446,9 @@ mod win32 {
                             HOTKEY_ID_CLIPBOARD => {
                                 crate::window::wake_webview(&app);
                                 let _ = app.emit("island://quick-hotkey", "clipboard");
+                            }
+                            HOTKEY_ID_SWITCH_AUDIO => {
+                                audio.send(AudioCommand::CycleDefaultDeviceWithHud);
                             }
                             _ => {}
                         }

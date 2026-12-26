@@ -2,6 +2,7 @@ import {
   BatteryMedium,
   Bluetooth,
   BluetoothOff,
+  Coffee,
   ExternalLink,
   Mic,
   MicOff,
@@ -22,16 +23,43 @@ import {
   setQuickRadio,
   setWindowsDarkMode,
 } from "../lib/bridge";
-import type { AudioState, QuickTogglesState } from "../types";
+import type { AudioState, KeepAwakeSnapshot, QuickTogglesState } from "../types";
 import { FluidSlider } from "./FluidSlider";
 
 interface TogglesTabProps {
   audio: AudioState;
+  keepAwake: KeepAwakeSnapshot;
+  onSetKeepAwake: (active: boolean, durationMins: number | null) => void;
   onToggleMicMute: () => void;
   onNotice: (msg: string) => void;
 }
 
-export function TogglesTab({ audio, onToggleMicMute, onNotice }: TogglesTabProps) {
+const AWAKE_PRESETS: ReadonlyArray<{ mins: number | null; label: string }> = [
+  { mins: null, label: "∞" },
+  { mins: 30, label: "30m" },
+  { mins: 60, label: "1h" },
+  { mins: 120, label: "2h" },
+];
+
+function formatAwakeRemaining(snap: KeepAwakeSnapshot): string {
+  if (!snap.active) return "Off";
+  if (snap.remainingSecs === null) return "Indefinite";
+  const mins = Math.ceil(snap.remainingSecs / 60);
+  if (mins >= 60) {
+    const h = Math.floor(mins / 60);
+    const m = mins % 60;
+    return m > 0 ? `${h}h ${m}m left` : `${h}h left`;
+  }
+  return `${Math.max(1, mins)}m left`;
+}
+
+export function TogglesTab({
+  audio,
+  keepAwake,
+  onSetKeepAwake,
+  onToggleMicMute,
+  onNotice,
+}: TogglesTabProps) {
   const [state, setState] = useState<QuickTogglesState | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [brightnessDraft, setBrightnessDraft] = useState<number>(80);
@@ -74,7 +102,7 @@ export function TogglesTab({ audio, onToggleMicMute, onNotice }: TogglesTabProps
   };
 
   return (
-    <div className="tab-enter flex h-full flex-col gap-2.5">
+    <div className="tab-enter island-scroll flex h-full flex-col gap-2 overflow-y-auto pr-0.5">
       {/* Header row */}
       <div className="flex items-center justify-between px-0.5">
         <span className="text-[11px] font-semibold tracking-[0.06em] text-[var(--island-text-muted)] uppercase">
@@ -116,13 +144,13 @@ export function TogglesTab({ audio, onToggleMicMute, onNotice }: TogglesTabProps
       </div>
 
       {/* 2x2 Primary Hardware Toggles Grid */}
-      <div className="grid grid-cols-2 gap-2.5">
+      <div className="grid grid-cols-2 gap-2">
         {/* Wi-Fi */}
         <button
           type="button"
           disabled={!state?.wifiAvailable || busy !== null}
           onClick={() => state && toggleRadio("wifi", !state.wifiEnabled)}
-          className="flex h-[74px] cursor-pointer items-center justify-between rounded-[16px] px-3.5 text-left transition-all hover:bg-[var(--island-surface-hover)] active:scale-[0.98] disabled:cursor-default disabled:opacity-45"
+          className="flex h-[60px] cursor-pointer items-center justify-between rounded-[14px] px-3 text-left transition-all hover:bg-[var(--island-surface-hover)] active:scale-[0.98] disabled:cursor-default disabled:opacity-45"
           style={{
             backgroundColor: state?.wifiEnabled
               ? "var(--island-badge-info-bg)"
@@ -176,7 +204,7 @@ export function TogglesTab({ audio, onToggleMicMute, onNotice }: TogglesTabProps
           type="button"
           disabled={!state?.bluetoothAvailable || busy !== null}
           onClick={() => state && toggleRadio("bluetooth", !state.bluetoothEnabled)}
-          className="island-focus-ring flex h-[74px] cursor-pointer items-center justify-between rounded-[16px] px-3.5 text-left transition-all hover:bg-[var(--island-surface-hover)] active:scale-[0.98] disabled:cursor-default disabled:opacity-45"
+          className="island-focus-ring flex h-[60px] cursor-pointer items-center justify-between rounded-[14px] px-3 text-left transition-all hover:bg-[var(--island-surface-hover)] active:scale-[0.98] disabled:cursor-default disabled:opacity-45"
           style={{
             backgroundColor: state?.bluetoothEnabled
               ? "color-mix(in srgb, var(--island-accent-indigo) 13%, transparent)"
@@ -234,7 +262,7 @@ export function TogglesTab({ audio, onToggleMicMute, onNotice }: TogglesTabProps
           type="button"
           disabled={!state || busy !== null}
           onClick={() => state && toggleTheme(!state.windowsDarkMode)}
-          className="island-focus-ring flex h-[74px] cursor-pointer items-center justify-between rounded-[16px] px-3.5 text-left transition-all hover:bg-[var(--island-surface-hover)] active:scale-[0.98] disabled:opacity-45"
+          className="island-focus-ring flex h-[60px] cursor-pointer items-center justify-between rounded-[14px] px-3 text-left transition-all hover:bg-[var(--island-surface-hover)] active:scale-[0.98] disabled:opacity-45"
           style={{
             backgroundColor: state?.windowsDarkMode
               ? "color-mix(in srgb, var(--island-accent-violet) 12%, transparent)"
@@ -279,7 +307,7 @@ export function TogglesTab({ audio, onToggleMicMute, onNotice }: TogglesTabProps
         <button
           type="button"
           onClick={() => void openVpnSettings().catch((e) => onNotice(String(e)))}
-          className="island-focus-ring flex h-[74px] cursor-pointer items-center justify-between rounded-[16px] px-3.5 text-left transition-all hover:bg-[var(--island-surface-hover)] active:scale-[0.98]"
+          className="island-focus-ring flex h-[60px] cursor-pointer items-center justify-between rounded-[14px] px-3 text-left transition-all hover:bg-[var(--island-surface-hover)] active:scale-[0.98]"
           style={{
             backgroundColor: state?.vpnName
               ? "var(--island-badge-ok-bg)"
@@ -318,9 +346,77 @@ export function TogglesTab({ audio, onToggleMicMute, onNotice }: TogglesTabProps
         </button>
       </div>
 
+      {/* Keep Awake (Caffeine Mode) Bar */}
+      <div
+        className="flex items-center justify-between gap-2.5 rounded-[14px] px-3 py-2"
+        style={{
+          backgroundColor: keepAwake.active
+            ? "var(--island-badge-warn-bg)"
+            : "var(--island-surface)",
+          border: keepAwake.active
+            ? "1px solid var(--island-badge-warn-border)"
+            : "1px solid var(--island-hairline)",
+        }}
+      >
+        <button
+          type="button"
+          onClick={() => onSetKeepAwake(!keepAwake.active, keepAwake.active ? null : keepAwake.durationMins)}
+          className="island-focus-ring flex min-w-0 cursor-pointer items-center gap-2.5 text-left"
+        >
+          <span
+            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[9px]"
+            style={{
+              backgroundColor: keepAwake.active
+                ? "var(--island-badge-warn-bg)"
+                : "var(--island-surface-active)",
+              color: keepAwake.active ? "var(--island-warn)" : "var(--island-text-secondary)",
+            }}
+          >
+            <Coffee className="h-3.5 w-3.5" strokeWidth={2} />
+          </span>
+          <div className="min-w-0">
+            <div className="text-[12px] font-semibold text-[var(--island-text-primary)]">
+              Keep Awake
+            </div>
+            <div className="font-mono-tabular text-[10.5px] text-[var(--island-text-secondary)]">
+              {formatAwakeRemaining(keepAwake)}
+            </div>
+          </div>
+        </button>
+
+        <div className="flex shrink-0 items-center gap-1">
+          {AWAKE_PRESETS.map(({ mins, label }) => {
+            const selected = keepAwake.active && keepAwake.durationMins === mins;
+            return (
+              <button
+                key={label}
+                type="button"
+                onClick={() =>
+                  selected ? onSetKeepAwake(false, null) : onSetKeepAwake(true, mins)
+                }
+                className="island-focus-ring font-mono-tabular cursor-pointer rounded-md px-2 py-1 text-[10.5px] font-semibold transition-colors"
+                style={{
+                  backgroundColor: selected
+                    ? "var(--island-warn)"
+                    : "var(--island-surface-active)",
+                  color: selected ? "#0b0d12" : "var(--island-text-secondary)",
+                }}
+                title={
+                  mins === null
+                    ? "Keep display & PC awake indefinitely"
+                    : `Keep awake for ${label}`
+                }
+              >
+                {label}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
       {/* Hardware Display Brightness Bar (DDC/CI + WMI fallback) */}
       <div
-        className="flex items-center gap-3 rounded-[15px] px-3.5 py-3"
+        className="flex items-center gap-3 rounded-[14px] px-3 py-2.5"
         style={{
           backgroundColor: "var(--island-surface)",
           border: "1px solid var(--island-hairline)",

@@ -1,8 +1,9 @@
 //! Quick Toggles, Weather, Command Bar, URL/Clipboard utilities, and Auto-Updater IPC commands.
 
 use island_core::{
-    CalcResult, UpdateInfo, WeatherLocation, WeatherSnapshot, check_latest_release,
-    evaluate_command_calc, fetch_open_meteo_weather, geolocate_city_by_ip, search_weather_cities,
+    CalcResult, KeepAwakeSnapshot, UpdateInfo, WeatherLocation, WeatherSnapshot,
+    check_latest_release, evaluate_command_calc, fetch_open_meteo_weather, geolocate_city_by_ip,
+    search_weather_cities,
 };
 use tauri::{AppHandle, Emitter, State};
 
@@ -67,6 +68,31 @@ pub fn lock_workstation() -> Result<(), String> {
 #[tauri::command]
 pub fn sleep_workstation() -> Result<(), String> {
     toggles::sleep_workstation()
+}
+
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "tauri::command macro requires owned command parameters"
+)]
+#[tauri::command]
+pub fn set_keep_awake(
+    active: bool,
+    duration_mins: Option<u32>,
+    state: State<'_, AppState>,
+) -> KeepAwakeSnapshot {
+    state.scheduler.set_keep_awake(active, duration_mins)
+}
+
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "tauri::command macro requires owned command parameters"
+)]
+#[tauri::command]
+pub fn toggle_keep_awake(
+    duration_mins: Option<u32>,
+    state: State<'_, AppState>,
+) -> KeepAwakeSnapshot {
+    state.scheduler.toggle_keep_awake(duration_mins)
 }
 
 #[tauri::command]

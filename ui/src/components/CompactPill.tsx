@@ -4,13 +4,16 @@ import {
   ArrowUp,
   BatteryCharging,
   BatteryMedium,
+  BatteryWarning,
   BellRing,
   Bluetooth,
   Bot,
   Camera,
   CaseUpper,
+  Coffee,
   Disc3,
   Globe,
+  Headphones,
   Inbox,
   Mic,
   MicOff,
@@ -20,6 +23,7 @@ import {
   Square,
   Volume2,
   VolumeX,
+  Zap,
 } from "lucide-react";
 import { memo, useEffect, useRef, useState } from "react";
 import type {
@@ -42,6 +46,7 @@ interface CompactPillProps {
   statusHud?: StatusHudEvent | null;
   audioPeakRef: React.RefObject<number>;
   micMuted: boolean;
+  keepAwakeActive?: boolean;
   useFahrenheit: boolean;
   character: CharacterStyle;
   accentHex: string;
@@ -62,7 +67,15 @@ function formatPillTemp(tempC: number, useFahrenheit: boolean): string {
 }
 
 /** Gently scrolls overflowing song titles or synced lyrics inside the compact pill. */
-function PillMarquee({ text, active }: { text: string; active: boolean }) {
+function PillMarquee({
+  text,
+  active,
+  layoutKey,
+}: {
+  text: string;
+  active: boolean;
+  layoutKey?: string;
+}) {
   const boxRef = useRef<HTMLDivElement | null>(null);
   const textRef = useRef<HTMLSpanElement | null>(null);
   const [overflowPx, setOverflowPx] = useState(0);
@@ -73,7 +86,7 @@ function PillMarquee({ text, active }: { text: string; active: boolean }) {
     if (!box || !span) return;
     const extra = Math.ceil(span.scrollWidth - box.clientWidth);
     setOverflowPx(extra > 4 ? extra + 8 : 0);
-  }, [text]);
+  }, [text, layoutKey]);
 
   const animate = active && overflowPx > 0;
   const durSecs = Math.max(6, Math.min(18, 4.5 + overflowPx / 18));
@@ -205,6 +218,7 @@ export const CompactPill = memo(function CompactPill({
   statusHud = null,
   audioPeakRef,
   micMuted,
+  keepAwakeActive = false,
   useFahrenheit,
   character,
   accentHex,
@@ -266,31 +280,56 @@ export const CompactPill = memo(function CompactPill({
     );
   }
 
-  // -1.5. Transient Status Micro-HUD (Caps Lock, Input Language, Mic Mute hotkey, Bluetooth connect)
+  // -1.5. Transient Status Micro-HUD (Power/Battery, Audio Switch, Keep Awake, Caps Lock, KB, Mic, BT)
   if (statusHud) {
     const isBt = statusHud.kind === "bluetooth";
     const isKb = statusHud.kind === "keyboard";
     const isMic = statusHud.kind === "micMute";
+    const isAudio = statusHud.kind === "audio";
+    const isAwake = statusHud.kind === "awake";
+    const isPower = statusHud.kind === "power";
+    const isLowBattery = isPower && !statusHud.active && statusHud.label === "Low Battery";
+
     const badgeBg =
-      isBt || isKb
+      isBt || isKb || isAudio
         ? "var(--island-badge-info-bg)"
-        : isMic
+        : isPower
           ? statusHud.active
-            ? "var(--island-badge-danger-bg)"
-            : "var(--island-badge-ok-bg)"
-          : statusHud.active
-            ? "var(--island-badge-warn-bg)"
-            : "var(--island-surface-active)";
+            ? "var(--island-badge-ok-bg)"
+            : isLowBattery
+              ? "var(--island-badge-danger-bg)"
+              : "var(--island-badge-warn-bg)"
+          : isMic
+            ? statusHud.active
+              ? "var(--island-badge-danger-bg)"
+              : "var(--island-badge-ok-bg)"
+            : isAwake
+              ? statusHud.active
+                ? "var(--island-badge-warn-bg)"
+                : "var(--island-surface-active)"
+              : statusHud.active
+                ? "var(--island-badge-warn-bg)"
+                : "var(--island-surface-active)";
     const badgeFg =
-      isBt || isKb
+      isBt || isKb || isAudio
         ? "var(--island-accent-sky)"
-        : isMic
+        : isPower
           ? statusHud.active
-            ? "var(--island-danger)"
-            : "var(--island-ok)"
-          : statusHud.active
-            ? "var(--island-warn)"
-            : "var(--island-text-secondary)";
+            ? "var(--island-ok)"
+            : isLowBattery
+              ? "var(--island-danger)"
+              : "var(--island-warn)"
+          : isMic
+            ? statusHud.active
+              ? "var(--island-danger)"
+              : "var(--island-ok)"
+            : isAwake
+              ? statusHud.active
+                ? "var(--island-warn)"
+                : "var(--island-text-secondary)"
+              : statusHud.active
+                ? "var(--island-warn)"
+                : "var(--island-text-secondary)";
 
     return (
       <div
@@ -302,7 +341,19 @@ export const CompactPill = memo(function CompactPill({
             className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full"
             style={{ backgroundColor: badgeBg, color: badgeFg }}
           >
-            {isBt ? (
+            {isPower ? (
+              statusHud.active ? (
+                <Zap className="h-3 w-3" strokeWidth={2.2} />
+              ) : isLowBattery ? (
+                <BatteryWarning className="h-3 w-3" strokeWidth={2.2} />
+              ) : (
+                <BatteryMedium className="h-3 w-3" strokeWidth={2.2} />
+              )
+            ) : isAudio ? (
+              <Headphones className="h-3 w-3" strokeWidth={2.2} />
+            ) : isAwake ? (
+              <Coffee className="h-3 w-3" strokeWidth={2.2} />
+            ) : isBt ? (
               <Bluetooth className="h-3 w-3" strokeWidth={2.2} />
             ) : isKb ? (
               <Globe className="h-3 w-3" strokeWidth={2.2} />
@@ -321,7 +372,7 @@ export const CompactPill = memo(function CompactPill({
           </span>
         </div>
         <span
-          className="font-mono-tabular shrink-0 rounded-full px-2 py-[1px] text-[10.5px] font-bold"
+          className="font-mono-tabular max-w-[138px] shrink-0 truncate rounded-full px-2 py-[1px] text-[10.5px] font-bold"
           style={{ backgroundColor: badgeBg, color: badgeFg }}
         >
           {statusHud.detail}
@@ -596,10 +647,26 @@ export const CompactPill = memo(function CompactPill({
               <Disc3 className="h-3.5 w-3.5" strokeWidth={2} />
             </div>
           )}
-          <PillMarquee text={labelText} active={isPlaying && !paused && !oledDimmed} />
+          <PillMarquee
+            text={labelText}
+            active={isPlaying && !paused && !oledDimmed}
+            layoutKey={`${keepAwakeActive}-${micMuted}`}
+          />
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
+          {keepAwakeActive && (
+            <span
+              className="flex h-4.5 w-4.5 items-center justify-center rounded-full"
+              style={{
+                backgroundColor: "var(--island-badge-warn-bg)",
+                color: "var(--island-warn)",
+              }}
+              title="Keep Awake active"
+            >
+              <Coffee className="h-2.5 w-2.5" strokeWidth={2.3} />
+            </span>
+          )}
           {micMuted && (
             <span
               className="flex h-4.5 w-4.5 items-center justify-center rounded-full"
@@ -672,6 +739,18 @@ export const CompactPill = memo(function CompactPill({
       </div>
 
       <div className="flex shrink-0 items-center gap-2 whitespace-nowrap text-[11px] text-[var(--island-text-secondary)]">
+        {keepAwakeActive && (
+          <span
+            className="inline-flex items-center gap-0.5 rounded-full px-1.5 py-[1px] text-[10px] font-bold"
+            style={{
+              backgroundColor: "var(--island-badge-warn-bg)",
+              color: "var(--island-warn)",
+            }}
+            title="Keep Awake active (display & PC sleep prevented)"
+          >
+            <Coffee className="h-2.5 w-2.5" strokeWidth={2.3} />
+          </span>
+        )}
         {micMuted && (
           <span
             className="inline-flex items-center gap-0.5 rounded-full px-1.5 py-[1px] text-[10px] font-bold"

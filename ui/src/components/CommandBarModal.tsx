@@ -30,6 +30,8 @@ const SLASH_COMMANDS: readonly SlashCommandItem[] = [
   { cmd: "/record", label: "Record Screen", hint: "Record MP4 or GIF" },
   { cmd: "/dark", label: "Windows Dark Mode", hint: "Switch Windows theme to Dark" },
   { cmd: "/light", label: "Windows Light Mode", hint: "Switch Windows theme to Light" },
+  { cmd: "/awake", label: "Keep Awake (Caffeine)", hint: "Toggle screen & PC sleep prevention" },
+  { cmd: "/audio", label: "Switch Audio Output", hint: "Cycle Speakers ↔ Headphones" },
   { cmd: "/timer", label: "Notes & Timer", hint: "Jump to Pomodoro & Reminders" },
   { cmd: "/clip", label: "Clipboard History", hint: "Jump to Clipboard tab" },
   { cmd: "/weather", label: "Weather Forecast", hint: "Jump to Open-Meteo Weather" },
