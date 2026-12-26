@@ -14,6 +14,7 @@ import {
   copyPlainText,
   createNaturalReminder,
   createNoteFolder,
+  cycleAudioOutput,
   deleteClipboardItem,
   deleteNoteFolder,
   deleteReminder,
@@ -46,6 +47,7 @@ import {
   setAudioVolume,
   setHitRegion,
   setIslandVisibility,
+  setKeepAwake,
   setTypingFocus,
   setWindowsDarkMode,
   sleepWorkstation,
@@ -62,6 +64,7 @@ import {
   timerStart,
   toggleAudioMute,
   toggleClipboardPin,
+  toggleKeepAwake,
   toggleMicMute,
   toggleReminderDone,
   updateSettings,
@@ -73,6 +76,7 @@ import {
   type ClipboardItem,
   type HomeTileId,
   type IslandSettings,
+  type KeepAwakeSnapshot,
   type LyricLine,
   type MediaCommand,
   type MediaSnapshot,
@@ -196,6 +200,13 @@ const EMPTY_TIMER: TimerSnapshot = {
   endsAtMs: null,
 };
 
+const EMPTY_KEEP_AWAKE: KeepAwakeSnapshot = {
+  active: false,
+  durationMins: null,
+  endsAtMs: null,
+  remainingSecs: null,
+};
+
 /** Plays a soft two-tone Web Audio sine chime (zero audio asset files, zero idle overhead). */
 function playGentleChime(): void {
   try {
@@ -272,6 +283,7 @@ export function App() {
   const [activeNote, setActiveNote] = useState<NoteItem | null>(null);
   const [reminders, setReminders] = useState<ReminderItem[]>([]);
   const [timer, setTimer] = useState<TimerSnapshot>(EMPTY_TIMER);
+  const [keepAwake, setKeepAwakeState] = useState<KeepAwakeSnapshot>(EMPTY_KEEP_AWAKE);
   const [noteClockMode, setNoteClockMode] = useState<"timer" | "stopwatch">("timer");
   const [stopwatch, setStopwatch] = useState<StopwatchState>({
     running: false,
@@ -422,6 +434,7 @@ export function App() {
       setActiveNote(data.activeNote);
       setReminders(data.reminders);
       setTimer(data.timer);
+      setKeepAwakeState(data.keepAwake ?? EMPTY_KEEP_AWAKE);
       setRecording(data.recording);
       setMonitors(data.monitors);
       setLivePosSecs(data.media.positionSecs);
@@ -509,6 +522,7 @@ export function App() {
         }
       },
       onTimerUpdate: (nextTimer) => setTimer(nextTimer),
+      onKeepAwakeUpdate: (nextAwake) => setKeepAwakeState(nextAwake),
       onTimerAlert: (label) => {
         playGentleChime();
         setAlertBanner(label);
@@ -748,13 +762,14 @@ export function App() {
           : 13
     : 0;
   const targetBottom = isTabDodged ? 3 : isStealthCollapsed ? 4 : expanded ? 24 : 18;
-  const compactBaseW = hasHighPriorityActivity
-    ? COMPACT_ACTIVE_W
-    : settings.showNetworkSpeed
-      ? shelfItems.length > 0
-        ? COMPACT_IDLE_NET_SHELF_W
-        : COMPACT_IDLE_NET_W
-      : COMPACT_IDLE_W;
+  const compactBaseW =
+    (hasHighPriorityActivity
+      ? COMPACT_ACTIVE_W
+      : settings.showNetworkSpeed
+        ? shelfItems.length > 0
+          ? COMPACT_IDLE_NET_SHELF_W
+          : COMPACT_IDLE_NET_W
+        : COMPACT_IDLE_W) + (!hasHighPriorityActivity && keepAwake.active ? 24 : 0);
   const targetBodyW =
     (expanded ? EXPANDED_W : isTabDodged ? DODGE_W : isStealthCollapsed ? STEALTH_W : compactBaseW) *
     scale;
@@ -849,6 +864,14 @@ export function App() {
   const handleToggleMicMute = useCallback(() => {
     setAudio((prev) => ({ ...prev, micMuted: !prev.micMuted }));
     toggleMicMute();
+  }, []);
+
+  const handleSetKeepAwake = useCallback((active: boolean, durationMins: number | null) => {
+    void setKeepAwake(active, durationMins).then(setKeepAwakeState);
+  }, []);
+
+  const handleToggleKeepAwake = useCallback(() => {
+    void toggleKeepAwake(null).then(setKeepAwakeState);
   }, []);
 
   const handleStopwatchToggle = useCallback(() => {
@@ -953,6 +976,14 @@ export function App() {
         setActiveTab("note");
         return;
       }
+      if (actionId === "keepAwake") {
+        handleToggleKeepAwake();
+        return;
+      }
+      if (actionId === "switchAudio") {
+        cycleAudioOutput();
+        return;
+      }
       if (actionId === "settings") {
         setActiveTab("settings");
         return;
@@ -973,7 +1004,7 @@ export function App() {
       setHovered(false);
       void startCaptureTool(modeMap[actionId]).catch((e) => showNotice(String(e)));
     },
-    [recording.active, isWindowsDark, handleToggleMicMute, showNotice]
+    [recording.active, isWindowsDark, handleToggleMicMute, handleToggleKeepAwake, showNotice]
   );
   quickActionRef.current = handleQuickAction;
 
@@ -1008,6 +1039,12 @@ export function App() {
             .then(() => showNotice("Windows set to Light Mode"))
             .catch((e) => showNotice(String(e)));
           break;
+        case "/awake":
+          handleToggleKeepAwake();
+          break;
+        case "/audio":
+          cycleAudioOutput();
+          break;
         case "/timer":
           setActiveTab("note");
           break;
@@ -1027,7 +1064,7 @@ export function App() {
           break;
       }
     },
-    [handleQuickAction, showNotice]
+    [handleQuickAction, handleToggleKeepAwake, showNotice]
   );
 
   const handlePasteText = useCallback(
@@ -1246,6 +1283,19 @@ export function App() {
               <div
                 ref={compactWheelRef}
                 onClick={() => setPinned(true)}
+                onMouseDown={(e) => {
+                  if (e.button === 1) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                  }
+                }}
+                onAuxClick={(e) => {
+                  if (e.button === 1) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    handleTogglePlayPause();
+                  }
+                }}
                 className="h-full w-full cursor-pointer"
                 style={{
                   width: compactBaseW,
@@ -1263,6 +1313,7 @@ export function App() {
                   statusHud={statusHud}
                   audioPeakRef={audioPeakRef}
                   micMuted={audio.micMuted}
+                  keepAwakeActive={keepAwake.active}
                   useFahrenheit={settings.useFahrenheit}
                   character={settings.character}
                   accentHex={accentHex}
@@ -1395,6 +1446,7 @@ export function App() {
                         homeTiles={settings.homeTiles}
                         isWindowsDark={isWindowsDark}
                         stopwatchRunning={stopwatch.running}
+                        keepAwake={keepAwake}
                         accentHex={accentHex}
                         livePositionSecs={livePosSecs}
                         activeLyric={activeLyric}
@@ -1631,6 +1683,8 @@ export function App() {
                     {activeTab === "toggles" && (
                       <TogglesTab
                         audio={audio}
+                        keepAwake={keepAwake}
+                        onSetKeepAwake={handleSetKeepAwake}
                         onToggleMicMute={handleToggleMicMute}
                         onNotice={showNotice}
                       />

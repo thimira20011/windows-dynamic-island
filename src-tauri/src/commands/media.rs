@@ -67,6 +67,15 @@ pub fn set_audio_device(device_id: String, state: State<'_, AppState>) {
     reason = "tauri::command macro requires owned command parameters"
 )]
 #[tauri::command]
+pub fn cycle_audio_output(state: State<'_, AppState>) {
+    state.audio.send(AudioCommand::CycleDefaultDeviceWithHud);
+}
+
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "tauri::command macro requires owned command parameters"
+)]
+#[tauri::command]
 pub fn refresh_audio(state: State<'_, AppState>) {
     state.audio.send(AudioCommand::Refresh);
 }

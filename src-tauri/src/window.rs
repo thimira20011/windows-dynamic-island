@@ -38,6 +38,7 @@ pub struct OverlayState {
     pub anchor: IslandAnchor,
     pub scale: f32,
     pub preferred_monitor: Option<String>,
+    pub follow_active_monitor: bool,
     pub position_dirty: bool,
     pub capture_suspended: bool,
 }
@@ -57,6 +58,7 @@ impl Default for OverlayState {
             anchor: IslandAnchor::Center,
             scale: 1.0,
             preferred_monitor: None,
+            follow_active_monitor: false,
             position_dirty: true,
             capture_suspended: false,
         }
@@ -232,6 +234,7 @@ mod win32 {
     const FULLSCREEN_CONFIRM_THRESHOLD: u8 = 2;
     const FULLSCREEN_POLL_INTERVAL: Duration = Duration::from_millis(600);
     const FG_OVERLAP_POLL_INTERVAL: Duration = Duration::from_millis(250);
+    const FOLLOW_MONITOR_HYSTERESIS: Duration = Duration::from_millis(450);
     const APPBAR_CALLBACK_MSG: u32 = 0x8000 + 42;
 
     static ACTIVE_APPBAR_HWND: AtomicIsize = AtomicIsize::new(0);
@@ -716,6 +719,7 @@ mod win32 {
         let mut last_style_check = Instant::now();
         let mut cached_monitor_rect: Option<RECT> = None;
         let mut cached_monitor_pref: Option<String> = None;
+        let mut pending_follow_rect: Option<(RECT, Instant)> = None;
         let mut last_monitor_refresh = Instant::now();
         let mut appbar = TopAppBarGuard::new();
         let mut last_caps_lock = is_caps_lock_on();
@@ -732,6 +736,7 @@ mod win32 {
                 anchor,
                 island_scale,
                 preferred_monitor,
+                follow_active_monitor,
                 position_dirty,
                 capture_suspended,
             ) = if let Ok(mut guard) = shared.lock() {
@@ -745,6 +750,7 @@ mod win32 {
                     guard.anchor,
                     guard.scale,
                     guard.preferred_monitor.clone(),
+                    guard.follow_active_monitor,
                     dirty,
                     guard.capture_suspended,
                 )
@@ -764,11 +770,19 @@ mod win32 {
             //    and desktop Z-order (recovers cleanly if `Win+D` or a shell flyout bumps our overlay).
             let refresh_monitor = position_dirty
                 || cached_monitor_rect.is_none()
-                || cached_monitor_pref != preferred_monitor
-                || last_monitor_refresh.elapsed() >= Duration::from_secs(6);
+                || (!follow_active_monitor
+                    && (cached_monitor_pref != preferred_monitor
+                        || last_monitor_refresh.elapsed() >= Duration::from_secs(6)));
             if refresh_monitor {
-                cached_monitor_rect = Some(resolve_monitor_rect(preferred_monitor.as_deref()));
+                cached_monitor_rect = Some(if follow_active_monitor {
+                    last_external_hwnd
+                        .and_then(resolve_window_monitor_rect)
+                        .unwrap_or_else(|| resolve_monitor_rect(preferred_monitor.as_deref()))
+                } else {
+                    resolve_monitor_rect(preferred_monitor.as_deref())
+                });
                 cached_monitor_pref.clone_from(&preferred_monitor);
+                pending_follow_rect = None;
                 last_monitor_refresh = Instant::now();
             }
 
@@ -813,6 +827,45 @@ mod win32 {
                     });
                     fg_changed = true;
                 }
+            }
+
+            // 3b. Optional "Follow Active Display" relocation with 450 ms hysteresis so transient
+            //     popups or desktop clicks never cause distracting monitor jumping.
+            if follow_active_monitor
+                && !flags.is_expanded()
+                && !last_hover
+                && !want_typing
+                && !fg.0.is_null()
+                && fg != hwnd
+                && cached_fg
+                    .as_ref()
+                    .is_some_and(|m| !is_desktop_shell_class(&m.class_name))
+                && let Some(fg_rect) = resolve_window_monitor_rect(fg)
+            {
+                if cached_monitor_rect != Some(fg_rect) {
+                    match pending_follow_rect {
+                        Some((pending, started)) if pending == fg_rect => {
+                            if started.elapsed() >= FOLLOW_MONITOR_HYSTERESIS {
+                                cached_monitor_rect = Some(fg_rect);
+                                pending_follow_rect = None;
+                                position_top_aligned_rect(hwnd, fg_rect, anchor);
+                                let reserve_enabled =
+                                    tab_bar_protection == TabBarProtection::ReserveTopSpace;
+                                let reserve_phys_h =
+                                    (COMPACT_PILL_HEIGHT * island_scale * dpi_scale(hwnd)).round()
+                                        as i32;
+                                appbar.sync(reserve_enabled, fg_rect, reserve_phys_h);
+                            }
+                        }
+                        _ => {
+                            pending_follow_rect = Some((fg_rect, Instant::now()));
+                        }
+                    }
+                } else {
+                    pending_follow_rect = None;
+                }
+            } else {
+                pending_follow_rect = None;
             }
 
             // 4. Verified, debounced same-monitor fullscreen auto-hide & lock-screen sleep check.
@@ -1555,6 +1608,28 @@ mod win32 {
             }
             Ok(state) if state == QUNS_BUSY => ShellNotifyState::Busy,
             _ => ShellNotifyState::Normal,
+        }
+    }
+
+    fn resolve_window_monitor_rect(target: HWND) -> Option<RECT> {
+        if target.0.is_null() {
+            return None;
+        }
+        // SAFETY: Read-only Win32 monitor lookup with validated `MONITORINFO.cbSize`.
+        unsafe {
+            let hmon = MonitorFromWindow(target, MONITOR_DEFAULTTONEAREST);
+            if hmon.0.is_null() {
+                return None;
+            }
+            let mut info = MONITORINFO {
+                cbSize: size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            if GetMonitorInfoW(hmon, &mut info).as_bool() {
+                Some(info.rcMonitor)
+            } else {
+                None
+            }
         }
     }
 

@@ -19,6 +19,7 @@ import {
   type CommandAppEntry,
   type HitRect,
   type IslandSettings,
+  type KeepAwakeSnapshot,
   type LyricLine,
   type MediaCommand,
   type MediaSnapshot,
@@ -145,6 +146,12 @@ function browserPreviewBootstrap(): BootstrapPayload {
       totalSecs: 25 * 60,
       endsAtMs: null,
     },
+    keepAwake: {
+      active: false,
+      durationMins: null,
+      endsAtMs: null,
+      remainingSecs: null,
+    },
     recording: {
       active: false,
       elapsedSecs: 0,
@@ -221,6 +228,11 @@ export function toggleMicMute(): void {
 export function setAudioDevice(deviceId: string): void {
   if (!isTauriRuntime()) return;
   void invoke("set_audio_device", { deviceId });
+}
+
+export function cycleAudioOutput(): void {
+  if (!isTauriRuntime()) return;
+  void invoke("cycle_audio_output");
 }
 
 export function refreshAudio(): void {
@@ -593,6 +605,31 @@ export async function sleepWorkstation(): Promise<void> {
   return invoke("sleep_workstation");
 }
 
+export async function setKeepAwake(
+  active: boolean,
+  durationMins: number | null
+): Promise<KeepAwakeSnapshot> {
+  if (!isTauriRuntime()) {
+    const endsAtMs = active && durationMins ? Date.now() + durationMins * 60_000 : null;
+    return {
+      active,
+      durationMins: active ? durationMins : null,
+      endsAtMs,
+      remainingSecs: active && durationMins ? durationMins * 60 : null,
+    };
+  }
+  return invoke<KeepAwakeSnapshot>("set_keep_awake", { active, durationMins });
+}
+
+export async function toggleKeepAwake(
+  durationMins: number | null = null
+): Promise<KeepAwakeSnapshot> {
+  if (!isTauriRuntime()) {
+    return setKeepAwake(true, durationMins);
+  }
+  return invoke<KeepAwakeSnapshot>("toggle_keep_awake", { durationMins });
+}
+
 export async function searchWeatherLocations(query: string): Promise<WeatherLocation[]> {
   if (!isTauriRuntime()) return [];
   return invoke<WeatherLocation[]>("search_weather_locations", { query });
@@ -699,8 +736,8 @@ export async function testAiConnection(params: {
 export async function checkForUpdates(): Promise<UpdateInfo> {
   if (!isTauriRuntime()) {
     return {
-      currentVersion: "1.4.0",
-      latestVersion: "1.4.0",
+      currentVersion: "1.5.0",
+      latestVersion: "1.5.0",
       updateAvailable: false,
       installKind: "portable",
       releaseUrl: "https://github.com/thimira20011/windows-dynamic-island/releases",
@@ -751,6 +788,7 @@ export interface IslandEventHandlers {
   onShelfUpdate: (items: ShelfItem[]) => void;
   onShelfDragHover: (active: boolean) => void;
   onTimerUpdate: (timer: TimerSnapshot) => void;
+  onKeepAwakeUpdate: (keepAwake: KeepAwakeSnapshot) => void;
   onTimerAlert: (label: string) => void;
   onReminderDue: (reminder: ReminderItem) => void;
   onCaptureNotice: (message: string) => void;
@@ -798,6 +836,9 @@ export async function subscribeIslandEvents(
     listen<ShelfItem[]>("island://shelf-update", (e) => handlers.onShelfUpdate(e.payload)),
     listen<boolean>("island://shelf-drag-hover", (e) => handlers.onShelfDragHover(e.payload)),
     listen<TimerSnapshot>("island://timer-update", (e) => handlers.onTimerUpdate(e.payload)),
+    listen<KeepAwakeSnapshot>("island://keep-awake-update", (e) =>
+      handlers.onKeepAwakeUpdate(e.payload)
+    ),
     listen<string>("island://timer-alert", (e) => handlers.onTimerAlert(e.payload)),
     listen<ReminderItem>("island://reminder-due", (e) => handlers.onReminderDue(e.payload)),
     listen<string>("island://capture-notice", (e) => handlers.onCaptureNotice(e.payload)),

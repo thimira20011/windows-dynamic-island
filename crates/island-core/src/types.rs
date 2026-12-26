@@ -150,6 +150,8 @@ pub enum HomeTileId {
     SleepPc,
     DarkMode,
     Stopwatch,
+    KeepAwake,
+    SwitchAudio,
     Settings,
 }
 
@@ -273,6 +275,8 @@ pub struct ToolHotkeys {
     pub mic_mute: String,
     #[serde(default = "default_clipboard_hotkey")]
     pub clipboard: String,
+    #[serde(default = "default_switch_audio_hotkey")]
+    pub switch_audio: String,
 }
 
 fn default_area_hotkey() -> String {
@@ -291,6 +295,10 @@ fn default_clipboard_hotkey() -> String {
     "alt+shift+v".to_owned()
 }
 
+fn default_switch_audio_hotkey() -> String {
+    "alt+shift+a".to_owned()
+}
+
 impl Default for ToolHotkeys {
     fn default() -> Self {
         Self {
@@ -298,12 +306,13 @@ impl Default for ToolHotkeys {
             ocr: default_ocr_hotkey(),
             mic_mute: default_mic_hotkey(),
             clipboard: default_clipboard_hotkey(),
+            switch_audio: default_switch_audio_hotkey(),
         }
     }
 }
 
 impl ToolHotkeys {
-    /// Normalizes all 4 tool hotkey specs, falling back to safe defaults on malformed strings.
+    /// Normalizes all 5 tool hotkey specs, falling back to safe defaults on malformed strings.
     #[must_use]
     pub fn sanitized(self) -> Self {
         Self {
@@ -311,6 +320,7 @@ impl ToolHotkeys {
             ocr: sanitize_hotkey_spec(&self.ocr, "alt+shift+o"),
             mic_mute: sanitize_hotkey_spec(&self.mic_mute, "alt+shift+m"),
             clipboard: sanitize_hotkey_spec(&self.clipboard, "alt+shift+v"),
+            switch_audio: sanitize_hotkey_spec(&self.switch_audio, "alt+shift+a"),
         }
     }
 }
@@ -361,6 +371,9 @@ pub struct IslandSettings {
     pub character: CharacterStyle,
     #[serde(default)]
     pub preferred_monitor: Option<String>,
+    /// Automatically relocate the collapsed island onto whichever monitor holds the active window.
+    #[serde(default)]
+    pub follow_active_monitor: bool,
     #[serde(default)]
     pub launch_at_login: bool,
     #[serde(default = "default_true")]
@@ -480,6 +493,7 @@ impl Default for IslandSettings {
             auto_hide_fullscreen: true,
             character: CharacterStyle::None,
             preferred_monitor: None,
+            follow_active_monitor: false,
             launch_at_login: false,
             liquid_wave_enabled: true,
             synced_lyrics_enabled: true,
@@ -850,6 +864,200 @@ impl HitRect {
     }
 }
 
+/// Current Keep Awake (Caffeine) display/system sleep-prevention status.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KeepAwakeSnapshot {
+    pub active: bool,
+    /// Optional preset duration in minutes (`None` = indefinite).
+    pub duration_mins: Option<u32>,
+    /// Epoch milliseconds when timed Keep Awake automatically expires (`None` = indefinite or off).
+    pub ends_at_ms: Option<i64>,
+    /// Remaining seconds for timed Keep Awake (`None` = indefinite or off).
+    pub remaining_secs: Option<u64>,
+}
+
+/// Pure cycling helper returning the index of the next WASAPI output device to activate.
+/// Returns `None` when fewer than 2 render endpoints exist so single-device systems never churn.
+#[must_use]
+pub fn pick_next_audio_device_index(
+    devices: &[AudioDevice],
+    current_default_id: Option<&str>,
+) -> Option<usize> {
+    if devices.len() < 2 {
+        return None;
+    }
+    let current_idx = current_default_id
+        .and_then(|id| devices.iter().position(|d| d.id == id))
+        .or_else(|| devices.iter().position(|d| d.is_default))
+        .unwrap_or(0);
+    Some((current_idx + 1) % devices.len())
+}
+
+/// Formats an estimated battery runtime in seconds into a concise label (`"3h 20m"`, `"42m"`).
+#[must_use]
+pub fn format_battery_eta(secs: u32) -> Option<String> {
+    // Reject sentinel `u32::MAX` (Windows unknown lifetime) and implausible values (> 72h).
+    if !(60..=72 * 3600).contains(&secs) {
+        return None;
+    }
+    let total_mins = secs / 60;
+    let hours = total_mins / 60;
+    let mins = total_mins % 60;
+    if hours > 0 && mins > 0 {
+        Some(format!("{hours}h {mins}m"))
+    } else if hours > 0 {
+        Some(format!("{hours}h"))
+    } else {
+        Some(format!("{mins}m"))
+    }
+}
+
+/// Stateful transition tracker that emits concise charger / battery micro-HUD alerts with
+/// hysteresis (never spamming on startup or oscillating around threshold boundaries).
+#[derive(Debug, Default, Clone)]
+pub struct PowerAlertTracker {
+    initialized: bool,
+    last_charging: bool,
+    low_alerted: bool,
+    full_alerted: bool,
+}
+
+impl PowerAlertTracker {
+    const LOW_THRESHOLD: u8 = 20;
+    const LOW_RESET_THRESHOLD: u8 = 25;
+    const FULL_THRESHOLD: u8 = 100;
+    const FULL_RESET_THRESHOLD: u8 = 97;
+
+    /// Feeds a fresh battery sample and returns a [`StatusHudEvent`] only on meaningful transitions.
+    pub fn observe(
+        &mut self,
+        battery_percent: Option<u8>,
+        is_charging: bool,
+        remaining_secs: Option<u32>,
+    ) -> Option<StatusHudEvent> {
+        let pct = battery_percent?;
+
+        if !self.initialized {
+            self.initialized = true;
+            self.last_charging = is_charging;
+            self.low_alerted = !is_charging && pct <= Self::LOW_THRESHOLD;
+            self.full_alerted = is_charging && pct >= Self::FULL_THRESHOLD;
+            return None;
+        }
+
+        // 1. Highest priority: AC charger plug-in / unplug transition.
+        if is_charging != self.last_charging {
+            self.last_charging = is_charging;
+            if is_charging {
+                self.low_alerted = false;
+                self.full_alerted = pct >= Self::FULL_THRESHOLD;
+                return Some(StatusHudEvent {
+                    kind: "power".into(),
+                    label: if pct >= Self::FULL_THRESHOLD {
+                        "Fully Charged".into()
+                    } else {
+                        "Charging".into()
+                    },
+                    detail: format!("{pct}%"),
+                    active: true,
+                });
+            }
+
+            self.full_alerted = false;
+            self.low_alerted = pct <= Self::LOW_THRESHOLD;
+            let detail = remaining_secs
+                .and_then(format_battery_eta)
+                .map_or_else(|| format!("{pct}%"), |eta| format!("{pct}% · {eta}"));
+            return Some(StatusHudEvent {
+                kind: "power".into(),
+                label: "On Battery".into(),
+                detail,
+                active: false,
+            });
+        }
+
+        // 2. Hysteresis resets.
+        if pct >= Self::LOW_RESET_THRESHOLD {
+            self.low_alerted = false;
+        }
+        if pct <= Self::FULL_RESET_THRESHOLD {
+            self.full_alerted = false;
+        }
+
+        // 3. Low-battery crossing while discharging.
+        if !is_charging && pct <= Self::LOW_THRESHOLD && !self.low_alerted {
+            self.low_alerted = true;
+            return Some(StatusHudEvent {
+                kind: "power".into(),
+                label: "Low Battery".into(),
+                detail: format!("{pct}%"),
+                active: false,
+            });
+        }
+
+        // 4. Full-charge crossing while plugged in.
+        if is_charging && pct >= Self::FULL_THRESHOLD && !self.full_alerted {
+            self.full_alerted = true;
+            return Some(StatusHudEvent {
+                kind: "power".into(),
+                label: "Fully Charged".into(),
+                detail: "100%".into(),
+                active: true,
+            });
+        }
+
+        None
+    }
+}
+
+/// Adaptive sampling plan computed each telemetry tick to minimize idle wakeups and kernel
+/// NIC/memory queries while collapsed or tucked on battery-powered laptops.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TelemetrySamplePlan {
+    pub sample_cpu: bool,
+    pub sample_mem: bool,
+    pub sample_net: bool,
+    pub sleep_secs: u64,
+}
+
+/// Decides which OS counters actually need to be queried based on visibility and user settings.
+#[must_use]
+pub const fn decide_telemetry_plan(
+    expanded: bool,
+    sleeping: bool,
+    show_network_speed: bool,
+    has_battery: bool,
+) -> TelemetrySamplePlan {
+    if sleeping {
+        return TelemetrySamplePlan {
+            sample_cpu: false,
+            sample_mem: false,
+            sample_net: false,
+            sleep_secs: 4,
+        };
+    }
+    if expanded {
+        return TelemetrySamplePlan {
+            sample_cpu: true,
+            sample_mem: true,
+            sample_net: true,
+            sleep_secs: 1,
+        };
+    }
+    // Collapsed compact pill: RAM is never shown; CPU is only shown on desktop PCs (no battery);
+    // network counters are only needed when `show_network_speed` is enabled.
+    let sample_cpu = !has_battery;
+    let sample_net = show_network_speed;
+    let sleep_secs = if sample_net || sample_cpu { 2 } else { 4 };
+    TelemetrySamplePlan {
+        sample_cpu,
+        sample_mem: false,
+        sample_net,
+        sleep_secs,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -892,6 +1100,7 @@ mod tests {
         assert_eq!(parsed.home_tiles, HomeTileId::DEFAULTS);
         assert_eq!(parsed.clipboard_retention_hours, None);
         assert_eq!(parsed.tool_hotkeys, ToolHotkeys::default());
+        assert!(!parsed.follow_active_monitor);
         Ok(())
     }
 
@@ -901,7 +1110,8 @@ mod tests {
             home_tiles: vec![
                 HomeTileId::LockPc,
                 HomeTileId::LockPc,
-                HomeTileId::Stopwatch,
+                HomeTileId::KeepAwake,
+                HomeTileId::SwitchAudio,
             ],
             clipboard_retention_hours: Some(42),
             tool_hotkeys: ToolHotkeys {
@@ -909,6 +1119,7 @@ mod tests {
                 ocr: "shift+o".into(), // unsafe bare shift+letter -> falls back
                 mic_mute: "off".into(),
                 clipboard: "alt+f4".into(),
+                switch_audio: "ctrl+alt+a".into(),
             },
             ..Default::default()
         }
@@ -916,13 +1127,15 @@ mod tests {
 
         assert_eq!(s.home_tiles.len(), 8);
         assert_eq!(s.home_tiles[0], HomeTileId::LockPc);
-        assert_eq!(s.home_tiles[1], HomeTileId::Stopwatch);
-        assert_eq!(s.home_tiles[2], HomeTileId::Area);
+        assert_eq!(s.home_tiles[1], HomeTileId::KeepAwake);
+        assert_eq!(s.home_tiles[2], HomeTileId::SwitchAudio);
+        assert_eq!(s.home_tiles[3], HomeTileId::Area);
         assert_eq!(s.clipboard_retention_hours, None);
         assert_eq!(s.tool_hotkeys.area, "ctrl+shift+s");
         assert_eq!(s.tool_hotkeys.ocr, "alt+shift+o");
         assert_eq!(s.tool_hotkeys.mic_mute, "off");
         assert_eq!(s.tool_hotkeys.clipboard, "alt+f4");
+        assert_eq!(s.tool_hotkeys.switch_audio, "ctrl+alt+a");
 
         let valid_ret = IslandSettings {
             clipboard_retention_hours: Some(24),
@@ -987,5 +1200,90 @@ mod tests {
         }
         .sanitized();
         assert_eq!(invalid.accent_color, None);
+    }
+
+    #[test]
+    fn power_alert_tracker_emits_transitions_with_hysteresis() {
+        let mut tracker = PowerAlertTracker::default();
+
+        // First sample establishes baseline without spamming startup HUD.
+        assert_eq!(tracker.observe(Some(65), false, Some(7200)), None);
+        // Plug in AC -> Charging HUD.
+        let plugged = tracker.observe(Some(65), true, None);
+        assert_eq!(plugged.as_ref().map(|e| e.label.as_str()), Some("Charging"));
+        assert_eq!(plugged.as_ref().map(|e| e.detail.as_str()), Some("65%"));
+        // Steady charging -> no spam.
+        assert_eq!(tracker.observe(Some(80), true, None), None);
+        // Reach 100% -> Fully Charged once, then suppressed until <= 97%.
+        let full = tracker.observe(Some(100), true, None);
+        assert_eq!(
+            full.as_ref().map(|e| e.label.as_str()),
+            Some("Fully Charged")
+        );
+        assert_eq!(tracker.observe(Some(100), true, None), None);
+        // Unplug AC -> On Battery with formatted ETA.
+        let unplugged = tracker.observe(Some(99), false, Some(3 * 3600 + 20 * 60));
+        assert_eq!(
+            unplugged.as_ref().map(|e| e.label.as_str()),
+            Some("On Battery")
+        );
+        assert_eq!(
+            unplugged.as_ref().map(|e| e.detail.as_str()),
+            Some("99% · 3h 20m")
+        );
+        // Drop to 20% -> Low Battery once, suppressed at 19% and 22%, re-arms above 25%.
+        let low = tracker.observe(Some(20), false, Some(1800));
+        assert_eq!(low.as_ref().map(|e| e.label.as_str()), Some("Low Battery"));
+        assert_eq!(tracker.observe(Some(19), false, Some(1500)), None);
+        assert_eq!(tracker.observe(Some(22), false, Some(2000)), None);
+        // Desktop PC (no battery) never emits alerts.
+        assert_eq!(tracker.observe(None, true, None), None);
+    }
+
+    #[test]
+    fn picks_next_audio_device_with_wraparound() {
+        let devs = vec![
+            AudioDevice {
+                id: "a".into(),
+                name: "Speakers".into(),
+                is_default: true,
+            },
+            AudioDevice {
+                id: "b".into(),
+                name: "Headphones".into(),
+                is_default: false,
+            },
+            AudioDevice {
+                id: "c".into(),
+                name: "Monitor".into(),
+                is_default: false,
+            },
+        ];
+        assert_eq!(pick_next_audio_device_index(&devs, Some("a")), Some(1));
+        assert_eq!(pick_next_audio_device_index(&devs, Some("c")), Some(0));
+        assert_eq!(pick_next_audio_device_index(&devs[..1], Some("a")), None);
+    }
+
+    #[test]
+    fn adaptive_telemetry_plan_skips_unused_counters_when_collapsed_or_sleeping() {
+        let sleeping = decide_telemetry_plan(false, true, true, true);
+        assert!(!sleeping.sample_cpu && !sleeping.sample_mem && !sleeping.sample_net);
+        assert_eq!(sleeping.sleep_secs, 4);
+
+        let laptop_idle = decide_telemetry_plan(false, false, false, true);
+        assert!(!laptop_idle.sample_cpu && !laptop_idle.sample_mem && !laptop_idle.sample_net);
+        assert_eq!(laptop_idle.sleep_secs, 4);
+
+        let laptop_net = decide_telemetry_plan(false, false, true, true);
+        assert!(!laptop_net.sample_cpu && !laptop_net.sample_mem && laptop_net.sample_net);
+        assert_eq!(laptop_net.sleep_secs, 2);
+
+        let desktop_idle = decide_telemetry_plan(false, false, false, false);
+        assert!(desktop_idle.sample_cpu && !desktop_idle.sample_mem && !desktop_idle.sample_net);
+        assert_eq!(desktop_idle.sleep_secs, 2);
+
+        let expanded = decide_telemetry_plan(true, false, false, true);
+        assert!(expanded.sample_cpu && expanded.sample_mem && expanded.sample_net);
+        assert_eq!(expanded.sleep_secs, 1);
     }
 }

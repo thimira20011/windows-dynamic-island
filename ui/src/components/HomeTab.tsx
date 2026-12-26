@@ -4,9 +4,11 @@ import {
   ArrowUp,
   Check,
   ChevronDown,
+  Coffee,
   Crop,
   Disc3,
   Eraser,
+  Headphones,
   Lock,
   Mic,
   MicOff,
@@ -45,6 +47,7 @@ import {
   type AppAudioSession,
   type AudioState,
   type HomeTileId,
+  type KeepAwakeSnapshot,
   type MediaCommand,
   type MediaSnapshot,
   type PinnedApp,
@@ -64,6 +67,7 @@ interface HomeTabProps {
   homeTiles: readonly HomeTileId[];
   isWindowsDark: boolean;
   stopwatchRunning: boolean;
+  keepAwake: KeepAwakeSnapshot;
   accentHex: string;
   livePositionSecs: number;
   activeLyric: string | null;
@@ -105,6 +109,8 @@ const ALL_HOME_TILES: ReadonlyArray<TileMeta> = [
   { id: "sleepPc", label: "Sleep", Icon: MoonStar, tint: "var(--island-accent-indigo)" },
   { id: "darkMode", label: "Dark mode", Icon: Moon, tint: "var(--island-accent-violet)" },
   { id: "stopwatch", label: "Stopwatch", Icon: Timer, tint: "var(--island-accent-cyan)" },
+  { id: "keepAwake", label: "Keep awake", Icon: Coffee, tint: "var(--island-accent-amber)" },
+  { id: "switchAudio", label: "Switch audio", Icon: Headphones, tint: "var(--island-accent-sky)" },
   { id: "settings", label: "Settings", Icon: Settings, tint: "var(--island-accent-emerald)" },
 ];
 
@@ -148,6 +154,7 @@ export function HomeTab({
   homeTiles,
   isWindowsDark,
   stopwatchRunning,
+  keepAwake,
   accentHex,
   livePositionSecs,
   activeLyric,
@@ -708,6 +715,7 @@ export function HomeTab({
               const activeRecord = id === "record" && isRecording;
               const activeMicMuted = id === "micMute" && audio.micMuted;
               const activeStopwatch = id === "stopwatch" && stopwatchRunning;
+              const activeAwake = id === "keepAwake" && keepAwake.active;
               const TileIcon =
                 id === "micMute"
                   ? audio.micMuted
@@ -722,11 +730,15 @@ export function HomeTab({
                 ? "Stop rec"
                 : activeMicMuted
                   ? "Unmute mic"
-                  : id === "darkMode"
-                    ? isWindowsDark
-                      ? "Light mode"
-                      : "Dark mode"
-                    : meta.label;
+                  : activeAwake
+                    ? keepAwake.remainingSecs !== null
+                      ? `Awake ${Math.max(1, Math.ceil(keepAwake.remainingSecs / 60))}m`
+                      : "Awake ∞"
+                    : id === "darkMode"
+                      ? isWindowsDark
+                        ? "Light mode"
+                        : "Dark mode"
+                      : meta.label;
               const isDangerActive = activeRecord || activeMicMuted;
 
               return (
@@ -743,14 +755,18 @@ export function HomeTab({
                   style={{
                     backgroundColor: isDangerActive
                       ? "var(--island-badge-danger-bg)"
-                      : activeStopwatch
-                        ? "var(--island-badge-info-bg)"
-                        : "var(--island-surface)",
+                      : activeAwake
+                        ? "var(--island-badge-warn-bg)"
+                        : activeStopwatch
+                          ? "var(--island-badge-info-bg)"
+                          : "var(--island-surface)",
                     border: isDangerActive
                       ? "1px solid var(--island-badge-danger-border)"
-                      : activeStopwatch
-                        ? "1px solid var(--island-badge-info-border)"
-                        : "1px solid var(--island-hairline)",
+                      : activeAwake
+                        ? "1px solid var(--island-badge-warn-border)"
+                        : activeStopwatch
+                          ? "1px solid var(--island-badge-info-border)"
+                          : "1px solid var(--island-hairline)",
                     boxShadow: "inset 0 1px 0 var(--island-inset-rim)",
                   }}
                 >
@@ -759,8 +775,14 @@ export function HomeTab({
                     style={{
                       backgroundColor: isDangerActive
                         ? "var(--island-badge-danger-bg)"
-                        : `color-mix(in srgb, ${meta.tint} 15%, transparent)`,
-                      color: isDangerActive ? "var(--island-danger)" : meta.tint,
+                        : activeAwake
+                          ? "var(--island-badge-warn-bg)"
+                          : `color-mix(in srgb, ${meta.tint} 15%, transparent)`,
+                      color: isDangerActive
+                        ? "var(--island-danger)"
+                        : activeAwake
+                          ? "var(--island-warn)"
+                          : meta.tint,
                     }}
                   >
                     {activeRecord ? (
@@ -772,13 +794,15 @@ export function HomeTab({
                   <span className="min-w-0 flex-1 truncate text-[11.5px] font-medium text-[var(--island-text-primary)]">
                     {label}
                   </span>
-                  {(activeRecord || activeStopwatch) && (
+                  {(activeRecord || activeStopwatch || activeAwake) && (
                     <span
                       className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full"
                       style={{
                         backgroundColor: activeRecord
                           ? "var(--island-danger)"
-                          : "var(--island-accent-cyan)",
+                          : activeAwake
+                            ? "var(--island-warn)"
+                            : "var(--island-accent-cyan)",
                       }}
                     />
                   )}

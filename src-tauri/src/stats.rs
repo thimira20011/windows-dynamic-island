@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use chrono::Local;
-use island_core::SystemTelemetry;
+use island_core::{PowerAlertTracker, SystemTelemetry, decide_telemetry_plan};
 use tauri::{AppHandle, Emitter};
 use tokio_util::sync::CancellationToken;
 
@@ -17,10 +17,12 @@ pub type SharedTelemetry = Arc<Mutex<SystemTelemetry>>;
 /// do not trigger constant React re-renders.
 const COMPACT_NET_DEADBAND_BPS: u64 = 512;
 
-/// Spawns a mode-adaptive background telemetry worker emitting `island://telemetry-update`:
-/// - Fullscreen hidden / OLED Stealth: 3s silent baseline refresh, 0 IPC emissions.
-/// - Collapsed Compact Pill: 2s–4s adaptive cadence with `HH:MM` signature & deadband (~85-98% fewer IPC emits).
-/// - Expanded Hub: full 1 Hz live clock (`HH:MM:SS`) & dual-trace oscilloscope stream.
+/// Spawns a mode-adaptive background telemetry worker emitting `island://telemetry-update` and
+/// instant charger/battery micro-HUD alerts (`island://status-hud`):
+/// - Fullscreen hidden / OLED Stealth: 4s battery-only power check, 0 CPU/RAM/NIC queries, 0 IPC.
+/// - Collapsed Compact Pill: skips RAM, skips CPU on laptops, skips `GetIfTable2` unless network
+///   speed is enabled, sleeping 2s–4s with `HH:MM` deduplication.
+/// - Expanded Hub: full 1 Hz live clock (`HH:MM:SS`), CPU/RAM, and dual-trace network telemetry.
 pub fn spawn_telemetry_worker(
     app: AppHandle,
     flags: Arc<RuntimeFlags>,
@@ -33,20 +35,34 @@ pub fn spawn_telemetry_worker(
         .name("island-telemetry".into())
         .spawn(move || {
             let mut sampler = PlatformSampler::new();
+            let mut power_alerts = PowerAlertTracker::default();
             let mut last_emitted: Option<EmittedSignature> = None;
             while !cancel.is_cancelled() {
-                if flags.is_sleeping() {
-                    // Keep kernel baselines fresh silently so waking never spikes, emitting 0 IPC.
-                    let _ = sampler.sample();
+                let (battery_percent, is_charging, battery_eta_secs) =
+                    PlatformSampler::sample_battery();
+                if let Some(hud) =
+                    power_alerts.observe(battery_percent, is_charging, battery_eta_secs)
+                    && flags.status_hud_enabled()
+                    && !flags.is_screen_locked()
+                {
+                    let _ = app.emit("island://status-hud", hud);
+                }
+
+                let sleeping = flags.is_sleeping();
+                let expanded = flags.is_expanded();
+                let show_net = flags.show_network_speed.load(Ordering::Acquire);
+                let plan =
+                    decide_telemetry_plan(expanded, sleeping, show_net, battery_percent.is_some());
+
+                if sleeping {
+                    sampler.mark_idle_skip();
                     last_emitted = None;
-                    std::thread::sleep(Duration::from_secs(3));
+                    std::thread::sleep(Duration::from_secs(plan.sleep_secs));
                     continue;
                 }
 
-                let expanded = flags.is_expanded();
-                let show_net = flags.show_network_speed.load(Ordering::Acquire);
                 let use_24h = flags.use_24_hour_clock();
-                let sample = sampler.sample();
+                let sample = sampler.sample_adaptive(plan, (battery_percent, is_charging));
                 let now = Local::now();
 
                 let cpu_clamped = sample.cpu_percent.clamp(0.0, 100.0);
@@ -129,14 +145,7 @@ pub fn spawn_telemetry_worker(
                     let _ = app.emit("island://telemetry-update", next);
                 }
 
-                let sleep_secs = if expanded {
-                    1
-                } else if show_net || sample.battery_percent.is_none() {
-                    2
-                } else {
-                    4
-                };
-                std::thread::sleep(Duration::from_secs(sleep_secs));
+                std::thread::sleep(Duration::from_secs(plan.sleep_secs));
             }
         });
 
@@ -176,7 +185,7 @@ mod win32 {
     use std::mem::size_of;
     use std::time::Instant;
 
-    use island_core::{InterfaceSample, NetworkRateTracker};
+    use island_core::{InterfaceSample, NetworkRateTracker, TelemetrySamplePlan};
     use windows::Win32::Foundation::{ERROR_SUCCESS, FILETIME};
     use windows::Win32::NetworkManagement::IpHelper::{
         FreeMibTable, GetIfTable2, IF_TYPE_TUNNEL, MIB_IF_TABLE2, MIB_IF_TYPE_LOOPBACK,
@@ -213,8 +222,11 @@ mod win32 {
         prev_kernel: u64,
         prev_user: u64,
         has_prev_cpu: bool,
+        last_cpu: f32,
+        last_ram: (f32, f32, f32),
         net_tracker: NetworkRateTracker,
         last_net_sample: Instant,
+        net_stale: bool,
         hw_scratch: Vec<InterfaceSample>,
         fallback_scratch: Vec<InterfaceSample>,
     }
@@ -226,26 +238,59 @@ mod win32 {
                 prev_kernel: 0,
                 prev_user: 0,
                 has_prev_cpu: false,
+                last_cpu: 0.0,
+                last_ram: (0.0, 0.0, 0.0),
                 net_tracker: NetworkRateTracker::new(),
                 last_net_sample: Instant::now(),
+                net_stale: true,
                 hw_scratch: Vec::with_capacity(8),
                 fallback_scratch: Vec::with_capacity(8),
             };
             let _ = s.sample_cpu();
-            let _ = s.sample_network();
+            s.last_ram = Self::sample_memory();
             s
         }
 
-        pub fn sample(&mut self) -> Sample {
-            let cpu_percent = self.sample_cpu();
-            let (ram_used_gb, ram_total_gb, ram_percent) = Self::sample_memory();
-            let (battery_percent, is_charging) = Self::sample_battery();
-            let (net_down_bps, net_up_bps) = self.sample_network();
+        /// Marks cached delta counters as stale when entering sleep/hidden mode so waking up
+        /// establishes fresh baselines without false CPU or network spikes.
+        pub fn mark_idle_skip(&mut self) {
+            self.has_prev_cpu = false;
+            self.net_stale = true;
+        }
+
+        pub fn sample_adaptive(
+            &mut self,
+            plan: TelemetrySamplePlan,
+            (battery_percent, is_charging): (Option<u8>, bool),
+        ) -> Sample {
+            if plan.sample_cpu {
+                self.last_cpu = self.sample_cpu();
+            } else {
+                self.has_prev_cpu = false;
+            }
+            if plan.sample_mem {
+                self.last_ram = Self::sample_memory();
+            }
+            let (net_down_bps, net_up_bps) = if plan.sample_net {
+                if self.net_stale {
+                    self.net_tracker = NetworkRateTracker::new();
+                    self.last_net_sample = Instant::now();
+                    let _ = self.sample_network();
+                    self.net_stale = false;
+                    (0, 0)
+                } else {
+                    self.sample_network()
+                }
+            } else {
+                self.net_stale = true;
+                (0, 0)
+            };
+
             Sample {
-                cpu_percent,
-                ram_used_gb,
-                ram_total_gb,
-                ram_percent,
+                cpu_percent: self.last_cpu,
+                ram_used_gb: self.last_ram.0,
+                ram_total_gb: self.last_ram.1,
+                ram_percent: self.last_ram.2,
                 battery_percent,
                 is_charging,
                 net_down_bps,
@@ -378,16 +423,18 @@ mod win32 {
             (used_gb, total_gb, percent)
         }
 
-        fn sample_battery() -> (Option<u8>, bool) {
+        pub fn sample_battery() -> (Option<u8>, bool, Option<u32>) {
             let mut power = SYSTEM_POWER_STATUS::default();
             // SAFETY: `power` is a valid stack-allocated `SYSTEM_POWER_STATUS`.
             if unsafe { GetSystemPowerStatus(&mut power) }.is_err() {
-                return (None, false);
+                return (None, false, None);
             }
             // 255 indicates no battery or unknown level (e.g. desktop PC).
             let percent = (power.BatteryLifePercent <= 100).then_some(power.BatteryLifePercent);
             let is_charging = power.ACLineStatus == 1 || (power.BatteryFlag & 8) != 0;
-            (percent, is_charging)
+            let eta_secs = (power.BatteryLifeTime != u32::MAX && power.BatteryLifeTime > 0)
+                .then_some(power.BatteryLifeTime);
+            (percent, is_charging, eta_secs)
         }
     }
 
@@ -409,14 +456,24 @@ impl PlatformSampler {
         Self
     }
 
-    const fn sample(&mut self) -> Sample {
+    const fn sample_battery() -> (Option<u8>, bool, Option<u32>) {
+        (None, false, None)
+    }
+
+    const fn mark_idle_skip(&mut self) {}
+
+    const fn sample_adaptive(
+        &mut self,
+        _plan: island_core::TelemetrySamplePlan,
+        (battery_percent, is_charging): (Option<u8>, bool),
+    ) -> Sample {
         Sample {
             cpu_percent: 0.0,
             ram_used_gb: 0.0,
             ram_total_gb: 0.0,
             ram_percent: 0.0,
-            battery_percent: None,
-            is_charging: false,
+            battery_percent,
+            is_charging,
             net_down_bps: 0,
             net_up_bps: 0,
         }

@@ -25,6 +25,7 @@ pub enum AudioCommand {
     ToggleMicMute,
     ToggleMicMuteWithHud,
     SetDefaultDevice(String),
+    CycleDefaultDeviceWithHud,
     ExternalVolumeChanged {
         volume_percent: u8,
         muted: bool,
@@ -127,7 +128,10 @@ mod win32 {
     use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
     use std::time::{Duration, Instant};
 
-    use island_core::{AppAudioSession, AudioDevice, AudioState, StatusHudEvent, VolumeHudEvent};
+    use island_core::{
+        AppAudioSession, AudioDevice, AudioState, StatusHudEvent, VolumeHudEvent,
+        pick_next_audio_device_index,
+    };
     use tauri::{AppHandle, Emitter};
     use tokio_util::sync::CancellationToken;
     use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
@@ -402,6 +406,42 @@ mod win32 {
                             } else {
                                 device_changed = true;
                                 enum_devices = true;
+                            }
+                        }
+                        AudioCommand::CycleDefaultDeviceWithHud => {
+                            let current = read_audio_state(&enumerator, true, &[]);
+                            if let Some(next_idx) = pick_next_audio_device_index(
+                                &current.devices,
+                                current.default_device_id.as_deref(),
+                            ) {
+                                let next_dev = &current.devices[next_idx];
+                                if let Err(err) = set_default_audio_endpoint(&next_dev.id) {
+                                    tracing::warn!(error = %err, "failed to cycle default audio output");
+                                } else {
+                                    device_changed = true;
+                                    enum_devices = true;
+                                    if flags.status_hud_enabled() && !flags.is_screen_locked() {
+                                        let _ = app.emit(
+                                            "island://status-hud",
+                                            StatusHudEvent {
+                                                kind: "audio".into(),
+                                                label: "Audio Output".into(),
+                                                detail: next_dev.name.clone(),
+                                                active: true,
+                                            },
+                                        );
+                                    }
+                                }
+                            } else if flags.status_hud_enabled() && !flags.is_screen_locked() {
+                                let _ = app.emit(
+                                    "island://status-hud",
+                                    StatusHudEvent {
+                                        kind: "audio".into(),
+                                        label: "Audio Output".into(),
+                                        detail: current.default_device_name,
+                                        active: false,
+                                    },
+                                );
                             }
                         }
                         AudioCommand::ExternalVolumeChanged {

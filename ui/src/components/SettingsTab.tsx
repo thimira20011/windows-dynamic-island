@@ -147,6 +147,17 @@ const TOOL_HOTKEY_FIELDS: ReadonlyArray<{
       { value: "off", label: "Off" },
     ],
   },
+  {
+    key: "switchAudio",
+    label: "Audio Out",
+    options: [
+      { value: "alt+shift+a", label: "Alt+Shift+A" },
+      { value: "ctrl+shift+a", label: "Ctrl+Shift+A" },
+      { value: "ctrl+alt+a", label: "Ctrl+Alt+A" },
+      { value: "alt+f5", label: "Alt+F5" },
+      { value: "off", label: "Off" },
+    ],
+  },
 ];
 
 const IDLE_MODES: ReadonlyArray<{ id: OledIdleBehavior; label: string }> = [
@@ -629,10 +640,18 @@ export function SettingsTab({
             </label>
             <select
               id="monitor-select"
-              value={settings.preferredMonitor ?? ""}
-              onChange={(e) =>
-                patch({ preferredMonitor: e.target.value === "" ? null : e.target.value })
-              }
+              value={settings.followActiveMonitor ? "__follow__" : (settings.preferredMonitor ?? "")}
+              onChange={(e) => {
+                const val = e.target.value;
+                if (val === "__follow__") {
+                  patch({ followActiveMonitor: true, preferredMonitor: null });
+                } else {
+                  patch({
+                    followActiveMonitor: false,
+                    preferredMonitor: val === "" ? null : val,
+                  });
+                }
+              }}
               className="island-focus-ring h-7 max-w-[175px] cursor-pointer rounded-[8px] px-2 text-[11.5px] outline-none"
               style={{
                 backgroundColor: "var(--island-popover)",
@@ -640,6 +659,7 @@ export function SettingsTab({
                 border: "1px solid var(--island-hairline)",
               }}
             >
+              <option value="__follow__">Follow Active Display</option>
               <option value="">Primary (Auto)</option>
               {monitors.map((m) => (
                 <option key={m.id} value={m.id}>
@@ -896,7 +916,9 @@ export function SettingsTab({
                 {TOOL_HOTKEY_FIELDS.map(({ key, label, options }) => (
                   <label
                     key={key}
-                    className="flex items-center justify-between gap-1 rounded-[8px] px-1.5 py-1 text-[10px]"
+                    className={`flex items-center justify-between gap-1 rounded-[8px] px-1.5 py-1 text-[10px] ${
+                      key === "switchAudio" ? "col-span-2" : ""
+                    }`}
                     style={{
                       backgroundColor: "var(--island-card-subtle)",
                       border: "1px solid var(--island-hairline)",
@@ -966,7 +988,7 @@ export function SettingsTab({
 
           <ToggleRow
             icon={<Sparkles className="h-3.5 w-3.5" strokeWidth={1.75} />}
-            label="Status Pill HUD (Caps/KB/BT)"
+            label="Status Pill HUD (Power/Caps/Audio)"
             checked={settings.statusHudEnabled}
             onToggle={(v) => patch({ statusHudEnabled: v })}
           />
@@ -1002,7 +1024,7 @@ export function SettingsTab({
                 <div className="font-mono-tabular text-[11px] font-semibold text-[var(--island-text-primary)]">
                   {updateInfo?.updateAvailable
                     ? `Update v${updateInfo.latestVersion} ready`
-                    : `v${updateInfo?.currentVersion ?? "1.4.0"} · Up to date`}
+                    : `v${updateInfo?.currentVersion ?? "1.5.0"} · Up to date`}
                 </div>
                 {updateInfo?.updateAvailable && updateInfo.notesSummary && (
                   <div className="truncate text-[10.5px] text-[var(--island-text-muted)]">
