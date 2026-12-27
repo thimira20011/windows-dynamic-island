@@ -30,7 +30,11 @@ pub enum ActivityKey {
 
 /// Discriminated live activity payload rendered inside the compact liquid pill.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "camelCase")]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 pub enum Activity {
     ScreenRecording {
         elapsed_secs: u64,
@@ -189,5 +193,59 @@ mod tests {
 
         queue.remove(ActivityKey::ScreenRecording);
         assert!(matches!(queue.primary(), Activity::Download { .. }));
+    }
+
+    #[test]
+    fn activity_struct_variants_serialize_camel_case_fields() -> serde_json::Result<()> {
+        let timer = serde_json::to_value(Activity::TimerRunning {
+            remaining_secs: 1495,
+            total_secs: 1500,
+        })?;
+        assert_eq!(timer["kind"], "timerRunning");
+        assert_eq!(timer["remainingSecs"], 1495);
+        assert_eq!(timer["totalSecs"], 1500);
+        assert!(timer.get("remaining_secs").is_none());
+
+        let rec = serde_json::to_value(Activity::ScreenRecording {
+            elapsed_secs: 42,
+            format: "MP4".into(),
+        })?;
+        assert_eq!(rec["kind"], "screenRecording");
+        assert_eq!(rec["elapsedSecs"], 42);
+
+        let dl = serde_json::to_value(Activity::Download {
+            file_name: "iso.bin".into(),
+            size_label: "1.2 GB".into(),
+            speed_mbps: 12.5,
+            progress: Some(0.5),
+        })?;
+        assert_eq!(dl["fileName"], "iso.bin");
+        assert_eq!(dl["sizeLabel"], "1.2 GB");
+        assert_eq!(dl["speedMbps"], 12.5);
+
+        let agent = serde_json::to_value(Activity::AgentAttention {
+            agent_name: "Claude Code".into(),
+            summary: "Running tests".into(),
+            waiting_approval: true,
+        })?;
+        assert_eq!(agent["agentName"], "Claude Code");
+        assert_eq!(agent["waitingApproval"], true);
+
+        let privacy = serde_json::to_value(Activity::Privacy {
+            source: PrivacySource::Microphone,
+            app_name: "Discord".into(),
+        })?;
+        assert_eq!(privacy["appName"], "Discord");
+
+        let media = serde_json::to_value(Activity::Media {
+            title: "Track".into(),
+            artist: "Artist".into(),
+            is_playing: true,
+            accent_hex: Some("#e85d75".into()),
+        })?;
+        assert_eq!(media["isPlaying"], true);
+        assert_eq!(media["accentHex"], "#e85d75");
+
+        Ok(())
     }
 }

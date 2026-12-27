@@ -580,7 +580,11 @@ pub enum PlaybackStatus {
 
 /// Transport actions dispatched from the UI to the SMTC worker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "action", rename_all = "camelCase")]
+#[serde(
+    tag = "action",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 pub enum MediaCommand {
     TogglePlayPause,
     Next,
@@ -1285,5 +1289,12 @@ mod tests {
         let expanded = decide_telemetry_plan(true, false, false, true);
         assert!(expanded.sample_cpu && expanded.sample_mem && expanded.sample_net);
         assert_eq!(expanded.sleep_secs, 1);
+    }
+
+    #[test]
+    fn media_command_seek_deserializes_camel_case_position_secs() -> serde_json::Result<()> {
+        let cmd: MediaCommand = serde_json::from_str(r#"{"action":"seek","positionSecs":95}"#)?;
+        assert_eq!(cmd, MediaCommand::Seek { position_secs: 95 });
+        Ok(())
     }
 }
