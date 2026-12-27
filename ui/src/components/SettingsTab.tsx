@@ -1024,7 +1024,7 @@ export function SettingsTab({
                 <div className="font-mono-tabular text-[11px] font-semibold text-[var(--island-text-primary)]">
                   {updateInfo?.updateAvailable
                     ? `Update v${updateInfo.latestVersion} ready`
-                    : `v${updateInfo?.currentVersion ?? "1.5.0"} · Up to date`}
+                    : `v${updateInfo?.currentVersion ?? "1.5.1"} · Up to date`}
                 </div>
                 {updateInfo?.updateAvailable && updateInfo.notesSummary && (
                   <div className="truncate text-[10.5px] text-[var(--island-text-muted)]">
