@@ -8,6 +8,7 @@ use island_core::{HitRect, IslandAnchor, MonitorDescriptor, TabBarProtection};
 use tauri::{AppHandle, WebviewWindow};
 use tokio_util::sync::CancellationToken;
 
+use crate::scheduler::SchedulerHandle;
 use crate::state::RuntimeFlags;
 
 /// Logical width of the fixed transparent overlay canvas (logical pixels).
@@ -39,6 +40,7 @@ pub struct OverlayState {
     pub scale: f32,
     pub preferred_monitor: Option<String>,
     pub follow_active_monitor: bool,
+    pub auto_keep_awake_apps: bool,
     pub active_monitor_bounds: Option<(i32, i32, u32, u32)>,
     pub position_dirty: bool,
     pub capture_suspended: bool,
@@ -60,6 +62,7 @@ impl Default for OverlayState {
             scale: 1.0,
             preferred_monitor: None,
             follow_active_monitor: false,
+            auto_keep_awake_apps: false,
             active_monitor_bounds: None,
             position_dirty: true,
             capture_suspended: false,
@@ -140,10 +143,12 @@ pub fn init_overlay(
     shared: SharedOverlayState,
     last_external_hwnd: Arc<AtomicIsize>,
     flags: Arc<RuntimeFlags>,
+    scheduler: SchedulerHandle,
     cancel: CancellationToken,
 ) {
     #[cfg(windows)]
     {
+        win32::capture_webview_browser_pid(window);
         match window.hwnd() {
             Ok(raw_hwnd) => {
                 let hwnd_raw = raw_hwnd.0 as isize;
@@ -156,6 +161,7 @@ pub fn init_overlay(
                     shared,
                     last_external_hwnd,
                     flags,
+                    scheduler,
                     cancel,
                 );
             }
@@ -166,7 +172,15 @@ pub fn init_overlay(
     }
     #[cfg(not(windows))]
     {
-        let _ = (app, window, shared, last_external_hwnd, flags, cancel);
+        let _ = (
+            app,
+            window,
+            shared,
+            last_external_hwnd,
+            flags,
+            scheduler,
+            cancel,
+        );
     }
 }
 
@@ -175,11 +189,13 @@ mod win32 {
     use std::ffi::c_void;
     use std::mem::{size_of, size_of_val};
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicI64, AtomicIsize, AtomicU32, Ordering};
     use std::time::{Duration, Instant};
 
-    use island_core::{HitRect, IslandAnchor, MonitorDescriptor, TabBarProtection};
-    use tauri::{AppHandle, Emitter, Manager};
+    use island_core::{
+        HitRect, IslandAnchor, MonitorDescriptor, TabBarProtection, is_keep_awake_app_exe,
+    };
+    use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
     use tokio_util::sync::CancellationToken;
     use windows::Win32::Foundation::{
         CloseHandle, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
@@ -195,9 +211,13 @@ mod win32 {
         MONITOR_DEFAULTTONULL, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MONITORINFOEXW,
         MonitorFromPoint, MonitorFromWindow,
     };
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+        TH32CS_SNAPPROCESS,
+    };
     use windows::Win32::System::Threading::{
         GetCurrentProcess, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
-        QueryFullProcessImageNameW, SetProcessWorkingSetSize,
+        PROCESS_SET_QUOTA, QueryFullProcessImageNameW, SetProcessWorkingSetSize,
     };
     use windows::Win32::UI::HiDpi::GetDpiForWindow;
     use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -222,6 +242,7 @@ mod win32 {
     };
     use windows::core::{BOOL, PCWSTR, PWSTR};
 
+    use crate::scheduler::SchedulerHandle;
     use crate::state::RuntimeFlags;
 
     use super::{
@@ -243,6 +264,24 @@ mod win32 {
     static ACTIVE_APPBAR_HWND: AtomicIsize = AtomicIsize::new(0);
     static WEBVIEW_LOW_MEMORY: AtomicBool = AtomicBool::new(false);
     static WEBVIEW_SUSPENDED: AtomicBool = AtomicBool::new(false);
+    static WEBVIEW_BROWSER_PID: AtomicU32 = AtomicU32::new(0);
+    static LAST_WORKING_SET_TRIM_MS: AtomicI64 = AtomicI64::new(0);
+
+    /// Records the owning WebView2 browser PID once at startup so idle working-set trims can also
+    /// release unused pages from our own `msedgewebview2.exe` browser + renderer/GPU child tree.
+    pub fn capture_webview_browser_pid(win: &WebviewWindow) {
+        let _ = win.with_webview(|wv| {
+            // SAFETY: Executing on the owning WebView2 UI thread; `BrowserProcessId` writes a `u32`.
+            unsafe {
+                if let Ok(core_wv) = wv.controller().CoreWebView2() {
+                    let mut pid = 0u32;
+                    if core_wv.BrowserProcessId(&raw mut pid).is_ok() && pid != 0 {
+                        WEBVIEW_BROWSER_PID.store(pid, Ordering::Release);
+                    }
+                }
+            }
+        });
+    }
 
     /// Switches Chromium/WebView2 memory target between `LOW` (when hidden/tucked/idle/locked) and `NORMAL`.
     pub fn set_webview_memory_target_low(app: &AppHandle, low: bool) {
@@ -261,15 +300,21 @@ mod win32 {
             // SAFETY: Executing on the owning WebView2 UI thread; `cast::<ICoreWebView2_19>()`
             // gracefully returns `Err` on older runtimes without `ICoreWebView2_19`.
             unsafe {
-                if let Ok(core_wv) = wv.controller().CoreWebView2()
-                    && let Ok(wv19) = core_wv.cast::<ICoreWebView2_19>()
-                {
-                    let target = if low {
-                        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
-                    } else {
-                        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
-                    };
-                    let _ = wv19.SetMemoryUsageTargetLevel(target);
+                if let Ok(core_wv) = wv.controller().CoreWebView2() {
+                    if WEBVIEW_BROWSER_PID.load(Ordering::Acquire) == 0 {
+                        let mut pid = 0u32;
+                        if core_wv.BrowserProcessId(&raw mut pid).is_ok() && pid != 0 {
+                            WEBVIEW_BROWSER_PID.store(pid, Ordering::Release);
+                        }
+                    }
+                    if let Ok(wv19) = core_wv.cast::<ICoreWebView2_19>() {
+                        let target = if low {
+                            COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
+                        } else {
+                            COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
+                        };
+                        let _ = wv19.SetMemoryUsageTargetLevel(target);
+                    }
                 }
             }
         });
@@ -566,6 +611,7 @@ mod win32 {
         class_name: String,
         is_browser: bool,
         is_explorer_or_desktop: bool,
+        keep_awake_app: Option<&'static str>,
     }
 
     struct MonitorEntry {
@@ -573,12 +619,67 @@ mod win32 {
         rect: RECT,
     }
 
-    /// Gently hints Windows to trim unused Rust heap pages when entering fullscreen/stealth sleep.
+    /// Debounced (10s) working-set trim for BOTH our Rust host process and our owned WebView2
+    /// browser + child renderer/GPU process tree so idle Task Manager RAM drops sharply without
+    /// thrashing Windows Memory Manager on rapid hover/unhover transitions.
     pub fn trim_working_set() {
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let prev_ms = LAST_WORKING_SET_TRIM_MS.load(Ordering::Acquire);
+        if prev_ms != 0 && now_ms.saturating_sub(prev_ms) < 10_000 {
+            return;
+        }
+        LAST_WORKING_SET_TRIM_MS.store(now_ms, Ordering::Release);
+
         // SAFETY: Passing `usize::MAX` for min/max is the documented Win32 working-set trim signal
         // on our own current process pseudo-handle.
         unsafe {
             let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
+        }
+
+        let browser_pid = WEBVIEW_BROWSER_PID.load(Ordering::Acquire);
+        if browser_pid != 0 {
+            trim_webview_process_tree(browser_pid);
+        }
+    }
+
+    fn trim_webview_process_tree(browser_pid: u32) {
+        // SAFETY: Read-only snapshot of system process table closed via RAII `ProcessHandleGuard`.
+        let Ok(snap) = (unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }) else {
+            return;
+        };
+        let _snap_guard = ProcessHandleGuard(snap);
+
+        let mut entry = PROCESSENTRY32W {
+            dwSize: size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: `entry.dwSize` is initialized to exact `size_of::<PROCESSENTRY32W>()`.
+        if unsafe { Process32FirstW(snap, &raw mut entry) }.is_err() {
+            return;
+        }
+
+        loop {
+            let pid = entry.th32ProcessID;
+            if pid == browser_pid || entry.th32ParentProcessID == browser_pid {
+                // SAFETY: Opening only our own WebView2 browser/child PIDs with minimal quota rights.
+                if let Ok(proc_handle) = unsafe {
+                    OpenProcess(
+                        PROCESS_SET_QUOTA | PROCESS_QUERY_LIMITED_INFORMATION,
+                        false,
+                        pid,
+                    )
+                } {
+                    let _proc_guard = ProcessHandleGuard(proc_handle);
+                    // SAFETY: Requesting Windows to move unused clean pages out of this WebView2 process's working set.
+                    unsafe {
+                        let _ = SetProcessWorkingSetSize(proc_handle, usize::MAX, usize::MAX);
+                    }
+                }
+            }
+            // SAFETY: Advancing valid snapshot iterator with properly sized `PROCESSENTRY32W`.
+            if unsafe { Process32NextW(snap, &raw mut entry) }.is_err() {
+                break;
+            }
         }
     }
 
@@ -686,13 +787,22 @@ mod win32 {
         shared: SharedOverlayState,
         last_external_hwnd: Arc<AtomicIsize>,
         flags: Arc<RuntimeFlags>,
+        scheduler: SchedulerHandle,
         cancel: CancellationToken,
     ) {
         let spawn_result = std::thread::Builder::new()
             .name("island-win32-overlay".into())
             .spawn(move || {
                 let hwnd = HWND(hwnd_raw as *mut c_void);
-                run_overlay_loop(&app, hwnd, &shared, &last_external_hwnd, &flags, &cancel);
+                run_overlay_loop(
+                    &app,
+                    hwnd,
+                    &shared,
+                    &last_external_hwnd,
+                    &flags,
+                    &scheduler,
+                    &cancel,
+                );
             });
 
         if let Err(err) = spawn_result {
@@ -706,6 +816,7 @@ mod win32 {
         shared: &SharedOverlayState,
         shared_last_ext: &AtomicIsize,
         flags: &RuntimeFlags,
+        scheduler: &SchedulerHandle,
         cancel: &CancellationToken,
     ) {
         let mut focus_mode = FocusMode::Passthrough;
@@ -728,6 +839,7 @@ mod win32 {
         let mut last_caps_lock = is_caps_lock_on();
         let mut last_layout_hwnd: Option<HWND> = None;
         let mut last_layout_hkl: usize = 0;
+        let mut last_auto_awake: Option<&'static str> = None;
 
         while !cancel.is_cancelled() {
             // 1. Read shared overlay configuration quickly without holding the lock across Win32 waits.
@@ -740,6 +852,7 @@ mod win32 {
                 island_scale,
                 preferred_monitor,
                 follow_active_monitor,
+                auto_keep_awake_apps,
                 position_dirty,
                 capture_suspended,
             ) = if let Ok(mut guard) = shared.lock() {
@@ -754,6 +867,7 @@ mod win32 {
                     guard.scale,
                     guard.preferred_monitor.clone(),
                     guard.follow_active_monitor,
+                    guard.auto_keep_awake_apps,
                     dirty,
                     guard.capture_suspended,
                 )
@@ -845,14 +959,27 @@ mod win32 {
                     let is_browser = is_known_browser_exe(&exe_lower);
                     let is_explorer_or_desktop =
                         is_explorer_or_desktop_window(&class_name, &exe_lower);
+                    let keep_awake_app = is_keep_awake_app_exe(&exe_lower);
                     cached_fg = Some(FgWindowCache {
                         hwnd: fg,
                         class_name,
                         is_browser,
                         is_explorer_or_desktop,
+                        keep_awake_app,
                     });
                     fg_changed = true;
                 }
+            }
+
+            // 3a. Optional App-Aware Auto Keep Awake (PowerPoint / OBS / Zoom / Teams / VLC / mpv).
+            let desired_auto_awake = if auto_keep_awake_apps && !flags.is_screen_locked() {
+                cached_fg.as_ref().and_then(|c| c.keep_awake_app)
+            } else {
+                None
+            };
+            if desired_auto_awake != last_auto_awake {
+                last_auto_awake = desired_auto_awake;
+                scheduler.set_auto_keep_awake(desired_auto_awake);
             }
 
             // 3b. Optional "Follow Active Display" relocation with 450 ms hysteresis so transient

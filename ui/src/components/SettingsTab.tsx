@@ -1,9 +1,12 @@
 import {
   ArrowUpDown,
+  CalendarClock,
   Cat,
   Clock,
   Download,
   ExternalLink,
+  HardDriveDownload,
+  HardDriveUpload,
   Keyboard,
   Loader2,
   Monitor,
@@ -44,6 +47,8 @@ interface SettingsTabProps {
   onCheckUpdate: () => void;
   onInstallUpdate: () => void;
   onOpenRelease: () => void;
+  onExportBackup: () => void;
+  onImportBackup: () => void;
   onQuit: () => void;
 }
 
@@ -204,10 +209,13 @@ export function SettingsTab({
   onCheckUpdate,
   onInstallUpdate,
   onOpenRelease,
+  onExportBackup,
+  onImportBackup,
   onQuit,
 }: SettingsTabProps) {
   const [opacityDraft, setOpacityDraft] = useState(settings.glassOpacity);
   const [scaleDraft, setScaleDraft] = useState(settings.scale);
+  const [icsDraft, setIcsDraft] = useState(settings.calendarIcsUrl ?? "");
   const customAccentTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -225,6 +233,10 @@ export function SettingsTab({
   useEffect(() => {
     setScaleDraft(settings.scale);
   }, [settings.scale]);
+
+  useEffect(() => {
+    setIcsDraft(settings.calendarIcsUrl ?? "");
+  }, [settings.calendarIcsUrl]);
 
   const patch = (partial: Partial<IslandSettings>) => {
     onChange({ ...settings, ...partial });
@@ -988,10 +1000,102 @@ export function SettingsTab({
 
           <ToggleRow
             icon={<Sparkles className="h-3.5 w-3.5" strokeWidth={1.75} />}
-            label="Status Pill HUD (Power/Caps/Audio)"
+            label="Status Pill HUD (Power/USB/Caps/Audio)"
             checked={settings.statusHudEnabled}
             onToggle={(v) => patch({ statusHudEnabled: v })}
           />
+
+          {/* Optional Read-Only Calendar .ics Meeting Feed (0 network calls when blank) */}
+          <div className="flex flex-col gap-1">
+            <span className="inline-flex items-center gap-1.5 text-[11.5px] font-medium">
+              <CalendarClock
+                className="h-3.5 w-3.5 text-[var(--island-text-secondary)]"
+                strokeWidth={1.75}
+              />
+              Meeting Calendar (.ics URL)
+            </span>
+            <div className="flex items-center gap-1">
+              <input
+                type="url"
+                value={icsDraft}
+                onChange={(e) => setIcsDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    const clean = icsDraft.trim();
+                    patch({ calendarIcsUrl: clean.length > 0 ? clean : null });
+                  }
+                }}
+                placeholder="https://...basic.ics (optional)"
+                aria-label="Calendar ICS feed URL"
+                className="island-focus-ring h-6.5 min-w-0 flex-1 rounded-[7px] px-2 text-[10.5px] text-[var(--island-text-primary)] outline-none placeholder:text-[var(--island-text-muted)]"
+                style={{
+                  backgroundColor: "var(--island-trough)",
+                  border: "1px solid var(--island-hairline)",
+                }}
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  const clean = icsDraft.trim();
+                  patch({ calendarIcsUrl: clean.length > 0 ? clean : null });
+                }}
+                className="island-focus-ring shrink-0 cursor-pointer rounded-[7px] px-2 py-1 text-[10px] font-semibold text-[var(--island-text-primary)] hover:opacity-90"
+                style={{
+                  backgroundColor: "var(--island-surface-active)",
+                  border: "1px solid var(--island-hairline)",
+                }}
+              >
+                Save
+              </button>
+              {settings.calendarIcsUrl && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIcsDraft("");
+                    patch({ calendarIcsUrl: null });
+                  }}
+                  className="island-focus-ring shrink-0 cursor-pointer rounded-[7px] px-1.5 py-1 text-[10px] font-semibold text-[var(--island-text-secondary)] hover:text-[var(--island-text-primary)]"
+                >
+                  Clear
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Portable Settings & Dock JSON Backup / Restore (excludes DPAPI keys) */}
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11.5px] font-medium text-[var(--island-text-primary)]">
+              Settings Backup
+            </span>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={onExportBackup}
+                className="island-focus-ring inline-flex cursor-pointer items-center gap-1 rounded-[8px] px-2 py-1 text-[10.5px] font-semibold text-[var(--island-text-primary)] transition-colors hover:bg-[var(--island-surface-hover)]"
+                style={{
+                  backgroundColor: "var(--island-surface-active)",
+                  border: "1px solid var(--island-hairline)",
+                }}
+                title="Export settings & pinned apps to JSON (excludes API keys & notes)"
+              >
+                <HardDriveDownload className="h-3 w-3" />
+                Export
+              </button>
+              <button
+                type="button"
+                onClick={onImportBackup}
+                className="island-focus-ring inline-flex cursor-pointer items-center gap-1 rounded-[8px] px-2 py-1 text-[10.5px] font-semibold text-[var(--island-text-primary)] transition-colors hover:bg-[var(--island-surface-hover)]"
+                style={{
+                  backgroundColor: "var(--island-surface-active)",
+                  border: "1px solid var(--island-hairline)",
+                }}
+                title="Restore settings & pinned apps from a JSON backup"
+              >
+                <HardDriveUpload className="h-3 w-3" />
+                Import
+              </button>
+            </div>
+          </div>
 
           <ToggleRow
             icon={<Power className="h-3.5 w-3.5" strokeWidth={1.75} />}
@@ -1024,7 +1128,7 @@ export function SettingsTab({
                 <div className="font-mono-tabular text-[11px] font-semibold text-[var(--island-text-primary)]">
                   {updateInfo?.updateAvailable
                     ? `Update v${updateInfo.latestVersion} ready`
-                    : `v${updateInfo?.currentVersion ?? "1.5.1"} · Up to date`}
+                    : `v${updateInfo?.currentVersion ?? "1.6.0"} · Up to date`}
                 </div>
                 {updateInfo?.updateAvailable && updateInfo.notesSummary && (
                   <div className="truncate text-[10.5px] text-[var(--island-text-muted)]">

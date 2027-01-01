@@ -33,6 +33,12 @@ export interface KeepAwakeSnapshot {
   durationMins: number | null;
   endsAtMs: number | null;
   remainingSecs: number | null;
+  autoApp: string | null;
+}
+
+export interface ImportBackupResult {
+  settings: IslandSettings;
+  pinnedApps: PinnedApp[];
 }
 
 export interface StopwatchState {
@@ -117,6 +123,8 @@ export interface IslandSettings {
   homeTiles: HomeTileId[];
   clipboardRetentionHours: number | null;
   toolHotkeys: ToolHotkeys;
+  autoKeepAwakeApps: boolean;
+  calendarIcsUrl: string | null;
 }
 
 export interface MediaSnapshot {
@@ -176,7 +184,16 @@ export interface BluetoothBatteryDevice {
 }
 
 export interface StatusHudEvent {
-  kind: "capsLock" | "micMute" | "bluetooth" | "keyboard" | "power" | "audio" | "awake" | string;
+  kind:
+    | "capsLock"
+    | "micMute"
+    | "bluetooth"
+    | "keyboard"
+    | "power"
+    | "audio"
+    | "awake"
+    | "usb"
+    | string;
   label: string;
   detail: string;
   active: boolean;
@@ -201,6 +218,13 @@ export type Activity =
       progress: number | null;
     }
   | { kind: "timerRunning"; remainingSecs: number; totalSecs: number }
+  | {
+      kind: "meeting";
+      title: string;
+      startsInMins: number;
+      inProgress: boolean;
+      joinUrl: string | null;
+    }
   | {
       kind: "media";
       title: string;
@@ -527,4 +551,6 @@ export const DEFAULT_SETTINGS: IslandSettings = {
   homeTiles: [...DEFAULT_HOME_TILES],
   clipboardRetentionHours: null,
   toolHotkeys: { ...DEFAULT_TOOL_HOTKEYS },
+  autoKeepAwakeApps: false,
+  calendarIcsUrl: null,
 };

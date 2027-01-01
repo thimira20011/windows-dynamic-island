@@ -10,7 +10,7 @@ use crate::audio::AudioBridge;
 use crate::capture::CaptureManager;
 use crate::command_bar::{CommandIndex, HotkeyController};
 use crate::media_smtc::MediaBridge;
-use crate::monitors::ActivityHub;
+use crate::monitors::{ActivityHub, CalendarWatcher};
 use crate::scheduler::SchedulerHandle;
 use crate::stats::SharedTelemetry;
 use crate::window::SharedOverlayState;
@@ -129,6 +129,7 @@ pub struct AppState {
     pub capture: Arc<CaptureManager>,
     pub commands: Arc<CommandIndex>,
     pub hotkeys: HotkeyController,
+    pub calendar: CalendarWatcher,
     pub ai_stream_cancel: Mutex<Arc<AtomicBool>>,
     pub ai_stream_generation: Arc<AtomicU64>,
     pub telemetry: SharedTelemetry,

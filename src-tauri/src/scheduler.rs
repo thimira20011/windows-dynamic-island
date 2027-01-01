@@ -30,6 +30,7 @@ struct TimerRuntime {
     awake_active: bool,
     awake_duration_mins: Option<u32>,
     awake_ends_at_ms: Option<i64>,
+    auto_awake_app: Option<String>,
 }
 
 impl Default for TimerRuntime {
@@ -43,6 +44,7 @@ impl Default for TimerRuntime {
             awake_active: false,
             awake_duration_mins: None,
             awake_ends_at_ms: None,
+            auto_awake_app: None,
         }
     }
 }
@@ -262,14 +264,33 @@ impl SchedulerHandle {
     pub fn toggle_keep_awake(&self, duration_mins: Option<u32>) -> KeepAwakeSnapshot {
         let now_ms = chrono::Utc::now().timestamp_millis();
         let snap = if let Ok(mut rt) = self.state.lock() {
-            let effective_active = keep_awake_from_runtime(&rt, now_ms).active;
-            let next_active = !(effective_active && duration_mins.is_none());
+            let effective_manual = is_manual_awake_active(&rt, now_ms);
+            let next_active = !(effective_manual && duration_mins.is_none());
             apply_keep_awake_locked(&mut rt, next_active, duration_mins, now_ms)
         } else {
             KeepAwakeSnapshot::default()
         };
         self.publish_keep_awake_change(&snap);
         snap
+    }
+
+    /// Updates automatic app-aware Keep Awake without ever overriding a manual Keep Awake session.
+    pub fn set_auto_keep_awake(&self, app_name: Option<&str>) {
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let maybe_snap = if let Ok(mut rt) = self.state.lock() {
+            if rt.auto_awake_app.as_deref() == app_name {
+                None
+            } else {
+                rt.auto_awake_app = app_name.map(str::to_owned);
+                Some(keep_awake_from_runtime(&rt, now_ms))
+            }
+        } else {
+            None
+        };
+        if let Some(snap) = maybe_snap {
+            let _ = self.wake_tx.send(());
+            let _ = self.app.emit("island://keep-awake-update", &snap);
+        }
     }
 
     fn publish_keep_awake_change(&self, snap: &KeepAwakeSnapshot) {
@@ -356,30 +377,47 @@ fn format_duration_preset(mins: u32) -> String {
     }
 }
 
-fn keep_awake_from_runtime(rt: &TimerRuntime, now_ms: i64) -> KeepAwakeSnapshot {
+fn is_manual_awake_active(rt: &TimerRuntime, now_ms: i64) -> bool {
     if !rt.awake_active {
-        return KeepAwakeSnapshot::default();
+        return false;
     }
-    if let Some(end) = rt.awake_ends_at_ms {
-        let diff_ms = end.saturating_sub(now_ms).max(0);
-        let rem_secs = ((diff_ms + 999) / 1000) as u64;
-        if rem_secs == 0 {
-            return KeepAwakeSnapshot::default();
+    rt.awake_ends_at_ms.is_none_or(|end| end > now_ms)
+}
+
+fn keep_awake_from_runtime(rt: &TimerRuntime, now_ms: i64) -> KeepAwakeSnapshot {
+    if rt.awake_active {
+        if let Some(end) = rt.awake_ends_at_ms {
+            let diff_ms = end.saturating_sub(now_ms).max(0);
+            let rem_secs = ((diff_ms + 999) / 1000) as u64;
+            if rem_secs > 0 {
+                return KeepAwakeSnapshot {
+                    active: true,
+                    duration_mins: rt.awake_duration_mins,
+                    ends_at_ms: Some(end),
+                    remaining_secs: Some(rem_secs),
+                    auto_app: None,
+                };
+            }
+        } else {
+            return KeepAwakeSnapshot {
+                active: true,
+                duration_mins: None,
+                ends_at_ms: None,
+                remaining_secs: None,
+                auto_app: None,
+            };
         }
-        KeepAwakeSnapshot {
-            active: true,
-            duration_mins: rt.awake_duration_mins,
-            ends_at_ms: Some(end),
-            remaining_secs: Some(rem_secs),
-        }
-    } else {
-        KeepAwakeSnapshot {
+    }
+    if let Some(app_name) = &rt.auto_awake_app {
+        return KeepAwakeSnapshot {
             active: true,
             duration_mins: None,
             ends_at_ms: None,
             remaining_secs: None,
-        }
+            auto_app: Some(app_name.clone()),
+        };
     }
+    KeepAwakeSnapshot::default()
 }
 
 #[cfg(windows)]
@@ -472,7 +510,8 @@ fn run_scheduler_loop(
                         rt.awake_ends_at_ms = None;
                         awake_expired_now = true;
                         last_awake_bucket = None;
-                        awake_emit = Some(KeepAwakeSnapshot::default());
+                        awake_active_now = rt.auto_awake_app.is_some();
+                        awake_emit = Some(keep_awake_from_runtime(&rt, now_ms));
                     } else {
                         awake_active_now = true;
                         let snap = keep_awake_from_runtime(&rt, now_ms);
@@ -492,6 +531,7 @@ fn run_scheduler_loop(
                     last_awake_bucket = None;
                 }
             } else {
+                awake_active_now = rt.auto_awake_app.is_some();
                 last_awake_bucket = None;
             }
         }

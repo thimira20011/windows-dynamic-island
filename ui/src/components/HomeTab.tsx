@@ -731,9 +731,11 @@ export function HomeTab({
                 : activeMicMuted
                   ? "Unmute mic"
                   : activeAwake
-                    ? keepAwake.remainingSecs !== null
-                      ? `Awake ${Math.max(1, Math.ceil(keepAwake.remainingSecs / 60))}m`
-                      : "Awake ∞"
+                    ? keepAwake.autoApp
+                      ? `Auto · ${keepAwake.autoApp}`
+                      : keepAwake.remainingSecs !== null
+                        ? `Awake ${Math.max(1, Math.ceil(keepAwake.remainingSecs / 60))}m`
+                        : "Awake ∞"
                     : id === "darkMode"
                       ? isWindowsDark
                         ? "Light mode"

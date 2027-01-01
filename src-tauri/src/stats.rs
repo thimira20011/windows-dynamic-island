@@ -1,6 +1,7 @@
 //! 1 Hz local clock, CPU, RAM, battery, and network speed telemetry worker.
 
 use std::sync::atomic::Ordering;
+use std::sync::mpsc::{self, RecvTimeoutError, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -18,7 +19,8 @@ pub type SharedTelemetry = Arc<Mutex<SystemTelemetry>>;
 const COMPACT_NET_DEADBAND_BPS: u64 = 512;
 
 /// Spawns a mode-adaptive background telemetry worker emitting `island://telemetry-update` and
-/// instant charger/battery micro-HUD alerts (`island://status-hud`):
+/// instant charger/battery micro-HUD alerts (`island://status-hud`) woken immediately by
+/// `WM_POWERBROADCAST` (`PBT_APMPOWERSTATUSCHANGE`):
 /// - Fullscreen hidden / OLED Stealth: 4s battery-only power check, 0 CPU/RAM/NIC queries, 0 IPC.
 /// - Collapsed Compact Pill: skips RAM, skips CPU on laptops, skips `GetIfTable2` unless network
 ///   speed is enabled, sleeping 2s–4s with `HH:MM` deduplication.
@@ -27,9 +29,17 @@ pub fn spawn_telemetry_worker(
     app: AppHandle,
     flags: Arc<RuntimeFlags>,
     cancel: CancellationToken,
-) -> SharedTelemetry {
+) -> (SharedTelemetry, SyncSender<()>) {
     let shared = Arc::new(Mutex::new(SystemTelemetry::default()));
     let worker_state = Arc::clone(&shared);
+    let (wake_tx, wake_rx) = mpsc::sync_channel::<()>(2);
+
+    let cancel_waker = cancel.clone();
+    let shutdown_tx = wake_tx.clone();
+    tauri::async_runtime::spawn(async move {
+        cancel_waker.cancelled().await;
+        let _ = shutdown_tx.try_send(());
+    });
 
     let spawn_result = std::thread::Builder::new()
         .name("island-telemetry".into())
@@ -57,7 +67,11 @@ pub fn spawn_telemetry_worker(
                 if sleeping {
                     sampler.mark_idle_skip();
                     last_emitted = None;
-                    std::thread::sleep(Duration::from_secs(plan.sleep_secs));
+                    match wake_rx.recv_timeout(Duration::from_secs(plan.sleep_secs)) {
+                        Ok(()) => while wake_rx.try_recv().is_ok() {},
+                        Err(RecvTimeoutError::Timeout) => {}
+                        Err(RecvTimeoutError::Disconnected) => break,
+                    }
                     continue;
                 }
 
@@ -145,7 +159,11 @@ pub fn spawn_telemetry_worker(
                     let _ = app.emit("island://telemetry-update", next);
                 }
 
-                std::thread::sleep(Duration::from_secs(plan.sleep_secs));
+                match wake_rx.recv_timeout(Duration::from_secs(plan.sleep_secs)) {
+                    Ok(()) => while wake_rx.try_recv().is_ok() {},
+                    Err(RecvTimeoutError::Timeout) => {}
+                    Err(RecvTimeoutError::Disconnected) => break,
+                }
             }
         });
 
@@ -153,7 +171,7 @@ pub fn spawn_telemetry_worker(
         tracing::error!(error = %err, "failed to spawn telemetry worker thread");
     }
 
-    shared
+    (shared, wake_tx)
 }
 
 #[derive(PartialEq, Eq)]

@@ -9,6 +9,7 @@ pub mod activity;
 pub mod agent;
 pub mod ai;
 pub mod calc;
+pub mod calendar;
 pub mod capture;
 pub mod db;
 pub mod error;
@@ -30,6 +31,10 @@ pub use ai::{
     test_openai_connection,
 };
 pub use calc::{CalcResult, evaluate_command_calc};
+pub use calendar::{
+    CalendarEvent, UpcomingMeeting, fetch_ics_events, next_upcoming_meeting, parse_ics_events,
+    validate_ics_url,
+};
 pub use capture::{
     CaptureMode, CaptureRect, CaptureSession, ColorSwatch, QrScanResult, RecordingFormat,
     RecordingStatus, RgbColor, decode_qr_from_bgra, decode_qr_from_luma,
@@ -43,13 +48,14 @@ pub use network::{InterfaceSample, NetworkRateTracker, NetworkSpeed};
 pub use reminder::{ParsedReminder, parse_natural_reminder};
 pub use text_tools::{TextStats, TextTransformKind, analyze_text, transform_text};
 pub use types::{
-    AiMessage, AiThread, AppAudioSession, AudioDevice, AudioState, BluetoothBatteryDevice,
-    CharacterStyle, ClipId, ClipboardItem, FolderId, HitRect, HomeTileId, HotkeyChord,
-    IslandAnchor, IslandSettings, IslandShape, KeepAwakeSnapshot, MediaCommand, MediaSnapshot,
-    MonitorDescriptor, NoteFolder, NoteId, NoteItem, OledCareSettings, OledIdleBehavior, PinnedApp,
-    PlaybackStatus, PowerAlertTracker, ReminderId, ReminderItem, ShelfItem, StatusHudEvent,
-    SurfaceMaterial, SystemTelemetry, TabBarProtection, TabId, TelemetrySamplePlan, ThemeMode,
-    TimerSnapshot, ToolHotkeys, VolumeHudEvent, decide_telemetry_plan, format_battery_eta,
+    AiMessage, AiThread, AppAudioSession, AudioDevice, AudioState, BackupPinnedApp,
+    BluetoothBatteryDevice, CharacterStyle, ClipId, ClipboardItem, FolderId, HitRect, HomeTileId,
+    HotkeyChord, IslandAnchor, IslandSettings, IslandShape, KeepAwakeSnapshot, MediaCommand,
+    MediaSnapshot, MonitorDescriptor, NoteFolder, NoteId, NoteItem, OledCareSettings,
+    OledIdleBehavior, PinnedApp, PlaybackStatus, PowerAlertTracker, ProfileBackup, ReminderId,
+    ReminderItem, ShelfItem, StatusHudEvent, SurfaceMaterial, SystemTelemetry, TabBarProtection,
+    TabId, TelemetrySamplePlan, ThemeMode, TimerSnapshot, ToolHotkeys, VolumeHudEvent,
+    decide_telemetry_plan, decode_volume_drive_letters, format_battery_eta, is_keep_awake_app_exe,
     parse_hotkey_chord, pick_next_audio_device_index, sanitize_home_tiles,
 };
 pub use updater::{

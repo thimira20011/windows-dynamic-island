@@ -8,10 +8,12 @@ import {
   BellRing,
   Bluetooth,
   Bot,
+  CalendarClock,
   Camera,
   CaseUpper,
   Coffee,
   Disc3,
+  ExternalLink,
   Globe,
   Headphones,
   Inbox,
@@ -21,6 +23,7 @@ import {
   Play,
   ShieldCheck,
   Square,
+  Usb,
   Volume2,
   VolumeX,
   Zap,
@@ -59,6 +62,7 @@ interface CompactPillProps {
   pixelShift: { x: number; y: number };
   onStopRecording: () => void;
   onTogglePlayPause?: () => void;
+  onOpenMeetingUrl?: (url: string) => void;
 }
 
 function formatPillTemp(tempC: number, useFahrenheit: boolean): string {
@@ -231,6 +235,7 @@ export const CompactPill = memo(function CompactPill({
   pixelShift,
   onStopRecording,
   onTogglePlayPause,
+  onOpenMeetingUrl,
 }: CompactPillProps) {
   const shiftStyle: React.CSSProperties = {
     transform: `translate3d(${pixelShift.x}px, ${pixelShift.y}px, 0)`,
@@ -280,7 +285,7 @@ export const CompactPill = memo(function CompactPill({
     );
   }
 
-  // -1.5. Transient Status Micro-HUD (Power/Battery, Audio Switch, Keep Awake, Caps Lock, KB, Mic, BT)
+  // -1.5. Transient Status Micro-HUD (Power/Battery, USB, Audio Switch, Keep Awake, Caps, KB, Mic, BT)
   if (statusHud) {
     const isBt = statusHud.kind === "bluetooth";
     const isKb = statusHud.kind === "keyboard";
@@ -288,48 +293,57 @@ export const CompactPill = memo(function CompactPill({
     const isAudio = statusHud.kind === "audio";
     const isAwake = statusHud.kind === "awake";
     const isPower = statusHud.kind === "power";
+    const isUsb = statusHud.kind === "usb";
     const isLowBattery = isPower && !statusHud.active && statusHud.label === "Low Battery";
 
     const badgeBg =
       isBt || isKb || isAudio
         ? "var(--island-badge-info-bg)"
-        : isPower
+        : isUsb
           ? statusHud.active
-            ? "var(--island-badge-ok-bg)"
-            : isLowBattery
-              ? "var(--island-badge-danger-bg)"
-              : "var(--island-badge-warn-bg)"
-          : isMic
+            ? "var(--island-badge-info-bg)"
+            : "var(--island-surface-active)"
+          : isPower
             ? statusHud.active
-              ? "var(--island-badge-danger-bg)"
-              : "var(--island-badge-ok-bg)"
-            : isAwake
+              ? "var(--island-badge-ok-bg)"
+              : isLowBattery
+                ? "var(--island-badge-danger-bg)"
+                : "var(--island-badge-warn-bg)"
+            : isMic
               ? statusHud.active
-                ? "var(--island-badge-warn-bg)"
-                : "var(--island-surface-active)"
-              : statusHud.active
-                ? "var(--island-badge-warn-bg)"
-                : "var(--island-surface-active)";
+                ? "var(--island-badge-danger-bg)"
+                : "var(--island-badge-ok-bg)"
+              : isAwake
+                ? statusHud.active
+                  ? "var(--island-badge-warn-bg)"
+                  : "var(--island-surface-active)"
+                : statusHud.active
+                  ? "var(--island-badge-warn-bg)"
+                  : "var(--island-surface-active)";
     const badgeFg =
       isBt || isKb || isAudio
         ? "var(--island-accent-sky)"
-        : isPower
+        : isUsb
           ? statusHud.active
-            ? "var(--island-ok)"
-            : isLowBattery
-              ? "var(--island-danger)"
-              : "var(--island-warn)"
-          : isMic
+            ? "var(--island-accent-sky)"
+            : "var(--island-text-secondary)"
+          : isPower
             ? statusHud.active
-              ? "var(--island-danger)"
-              : "var(--island-ok)"
-            : isAwake
+              ? "var(--island-ok)"
+              : isLowBattery
+                ? "var(--island-danger)"
+                : "var(--island-warn)"
+            : isMic
               ? statusHud.active
-                ? "var(--island-warn)"
-                : "var(--island-text-secondary)"
-              : statusHud.active
-                ? "var(--island-warn)"
-                : "var(--island-text-secondary)";
+                ? "var(--island-danger)"
+                : "var(--island-ok)"
+              : isAwake
+                ? statusHud.active
+                  ? "var(--island-warn)"
+                  : "var(--island-text-secondary)"
+                : statusHud.active
+                  ? "var(--island-warn)"
+                  : "var(--island-text-secondary)";
 
     return (
       <div
@@ -349,6 +363,8 @@ export const CompactPill = memo(function CompactPill({
               ) : (
                 <BatteryMedium className="h-3 w-3" strokeWidth={2.2} />
               )
+            ) : isUsb ? (
+              <Usb className="h-3 w-3" strokeWidth={2.2} />
             ) : isAudio ? (
               <Headphones className="h-3 w-3" strokeWidth={2.2} />
             ) : isAwake ? (
@@ -515,6 +531,62 @@ export const CompactPill = memo(function CompactPill({
         <span className="font-mono-tabular text-[11px] text-[var(--island-text-secondary)]">
           Focus · {telemetry.timeShort}
         </span>
+      </div>
+    );
+  }
+
+  // 0.75. Upcoming or In-Progress Calendar Meeting Countdown (optional .ics feed)
+  if (activity.kind === "meeting") {
+    const urgent = activity.inProgress || activity.startsInMins <= 5;
+    return (
+      <div
+        key="pill-meeting"
+        className="pill-swap-enter flex h-full w-full items-center justify-between gap-2 px-3.5"
+      >
+        <div className="flex min-w-0 items-center gap-2">
+          <span
+            className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full"
+            style={{
+              backgroundColor: urgent
+                ? "var(--island-badge-ok-bg)"
+                : "var(--island-badge-info-bg)",
+              color: urgent ? "var(--island-ok)" : "var(--island-accent-sky)",
+            }}
+          >
+            <CalendarClock className="h-3 w-3" strokeWidth={2.2} />
+          </span>
+          <span className="truncate text-[12px] font-semibold text-[var(--island-text-primary)]">
+            {activity.title}
+          </span>
+        </div>
+        <div className="flex shrink-0 items-center gap-1.5">
+          <span
+            className="font-mono-tabular rounded-full px-2 py-[1px] text-[10.5px] font-bold"
+            style={{
+              backgroundColor: urgent
+                ? "var(--island-badge-ok-bg)"
+                : "var(--island-surface-active)",
+              color: urgent ? "var(--island-ok)" : "var(--island-text-secondary)",
+            }}
+          >
+            {activity.inProgress ? "Now" : `in ${activity.startsInMins}m`}
+          </span>
+          {activity.joinUrl && onOpenMeetingUrl && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onOpenMeetingUrl(activity.joinUrl!);
+              }}
+              className="island-focus-ring inline-flex cursor-pointer items-center gap-0.5 rounded-full px-2 py-0.5 text-[10px] font-bold text-white transition-opacity hover:opacity-90"
+              style={{ backgroundColor: "var(--island-ok)" }}
+              aria-label={`Join ${activity.title}`}
+            >
+              <ExternalLink className="h-2.5 w-2.5" strokeWidth={2.3} />
+              Join
+            </button>
+          )}
+        </div>
       </div>
     );
   }

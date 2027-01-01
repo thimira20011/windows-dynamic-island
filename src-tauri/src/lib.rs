@@ -28,12 +28,12 @@ use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, DragDropEvent, Emitter, Manager, WindowEvent};
 use tokio_util::sync::CancellationToken;
 
-use crate::audio::spawn_audio_worker;
+use crate::audio::{AudioCommand, spawn_audio_worker};
 use crate::capture::CaptureManager;
 use crate::command_bar::{CommandIndex, spawn_command_hotkey_listener};
 use crate::commands::{add_paths_to_shelf, sync_shelf_activity};
 use crate::media_smtc::spawn_media_worker;
-use crate::monitors::{ActivityHub, spawn_all_monitors};
+use crate::monitors::{ActivityHub, CalendarWatcher, spawn_all_monitors};
 use crate::scheduler::SchedulerHandle;
 use crate::state::{AppState, RuntimeFlags};
 use crate::stats::spawn_telemetry_worker;
@@ -70,10 +70,41 @@ fn init_tracing() {
 
 fn setup_tray(app: &AppHandle, cancel: CancellationToken) -> tauri::Result<()> {
     let toggle_pin = MenuItem::with_id(app, "toggle_pin", "Toggle Pin", true, None::<&str>)?;
+    let keep_awake = MenuItem::with_id(
+        app,
+        "toggle_keep_awake",
+        "Toggle Keep Awake",
+        true,
+        None::<&str>,
+    )?;
+    let switch_audio = MenuItem::with_id(
+        app,
+        "switch_audio",
+        "Switch Audio Output",
+        true,
+        None::<&str>,
+    )?;
     let open_settings =
         MenuItem::with_id(app, "open_settings", "Open Settings", true, None::<&str>)?;
+    let check_updates = MenuItem::with_id(
+        app,
+        "check_updates",
+        "Check for Updates",
+        true,
+        None::<&str>,
+    )?;
     let quit = MenuItem::with_id(app, "quit", "Quit Island", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&toggle_pin, &open_settings, &quit])?;
+    let menu = Menu::with_items(
+        app,
+        &[
+            &toggle_pin,
+            &keep_awake,
+            &switch_audio,
+            &open_settings,
+            &check_updates,
+            &quit,
+        ],
+    )?;
 
     let mut builder = TrayIconBuilder::with_id("island-tray")
         .menu(&menu)
@@ -83,9 +114,23 @@ fn setup_tray(app: &AppHandle, cancel: CancellationToken) -> tauri::Result<()> {
                 window::wake_webview(app_handle);
                 let _ = app_handle.emit("island://tray-action", "togglePin");
             }
+            "toggle_keep_awake" => {
+                if let Some(state) = app_handle.try_state::<AppState>() {
+                    let _ = state.scheduler.toggle_keep_awake(None);
+                }
+            }
+            "switch_audio" => {
+                if let Some(state) = app_handle.try_state::<AppState>() {
+                    state.audio.send(AudioCommand::CycleDefaultDeviceWithHud);
+                }
+            }
             "open_settings" => {
                 window::wake_webview(app_handle);
                 let _ = app_handle.emit("island://tray-action", "openSettings");
+            }
+            "check_updates" => {
+                window::wake_webview(app_handle);
+                let _ = app_handle.emit("island://tray-action", "checkUpdates");
             }
             "quit" => {
                 if let Some(state) = app_handle.try_state::<AppState>()
@@ -168,6 +213,7 @@ pub fn run() {
                 scale: initial_settings.scale,
                 preferred_monitor: initial_settings.preferred_monitor,
                 follow_active_monitor: initial_settings.follow_active_monitor,
+                auto_keep_awake_apps: initial_settings.auto_keep_awake_apps,
                 ..Default::default()
             }));
             let last_external_hwnd = Arc::new(AtomicIsize::new(0));
@@ -183,7 +229,7 @@ pub fn run() {
                 cancel.clone(),
             );
             let audio = spawn_audio_worker(app_handle.clone(), Arc::clone(&flags), cancel.clone());
-            let telemetry =
+            let (telemetry, power_wake_tx) =
                 spawn_telemetry_worker(app_handle.clone(), Arc::clone(&flags), cancel.clone());
             let scheduler = SchedulerHandle::spawn(
                 app_handle.clone(),
@@ -196,9 +242,16 @@ pub fn run() {
                 app_handle.clone(),
                 Arc::clone(&store),
                 Arc::clone(&flags),
+                power_wake_tx,
                 cancel.clone(),
             );
             spawn_all_monitors(Arc::clone(&activity), Arc::clone(&flags), cancel.clone());
+            let calendar = CalendarWatcher::spawn(
+                Arc::clone(&activity),
+                Arc::clone(&store),
+                initial_settings.calendar_ics_url,
+                cancel.clone(),
+            );
             let hotkeys = spawn_command_hotkey_listener(
                 app_handle.clone(),
                 audio.clone(),
@@ -217,6 +270,7 @@ pub fn run() {
                     Arc::clone(&overlay),
                     Arc::clone(&last_external_hwnd),
                     Arc::clone(&flags),
+                    scheduler.clone(),
                     cancel.clone(),
                 );
 
@@ -270,6 +324,7 @@ pub fn run() {
                 capture,
                 commands,
                 hotkeys,
+                calendar,
                 ai_stream_cancel,
                 ai_stream_generation,
                 telemetry,
@@ -373,6 +428,8 @@ pub fn run() {
             commands::ai::test_ai_connection,
             commands::system::check_for_updates,
             commands::system::install_app_update,
+            commands::system::export_profile_backup,
+            commands::system::import_profile_backup,
             commands::get_monitors,
             commands::quit_app,
         ]);

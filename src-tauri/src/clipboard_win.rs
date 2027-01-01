@@ -2,6 +2,7 @@
 //! zero-focus-stealing `SendInput(Ctrl+V)` paster, and 1-click Plain Text stripper.
 
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, Mutex};
 
 use island_core::IslandStore;
@@ -13,19 +14,21 @@ use crate::state::RuntimeFlags;
 /// Suppresses self-recording when the island itself writes to the clipboard for pasting.
 static IGNORE_NEXT_CLIP_EVENT: AtomicBool = AtomicBool::new(false);
 
-/// Spawns a zero-idle-CPU Win32 message-only window subscribed to `WM_CLIPBOARDUPDATE`.
+/// Spawns a zero-idle-CPU hidden Win32 window loop subscribed to `WM_CLIPBOARDUPDATE`,
+/// `WM_POWERBROADCAST` (instant charger alerts), and `WM_DEVICECHANGE` (USB volume HUDs).
 pub fn spawn_clipboard_listener(
     app: AppHandle,
     store: Arc<Mutex<IslandStore>>,
     flags: Arc<RuntimeFlags>,
+    power_wake_tx: SyncSender<()>,
     cancel: CancellationToken,
 ) {
     #[cfg(windows)]
-    win32::spawn(app, store, flags, cancel);
+    win32::spawn(app, store, flags, power_wake_tx, cancel);
 
     #[cfg(not(windows))]
     {
-        let _ = (app, store, flags, cancel);
+        let _ = (app, store, flags, power_wake_tx, cancel);
     }
 }
 
@@ -111,6 +114,7 @@ mod win32 {
     use std::mem::size_of;
     use std::path::PathBuf;
     use std::sync::atomic::Ordering;
+    use std::sync::mpsc::SyncSender;
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
@@ -118,12 +122,13 @@ mod win32 {
     use base64::engine::general_purpose::STANDARD as BASE64;
     use image::codecs::png::{CompressionType, FilterType, PngEncoder};
     use image::{ColorType, ImageEncoder as _, ImageFormat};
-    use island_core::IslandStore;
+    use island_core::{IslandStore, StatusHudEvent, decode_volume_drive_letters};
     use sha2::{Digest, Sha256};
     use tauri::{AppHandle, Emitter};
     use tokio_util::sync::CancellationToken;
     use windows::Win32::Foundation::{HANDLE, HGLOBAL, HWND, LPARAM, LRESULT, WPARAM};
     use windows::Win32::Graphics::Gdi::{BI_RGB, BITMAPINFOHEADER};
+    use windows::Win32::Storage::FileSystem::GetVolumeInformationW;
     use windows::Win32::System::DataExchange::{
         AddClipboardFormatListener, CloseClipboard, EmptyClipboard, GetClipboardData,
         IsClipboardFormatAvailable, OpenClipboard, RegisterClipboardFormatW,
@@ -137,9 +142,11 @@ mod win32 {
         VK_CONTROL, VK_V,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
-        HWND_MESSAGE, IsWindow, MSG, PostMessageW, RegisterClassW, SetForegroundWindow,
-        TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLIPBOARDUPDATE, WM_QUIT, WNDCLASSW,
+        CreateWindowExW, DBT_DEVICEARRIVAL, DBT_DEVICEREMOVECOMPLETE, DefWindowProcW,
+        DestroyWindow, DispatchMessageW, GetMessageW, IsWindow, MSG, PBT_APMPOWERSTATUSCHANGE,
+        PostMessageW, RegisterClassW, SetForegroundWindow, TranslateMessage, WM_CLIPBOARDUPDATE,
+        WM_DEVICECHANGE, WM_POWERBROADCAST, WM_QUIT, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+        WS_POPUP,
     };
     use windows::core::PCWSTR;
 
@@ -148,6 +155,41 @@ mod win32 {
     const CF_UNICODETEXT: u32 = 13;
     const CF_DIB: u32 = 8;
     const MAX_CLIP_CHARS: usize = 65_536;
+    const DBT_DEVTYP_VOLUME: u32 = 2;
+
+    #[repr(C)]
+    struct DevBroadcastHdr {
+        dbch_size: u32,
+        dbch_devicetype: u32,
+        _dbch_reserved: u32,
+    }
+
+    #[repr(C)]
+    struct DevBroadcastVolume {
+        _dbcv_size: u32,
+        _dbcv_devicetype: u32,
+        _dbcv_reserved: u32,
+        dbcv_unitmask: u32,
+        _dbcv_flags: u16,
+    }
+
+    struct BroadcastSink {
+        app: AppHandle,
+        flags: Arc<crate::state::RuntimeFlags>,
+        power_wake_tx: SyncSender<()>,
+    }
+
+    static BROADCAST_SINK: Mutex<Option<BroadcastSink>> = Mutex::new(None);
+
+    struct BroadcastSinkGuard;
+
+    impl Drop for BroadcastSinkGuard {
+        fn drop(&mut self) {
+            if let Ok(mut slot) = BROADCAST_SINK.lock() {
+                *slot = None;
+            }
+        }
+    }
 
     struct ClipboardGuard;
 
@@ -185,11 +227,12 @@ mod win32 {
         app: AppHandle,
         store: Arc<Mutex<IslandStore>>,
         flags: Arc<crate::state::RuntimeFlags>,
+        power_wake_tx: SyncSender<()>,
         cancel: CancellationToken,
     ) {
         let res = std::thread::Builder::new()
             .name("island-clipboard-win32".into())
-            .spawn(move || run_message_loop(app, store, flags, cancel));
+            .spawn(move || run_message_loop(app, store, flags, power_wake_tx, cancel));
 
         if let Err(err) = res {
             tracing::error!(error = %err, "failed to spawn clipboard listener thread");
@@ -200,8 +243,18 @@ mod win32 {
         app: AppHandle,
         store: Arc<Mutex<IslandStore>>,
         flags: Arc<crate::state::RuntimeFlags>,
+        power_wake_tx: SyncSender<()>,
         cancel: CancellationToken,
     ) {
+        if let Ok(mut slot) = BROADCAST_SINK.lock() {
+            *slot = Some(BroadcastSink {
+                app: app.clone(),
+                flags: Arc::clone(&flags),
+                power_wake_tx,
+            });
+        }
+        let _sink_guard = BroadcastSinkGuard;
+
         let class_name: Vec<u16> = "IslandClipboardSink\0".encode_utf16().collect();
         let wc = WNDCLASSW {
             lpfnWndProc: Some(clipboard_wnd_proc),
@@ -209,29 +262,32 @@ mod win32 {
             ..Default::default()
         };
 
-        // SAFETY: Registering a simple message-only window class for `WM_CLIPBOARDUPDATE`.
+        // SAFETY: Registering a hidden window class for clipboard, power, and USB broadcast events.
         unsafe {
             let _ = RegisterClassW(&wc);
         }
 
-        // SAFETY: Creating a hidden `HWND_MESSAGE` window that consumes zero visual resources.
+        // Unshown top-level `WS_POPUP` (never `ShowWindow`) receives `WM_CLIPBOARDUPDATE` AND
+        // top-level broadcast messages (`WM_POWERBROADCAST`, `WM_DEVICECHANGE`) that `HWND_MESSAGE`
+        // does not receive, while staying completely invisible with 0% idle CPU.
+        // SAFETY: Creating a 0x0 unshown top-level window owned exclusively by this thread.
         let Ok(hwnd) = (unsafe {
             CreateWindowExW(
-                WINDOW_EX_STYLE(0),
+                WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
                 PCWSTR(class_name.as_ptr()),
                 PCWSTR::null(),
-                WINDOW_STYLE(0),
+                WS_POPUP,
                 0,
                 0,
                 0,
                 0,
-                Some(HWND_MESSAGE),
+                None,
                 None,
                 None,
                 None,
             )
         }) else {
-            tracing::warn!("failed to create HWND_MESSAGE clipboard listener");
+            tracing::warn!("failed to create hidden clipboard/broadcast listener window");
             return;
         };
 
@@ -308,12 +364,95 @@ mod win32 {
         }
     }
 
+    fn read_volume_label(drive: char) -> Option<String> {
+        let root: Vec<u16> = format!("{drive}:\\\0").encode_utf16().collect();
+        let mut name_buf = [0u16; 64];
+        // SAFETY: `root` is null-terminated UTF-16 and `name_buf` is a writable stack buffer.
+        if unsafe {
+            GetVolumeInformationW(
+                PCWSTR(root.as_ptr()),
+                Some(&mut name_buf),
+                None,
+                None,
+                None,
+                None,
+            )
+        }
+        .is_err()
+        {
+            return None;
+        }
+        let end = name_buf
+            .iter()
+            .position(|&c| c == 0)
+            .unwrap_or(name_buf.len());
+        let label = String::from_utf16_lossy(&name_buf[..end]).trim().to_owned();
+        (!label.is_empty()).then_some(label)
+    }
+
     unsafe extern "system" fn clipboard_wnd_proc(
         hwnd: HWND,
         msg: u32,
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> LRESULT {
+        if msg == WM_POWERBROADCAST && wparam.0 as u32 == PBT_APMPOWERSTATUSCHANGE {
+            if let Ok(slot) = BROADCAST_SINK.lock()
+                && let Some(sink) = slot.as_ref()
+            {
+                let _ = sink.power_wake_tx.try_send(());
+            }
+            return LRESULT(1);
+        }
+
+        if msg == WM_DEVICECHANGE {
+            let ev = wparam.0 as u32;
+            let arrival = ev == DBT_DEVICEARRIVAL;
+            let removal = ev == DBT_DEVICEREMOVECOMPLETE;
+            if (arrival || removal) && lparam.0 != 0 {
+                let hdr_ptr = lparam.0 as *const DevBroadcastHdr;
+                // SAFETY: Windows supplies a valid `DEV_BROADCAST_HDR` pointer for `DBT_DEVICEARRIVAL`
+                // and `DBT_DEVICEREMOVECOMPLETE` for the synchronous duration of `WndProc`.
+                let hdr = unsafe { &*hdr_ptr };
+                if hdr.dbch_devicetype == DBT_DEVTYP_VOLUME
+                    && (hdr.dbch_size as usize) >= size_of::<DevBroadcastVolume>()
+                {
+                    let vol_ptr = lparam.0 as *const DevBroadcastVolume;
+                    // SAFETY: Verified `dbch_devicetype == DBT_DEVTYP_VOLUME` and `dbch_size >= size_of::<DevBroadcastVolume>()`.
+                    let unit_mask = unsafe { (*vol_ptr).dbcv_unitmask };
+                    let drives = decode_volume_drive_letters(unit_mask);
+                    if let Some(&first_drive) = drives.first()
+                        && let Ok(slot) = BROADCAST_SINK.lock()
+                        && let Some(sink) = slot.as_ref()
+                        && sink.flags.status_hud_enabled()
+                        && !sink.flags.is_screen_locked()
+                    {
+                        let detail = if arrival {
+                            read_volume_label(first_drive).map_or_else(
+                                || format!("{first_drive}: Drive"),
+                                |lbl| format!("{first_drive}: · {lbl}"),
+                            )
+                        } else {
+                            format!("{first_drive}: Drive")
+                        };
+                        let _ = sink.app.emit(
+                            "island://status-hud",
+                            StatusHudEvent {
+                                kind: "usb".into(),
+                                label: if arrival {
+                                    "USB Connected".into()
+                                } else {
+                                    "USB Removed".into()
+                                },
+                                detail,
+                                active: arrival,
+                            },
+                        );
+                    }
+                }
+            }
+        }
+
         // SAFETY: Standard default window procedure forwarding.
         unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
     }

@@ -200,6 +200,7 @@ pub fn update_settings(
             overlay.follow_active_monitor = saved.follow_active_monitor;
             overlay.position_dirty = true;
         }
+        overlay.auto_keep_awake_apps = saved.auto_keep_awake_apps;
     }
 
     state.hotkeys.configure(
@@ -207,6 +208,7 @@ pub fn update_settings(
         saved.quick_tool_hotkeys,
         &saved.tool_hotkeys,
     );
+    state.calendar.configure(saved.calendar_ics_url.clone());
 
     if prev_launch_at_login != saved.launch_at_login
         && let Err(err) = startup::set_launch_at_login(saved.launch_at_login)
@@ -285,6 +287,7 @@ pub fn set_island_visibility(
         if let Ok(store) = state.store.try_lock() {
             store.shrink_memory();
         }
+        state.commands.evict_cache();
         trim_process_working_set();
     }
 }

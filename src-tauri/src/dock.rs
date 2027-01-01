@@ -63,6 +63,32 @@ pub fn pick_app_file() -> Option<(String, String)> {
     }
 }
 
+/// Opens a native Windows Save dialog for exporting a JSON profile backup.
+#[must_use]
+pub fn pick_save_json_file() -> Option<String> {
+    #[cfg(windows)]
+    {
+        win32::save_json_picker()
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
+/// Opens a native Windows Open dialog for importing a JSON profile backup.
+#[must_use]
+pub fn pick_open_json_file() -> Option<String> {
+    #[cfg(windows)]
+    {
+        win32::open_json_picker()
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
 /// Launches a pinned application path cleanly without blocking the UI thread.
 pub fn launch_app(path: &str) -> Result<(), String> {
     let trimmed = validate_local_launch_path(path)?;
@@ -107,7 +133,8 @@ mod win32 {
         DeleteObject, GetDIBits, GetObjectW, HGDIOBJ,
     };
     use windows::Win32::UI::Controls::Dialogs::{
-        GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST, OPENFILENAMEW,
+        GetOpenFileNameW, GetSaveFileNameW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR,
+        OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST, OPENFILENAMEW,
     };
     use windows::Win32::UI::Shell::{
         SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON, SHGetFileInfoW, ShellExecuteW,
@@ -286,6 +313,74 @@ mod win32 {
             .unwrap_or("App")
             .to_owned();
         Some((name, full_path))
+    }
+
+    pub fn save_json_picker() -> Option<String> {
+        let mut file_buf = vec![0u16; 1024];
+        let default_name: Vec<u16> = "windows-dynamic-island-backup.json\0"
+            .encode_utf16()
+            .collect();
+        file_buf[..default_name.len()].copy_from_slice(&default_name);
+        let filter: Vec<u16> = "JSON Backup (*.json)\0*.json\0All Files (*.*)\0*.*\0\0"
+            .encode_utf16()
+            .collect();
+        let def_ext: Vec<u16> = "json\0".encode_utf16().collect();
+        let title: Vec<u16> = "Export Windows Dynamic Island Backup\0"
+            .encode_utf16()
+            .collect();
+
+        let mut ofn = OPENFILENAMEW {
+            lStructSize: size_of::<OPENFILENAMEW>() as u32,
+            lpstrFilter: PCWSTR(filter.as_ptr()),
+            lpstrFile: PWSTR(file_buf.as_mut_ptr()),
+            nMaxFile: file_buf.len() as u32,
+            lpstrTitle: PCWSTR(title.as_ptr()),
+            lpstrDefExt: PCWSTR(def_ext.as_ptr()),
+            Flags: OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR,
+            ..Default::default()
+        };
+
+        // SAFETY: `ofn` points to live UTF-16 buffers with valid sizes.
+        let ok = unsafe { GetSaveFileNameW(&mut ofn) }.as_bool();
+        if !ok {
+            return None;
+        }
+        let end = file_buf
+            .iter()
+            .position(|&c| c == 0)
+            .unwrap_or(file_buf.len());
+        Some(String::from_utf16_lossy(&file_buf[..end]))
+    }
+
+    pub fn open_json_picker() -> Option<String> {
+        let mut file_buf = vec![0u16; 1024];
+        let filter: Vec<u16> = "JSON Backup (*.json)\0*.json\0All Files (*.*)\0*.*\0\0"
+            .encode_utf16()
+            .collect();
+        let title: Vec<u16> = "Import Windows Dynamic Island Backup\0"
+            .encode_utf16()
+            .collect();
+
+        let mut ofn = OPENFILENAMEW {
+            lStructSize: size_of::<OPENFILENAMEW>() as u32,
+            lpstrFilter: PCWSTR(filter.as_ptr()),
+            lpstrFile: PWSTR(file_buf.as_mut_ptr()),
+            nMaxFile: file_buf.len() as u32,
+            lpstrTitle: PCWSTR(title.as_ptr()),
+            Flags: OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR,
+            ..Default::default()
+        };
+
+        // SAFETY: `ofn` points to live UTF-16 buffers with valid sizes.
+        let ok = unsafe { GetOpenFileNameW(&mut ofn) }.as_bool();
+        if !ok {
+            return None;
+        }
+        let end = file_buf
+            .iter()
+            .position(|&c| c == 0)
+            .unwrap_or(file_buf.len());
+        Some(String::from_utf16_lossy(&file_buf[..end]))
     }
 
     pub fn shell_launch(path: &str) -> Result<(), String> {

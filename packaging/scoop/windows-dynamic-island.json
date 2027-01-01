@@ -1,0 +1,32 @@
+{
+    "version": "1.6.0",
+    "description": "Native, zero-Electron Dynamic Island desktop hub for Windows 10 & 11 built in Rust and Tauri v2",
+    "homepage": "https://thimira20011.github.io/windows-dynamic-island/",
+    "license": "MIT",
+    "architecture": {
+        "64bit": {
+            "url": "https://github.com/thimira20011/windows-dynamic-island/releases/download/v1.6.0/windows-dynamic-island-v1.6.0-windows-x64.exe#/windows-dynamic-island.exe",
+            "hash": "PENDING_RELEASE_SHA256"
+        }
+    },
+    "bin": "windows-dynamic-island.exe",
+    "shortcuts": [
+        [
+            "windows-dynamic-island.exe",
+            "Windows Dynamic Island"
+        ]
+    ],
+    "checkver": {
+        "github": "https://github.com/thimira20011/windows-dynamic-island"
+    },
+    "autoupdate": {
+        "architecture": {
+            "64bit": {
+                "url": "https://github.com/thimira20011/windows-dynamic-island/releases/download/v$version/windows-dynamic-island-v$version-windows-x64.exe#/windows-dynamic-island.exe",
+                "hash": {
+                    "url": "$baseurl/SHA256SUMS.txt"
+                }
+            }
+        }
+    }
+}

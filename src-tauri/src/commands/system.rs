@@ -1,16 +1,17 @@
 //! Quick Toggles, Weather, Command Bar, URL/Clipboard utilities, and Auto-Updater IPC commands.
 
 use island_core::{
-    CalcResult, KeepAwakeSnapshot, UpdateInfo, WeatherLocation, WeatherSnapshot,
-    check_latest_release, evaluate_command_calc, fetch_open_meteo_weather, geolocate_city_by_ip,
-    search_weather_cities,
+    BackupPinnedApp, CalcResult, IslandSettings, KeepAwakeSnapshot, PinnedApp, ProfileBackup,
+    UpdateInfo, WeatherLocation, WeatherSnapshot, check_latest_release, evaluate_command_calc,
+    fetch_open_meteo_weather, geolocate_city_by_ip, search_weather_cities,
 };
+use serde::Serialize;
 use tauri::{AppHandle, Emitter, State};
 
 use crate::command_bar::CommandAppEntry;
 use crate::state::AppState;
 use crate::toggles::QuickTogglesState;
-use crate::{clipboard_win, command_bar, toggles, updater_win};
+use crate::{clipboard_win, command_bar, dock, startup, toggles, updater_win};
 
 const WEATHER_CACHE_KEY: &str = "weather_cache";
 const WEATHER_LOCATION_KEY: &str = "weather_location";
@@ -296,4 +297,141 @@ pub async fn install_app_update(
         &cancel,
     )
     .await
+}
+
+/// Exports non-sensitive settings and pinned dock apps to a user-selected JSON backup file
+/// (strictly excluding DPAPI AI keys, clipboard history, and notes).
+#[tauri::command]
+pub async fn export_profile_backup(state: State<'_, AppState>) -> Result<Option<String>, String> {
+    let Some(target_path) = tokio::task::spawn_blocking(dock::pick_save_json_file)
+        .await
+        .map_err(|e| format!("save dialog failed: {e}"))?
+    else {
+        return Ok(None);
+    };
+
+    let json = {
+        let store = state
+            .store
+            .lock()
+            .map_err(|_| "store lock poisoned".to_owned())?;
+        let settings = store.load_settings().map_err(|e| e.to_string())?;
+        let pinned_apps = store
+            .list_pinned_apps()
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .map(|a| BackupPinnedApp {
+                name: a.name,
+                target_path: a.target_path,
+            })
+            .collect();
+        let backup = ProfileBackup {
+            version: ProfileBackup::CURRENT_VERSION,
+            settings,
+            pinned_apps,
+        };
+        backup.to_json_pretty().map_err(|e| e.to_string())?
+    };
+
+    let write_path = target_path.clone();
+    tokio::task::spawn_blocking(move || std::fs::write(&write_path, json))
+        .await
+        .map_err(|e| format!("export write task failed: {e}"))?
+        .map_err(|e| format!("unable to write backup file: {e}"))?;
+
+    Ok(Some(target_path))
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportBackupResult {
+    pub settings: IslandSettings,
+    pub pinned_apps: Vec<PinnedApp>,
+}
+
+/// Imports and validates a JSON settings & dock profile backup from disk.
+#[tauri::command]
+pub async fn import_profile_backup(
+    state: State<'_, AppState>,
+    app: AppHandle,
+) -> Result<Option<ImportBackupResult>, String> {
+    let Some(src_path) = tokio::task::spawn_blocking(dock::pick_open_json_file)
+        .await
+        .map_err(|e| format!("open dialog failed: {e}"))?
+    else {
+        return Ok(None);
+    };
+
+    let raw = tokio::task::spawn_blocking(move || {
+        let meta = std::fs::metadata(&src_path).map_err(|e| format!("unable to read file: {e}"))?;
+        if meta.len() > ProfileBackup::MAX_JSON_BYTES as u64 {
+            return Err("Backup file exceeds 512 KB size limit".to_owned());
+        }
+        std::fs::read_to_string(&src_path).map_err(|e| format!("unable to read backup: {e}"))
+    })
+    .await
+    .map_err(|e| format!("import read task failed: {e}"))??;
+
+    let parsed = ProfileBackup::from_json(&raw)?;
+
+    // Resolve icons for existing local pinned apps off the lock before touching SQLite.
+    let apps_to_add: Vec<(String, String, Option<String>)> =
+        tokio::task::spawn_blocking(move || {
+            parsed
+                .pinned_apps
+                .into_iter()
+                .filter(|a| std::path::Path::new(&a.target_path).is_file())
+                .map(|a| {
+                    let icon = dock::extract_icon_data_url(&a.target_path);
+                    (a.name, a.target_path, icon)
+                })
+                .collect()
+        })
+        .await
+        .map_err(|e| format!("icon resolution task failed: {e}"))?;
+
+    let (prev_launch, saved, pinned_apps) = {
+        let store = state
+            .store
+            .lock()
+            .map_err(|_| "store lock poisoned".to_owned())?;
+        let prev = store.load_settings().unwrap_or_default();
+        let saved = store
+            .save_settings(&parsed.settings)
+            .map_err(|e| e.to_string())?;
+        for (name, path, icon) in &apps_to_add {
+            let _ = store.add_pinned_app(name, path, icon.as_deref());
+        }
+        let pinned_apps = store.list_pinned_apps().unwrap_or_default();
+        (prev.launch_at_login, saved, pinned_apps)
+    };
+
+    state.flags.sync_from_settings(&saved);
+    if let Ok(mut overlay) = state.overlay.lock() {
+        overlay.auto_hide_fullscreen = saved.auto_hide_fullscreen;
+        overlay.tab_bar_protection = saved.tab_bar_protection;
+        overlay.scale = saved.scale;
+        overlay.anchor = saved.anchor;
+        overlay
+            .preferred_monitor
+            .clone_from(&saved.preferred_monitor);
+        overlay.follow_active_monitor = saved.follow_active_monitor;
+        overlay.auto_keep_awake_apps = saved.auto_keep_awake_apps;
+        overlay.position_dirty = true;
+    }
+    state.hotkeys.configure(
+        &saved.command_shortcut,
+        saved.quick_tool_hotkeys,
+        &saved.tool_hotkeys,
+    );
+    state.calendar.configure(saved.calendar_ics_url.clone());
+    if prev_launch != saved.launch_at_login {
+        let _ = startup::set_launch_at_login(saved.launch_at_login);
+    }
+
+    let _ = app.emit("island://settings-update", &saved);
+    Ok(Some(ImportBackupResult {
+        settings: saved,
+        pinned_apps,
+    }))
 }
