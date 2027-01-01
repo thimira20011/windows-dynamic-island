@@ -287,15 +287,28 @@ fn extract_meeting_url(text: &str) -> Option<String> {
     for token in text.split(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '"' | '\'')) {
         let candidate = token.trim_end_matches(['.', ',', ';', ')', ']']);
         let lower = candidate.to_ascii_lowercase();
-        if !lower.starts_with("https://") || candidate.len() > 512 {
+        let Some(rest) = lower.strip_prefix("https://") else {
+            continue;
+        };
+        if candidate.len() > 512 {
             continue;
         }
-        let is_meeting_host = lower.starts_with("https://meet.google.com/")
-            || lower.contains(".zoom.us/j/")
-            || lower.starts_with("https://zoom.us/j/")
-            || lower.starts_with("https://teams.microsoft.com/l/meetup-join/")
-            || lower.starts_with("https://teams.live.com/meet/")
-            || lower.contains(".webex.com/");
+        let Some((host, path)) = rest.split_once('/') else {
+            continue;
+        };
+        if host.is_empty()
+            || !host
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.')
+        {
+            continue;
+        }
+        let is_meeting_host = host == "meet.google.com"
+            || ((host == "zoom.us" || host.ends_with(".zoom.us")) && path.starts_with("j/"))
+            || (host == "teams.microsoft.com" && path.starts_with("l/meetup-join/"))
+            || (host == "teams.live.com" && path.starts_with("meet/"))
+            || host == "webex.com"
+            || host.ends_with(".webex.com");
         if is_meeting_host {
             return Some(candidate.to_owned());
         }
@@ -320,22 +333,23 @@ mod tests {
 
     #[test]
     fn parses_folded_ics_vevent_and_selects_upcoming_meeting() {
-        let sample = "\
-BEGIN:VCALENDAR\r\n\
-BEGIN:VEVENT\r\n\
-SUMMARY:Weekly Design\\, Sync\r\n\
-DTSTART:20270101T100000Z\r\n\
-DTEND:20270101T103000Z\r\n\
-DESCRIPTION:Join at https://meet.google.com/abc-\r\n\
- defg-hij for review.\r\n\
-END:VEVENT\r\n\
-BEGIN:VEVENT\r\n\
-SUMMARY:Cancelled Event\r\n\
-STATUS:CANCELLED\r\n\
-DTSTART:20270101T095500Z\r\n\
-DTEND:20270101T101000Z\r\n\
-END:VEVENT\r\n\
-END:VCALENDAR\r\n";
+        let sample = concat!(
+            "BEGIN:VCALENDAR\r\n",
+            "BEGIN:VEVENT\r\n",
+            "SUMMARY:Weekly Design\\, Sync\r\n",
+            "DTSTART:20270101T100000Z\r\n",
+            "DTEND:20270101T103000Z\r\n",
+            "DESCRIPTION:Join at https://meet.google.com/abc-\r\n",
+            " defg-hij for review.\r\n",
+            "END:VEVENT\r\n",
+            "BEGIN:VEVENT\r\n",
+            "SUMMARY:Cancelled Event\r\n",
+            "STATUS:CANCELLED\r\n",
+            "DTSTART:20270101T095500Z\r\n",
+            "DTEND:20270101T101000Z\r\n",
+            "END:VEVENT\r\n",
+            "END:VCALENDAR\r\n",
+        );
 
         let events = parse_ics_events(sample);
         assert_eq!(events.len(), 1);
@@ -362,5 +376,11 @@ END:VCALENDAR\r\n";
 
         let after_end = next_upcoming_meeting(&events, events[0].end_ts + 1);
         assert_eq!(after_end, None);
+
+        assert_eq!(extract_meeting_url("https://evil.com/.zoom.us/j/123"), None);
+        assert_eq!(
+            extract_meeting_url("Join https://us05web.zoom.us/j/123456789."),
+            Some("https://us05web.zoom.us/j/123456789".into())
+        );
     }
 }
