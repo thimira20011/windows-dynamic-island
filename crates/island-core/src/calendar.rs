@@ -167,10 +167,8 @@ pub fn parse_ics_events(raw: &str) -> Vec<CalendarEvent> {
             "STATUS" if value.eq_ignore_ascii_case("CANCELLED") => cancelled = true,
             "DTSTART" => start_ts = parse_ics_timestamp(value_raw.trim()),
             "DTEND" => end_ts = parse_ics_timestamp(value_raw.trim()),
-            "URL" | "LOCATION" | "DESCRIPTION" | "X-GOOGLE-CONFERENCE" => {
-                if join_url.is_none() {
-                    join_url = extract_meeting_url(&value);
-                }
+            "URL" | "LOCATION" | "DESCRIPTION" | "X-GOOGLE-CONFERENCE" if join_url.is_none() => {
+                join_url = extract_meeting_url(&value);
             }
             _ => {}
         }
@@ -287,7 +285,7 @@ fn parse_ics_timestamp(raw: &str) -> Option<i64> {
 
 fn extract_meeting_url(text: &str) -> Option<String> {
     for token in text.split(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '"' | '\'')) {
-        let candidate = token.trim_end_matches(|c: char| matches!(c, '.' | ',' | ';' | ')' | ']'));
+        let candidate = token.trim_end_matches(['.', ',', ';', ')', ']']);
         let lower = candidate.to_ascii_lowercase();
         if !lower.starts_with("https://") || candidate.len() > 512 {
             continue;
