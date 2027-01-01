@@ -59,7 +59,7 @@ pub async fn fetch_ics_events(url: &str) -> Result<Vec<CalendarEvent>> {
         IslandError::InvalidInput("Calendar ICS URL must start with https://".into())
     })?;
 
-    let resp = shared_http_client()
+    let resp = shared_http_client()?
         .get(&clean)
         .send()
         .await
@@ -134,6 +134,7 @@ pub fn parse_ics_events(raw: &str) -> Vec<CalendarEvent> {
             {
                 let end = end_ts.filter(|&e| e > start).unwrap_or(start + 1800);
                 let title = summary
+                    .take()
                     .filter(|s| !s.is_empty())
                     .unwrap_or_else(|| "Calendar Event".to_owned());
                 events.push(CalendarEvent {
@@ -207,7 +208,7 @@ pub fn next_upcoming_meeting(events: &[CalendarEvent], now_ts: i64) -> Option<Up
 
         let diff_secs = ev.start_ts - now_ts;
         if diff_secs <= 60 * 60 {
-            let mins = diff_secs.div_ceil(60);
+            let mins = (diff_secs as u64).div_ceil(60) as i64;
             let candidate = UpcomingMeeting {
                 title: ev.title.clone(),
                 starts_in_mins: mins.max(1),
