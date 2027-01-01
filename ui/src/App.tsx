@@ -725,21 +725,31 @@ export function App() {
       window.clearTimeout(leaveTimerRef.current);
       leaveTimerRef.current = null;
     }
-    if (pinned || hovered || shelfDragHover) {
+    if (pinned || shelfDragHover) {
       setExpanded(true);
       setRenderExpandedLayer(true);
       setQuickMenuOpen(false);
+    } else if (quickMenuOpen) {
+      if (!hovered) {
+        leaveTimerRef.current = window.setTimeout(() => {
+          setQuickMenuOpen(false);
+          setExpanded(false);
+          setTypingFocus(false);
+        }, HOVER_LEAVE_GRACE_MS);
+      }
+    } else if (hovered) {
+      setExpanded(true);
+      setRenderExpandedLayer(true);
     } else {
       leaveTimerRef.current = window.setTimeout(() => {
         setExpanded(false);
-        setQuickMenuOpen(false);
         setTypingFocus(false);
       }, HOVER_LEAVE_GRACE_MS);
     }
     return () => {
       if (leaveTimerRef.current !== null) window.clearTimeout(leaveTimerRef.current);
     };
-  }, [hovered, pinned, shelfDragHover]);
+  }, [hovered, pinned, shelfDragHover, quickMenuOpen]);
 
   const hasHighPriorityActivity =
     volumeHud !== null ||
@@ -831,23 +841,25 @@ export function App() {
   // and keeping `y = 0` active above detached floating pills so top-edge wake has zero dead zone).
   useEffect(() => {
     const totalW = Math.round(targetBodyW + targetShoulder * 2);
+    const showQuickMenu = !expanded && !isTucked && quickMenuOpen;
+    const hitW = Math.max(totalW, showQuickMenu ? 304 : totalW);
     const x =
       settings.anchor === "left"
         ? ANCHOR_EDGE_INSET
         : settings.anchor === "right"
-          ? Math.max(0, CANVAS_WIDTH - totalW - ANCHOR_EDGE_INSET)
-          : (CANVAS_WIDTH - totalW) * 0.5;
+          ? Math.max(0, CANVAS_WIDTH - hitW - ANCHOR_EDGE_INSET)
+          : (CANVAS_WIDTH - hitW) * 0.5;
     const bodyHitH = isTabDodged
       ? DODGE_H
       : Math.max(
           isStealthCollapsed ? 22 : Math.round(targetBodyH),
           Math.round(targetBodyH) + waveH
         );
-    const quickMenuExtraH = !expanded && !isTucked && quickMenuOpen ? 46 : 0;
+    const quickMenuExtraH = showQuickMenu ? 48 : 0;
     setHitRegion({
       x,
       y: 0,
-      width: Math.max(totalW, quickMenuOpen && !expanded ? 286 : totalW),
+      width: hitW,
       height: bodyHitH + topOffset + quickMenuExtraH,
     });
   }, [

@@ -27,7 +27,7 @@ $portableName = "windows-dynamic-island-$Tag-windows-x64.exe"
 $setupName = "windows-dynamic-island-$Tag-x64-setup.exe"
 $msiName = "windows-dynamic-island-$Tag-x64.msi"
 
-if (-not $hashes.ContainsKey($portableName) -or -not $hashes.ContainsKey($setupName)) {
+if (-not $hashes.ContainsKey($portableName) -or -not $hashes.ContainsKey($setupName) -or -not $hashes.ContainsKey($msiName)) {
     throw "SHA256SUMS.txt for $Tag is missing expected installer/portable hashes."
 }
 
