@@ -11,9 +11,13 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use island_core::{Activity, ActivityKey, ActivityQueue, AgentEvent, parse_agent_jsonl_line};
+use island_core::{
+    Activity, ActivityKey, ActivityQueue, AgentEvent, CalendarEvent, IslandStore, fetch_ics_events,
+    next_upcoming_meeting, parse_agent_jsonl_line,
+};
 use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher};
 use tauri::{AppHandle, Emitter};
+use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
 use crate::state::RuntimeFlags;
@@ -97,6 +101,120 @@ pub fn active_vpn_name() -> Option<String> {
     #[cfg(not(windows))]
     {
         None
+    }
+}
+
+/// Zero-thread async controller for optional read-only `.ics` calendar meeting countdowns.
+/// Parks indefinitely with 0 network calls and 0 cached events whenever `calendar_ics_url` is `None`.
+#[derive(Debug, Clone)]
+pub struct CalendarWatcher {
+    url: Arc<Mutex<Option<String>>>,
+    notify: Arc<Notify>,
+}
+
+const CALENDAR_CACHE_KEY: &str = "calendar_events_cache";
+
+impl CalendarWatcher {
+    pub fn spawn(
+        hub: Arc<ActivityHub>,
+        store: Arc<Mutex<IslandStore>>,
+        initial_url: Option<String>,
+        cancel: CancellationToken,
+    ) -> Self {
+        let url = Arc::new(Mutex::new(initial_url));
+        let notify = Arc::new(Notify::new());
+        let watcher = Self {
+            url: Arc::clone(&url),
+            notify: Arc::clone(&notify),
+        };
+
+        tauri::async_runtime::spawn(async move {
+            let mut cached_url: Option<String> = None;
+            let mut events: Vec<CalendarEvent> = Vec::new();
+            let mut last_fetch: Option<Instant> = None;
+
+            loop {
+                let desired_url = url.lock().ok().and_then(|g| g.clone());
+                let Some(active_url) = desired_url else {
+                    if !events.is_empty() || cached_url.is_some() {
+                        events.clear();
+                        events.shrink_to_fit();
+                        cached_url = None;
+                        last_fetch = None;
+                        hub.remove(ActivityKey::Meeting);
+                    }
+                    tokio::select! {
+                        () = cancel.cancelled() => break,
+                        () = notify.notified() => continue,
+                    }
+                };
+                let url_changed = cached_url.as_deref() != Some(active_url.as_str());
+                if url_changed {
+                    cached_url = Some(active_url.clone());
+                    last_fetch = None;
+                    events = store
+                        .lock()
+                        .ok()
+                        .and_then(|s| s.get_kv_raw(CALENDAR_CACHE_KEY).ok().flatten())
+                        .and_then(|(json, _)| {
+                            serde_json::from_str::<Vec<CalendarEvent>>(&json).ok()
+                        })
+                        .unwrap_or_default();
+                }
+
+                let needs_fetch =
+                    last_fetch.is_none_or(|ts| ts.elapsed() >= Duration::from_secs(15 * 60));
+                if needs_fetch {
+                    match fetch_ics_events(&active_url).await {
+                        Ok(fetched) => {
+                            if let Ok(json) = serde_json::to_string(&fetched)
+                                && let Ok(guard) = store.lock()
+                            {
+                                let _ = guard.set_kv_raw(CALENDAR_CACHE_KEY, &json);
+                            }
+                            events = fetched;
+                        }
+                        Err(err) => {
+                            tracing::debug!(error = %err, "calendar ICS refresh skipped");
+                        }
+                    }
+                    last_fetch = Some(Instant::now());
+                }
+
+                let now_ts = chrono::Utc::now().timestamp();
+                if let Some(meeting) = next_upcoming_meeting(&events, now_ts) {
+                    hub.upsert(
+                        ActivityKey::Meeting,
+                        Activity::Meeting {
+                            title: meeting.title,
+                            starts_in_mins: meeting.starts_in_mins,
+                            in_progress: meeting.in_progress,
+                            join_url: meeting.join_url,
+                        },
+                    );
+                } else {
+                    hub.remove(ActivityKey::Meeting);
+                }
+
+                tokio::select! {
+                    () = cancel.cancelled() => break,
+                    () = notify.notified() => {},
+                    () = tokio::time::sleep(Duration::from_secs(60)) => {},
+                }
+            }
+        });
+
+        watcher
+    }
+
+    pub fn configure(&self, next_url: Option<String>) {
+        if let Ok(mut guard) = self.url.lock() {
+            if *guard == next_url {
+                return;
+            }
+            *guard = next_url;
+        }
+        self.notify.notify_one();
     }
 }
 

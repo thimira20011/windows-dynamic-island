@@ -1,3 +1,4 @@
+import { Coffee, Headphones, Mic, MicOff, Pin, Settings } from "lucide-react";
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CompactPill } from "./components/CompactPill";
 import { HeaderNav } from "./components/HeaderNav";
@@ -19,9 +20,11 @@ import {
   deleteNoteFolder,
   deleteReminder,
   dismissTimerAlert,
+  exportProfileBackup,
   getBootstrapState,
   getCachedWeather,
   getSyncedLyrics,
+  importProfileBackup,
   installAppUpdate,
   isTauriRuntime,
   launchPinnedApp,
@@ -205,6 +208,7 @@ const EMPTY_KEEP_AWAKE: KeepAwakeSnapshot = {
   durationMins: null,
   endsAtMs: null,
   remainingSecs: null,
+  autoApp: null,
 };
 
 /** Plays a soft two-tone Web Audio sine chime (zero audio asset files, zero idle overhead). */
@@ -327,6 +331,7 @@ export function App() {
   const [renderExpandedLayer, setRenderExpandedLayer] = useState(false);
   const [fullscreenHidden, setFullscreenHidden] = useState(false);
   const [pinned, setPinned] = useState(false);
+  const [quickMenuOpen, setQuickMenuOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<TabId>("home");
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -482,14 +487,19 @@ export function App() {
       onActivityUpdate: (nextActivity) => setActivity(nextActivity),
       onTelemetryUpdate: (nextTelemetry) => {
         setTelemetry(nextTelemetry);
-        // Update ring-buffer refs cheaply on every sample; sync to React state only while Home graph is visible.
-        const nextDown = [...netDownRef.current.slice(-23), nextTelemetry.netDownBps];
-        const nextUp = [...netUpRef.current.slice(-23), nextTelemetry.netUpBps];
-        netDownRef.current = nextDown;
-        netUpRef.current = nextUp;
+        // Mutate fixed 24-slot buffers in place (0 GC allocations while collapsed) and only
+        // snapshot to React state when the Home oscilloscope is actually visible.
+        const downBuf = netDownRef.current;
+        const upBuf = netUpRef.current;
+        for (let i = 0; i < 23; i++) {
+          downBuf[i] = downBuf[i + 1];
+          upBuf[i] = upBuf[i + 1];
+        }
+        downBuf[23] = nextTelemetry.netDownBps;
+        upBuf[23] = nextTelemetry.netUpBps;
         if (expandedRef.current && activeTabRef.current === "home") {
-          setNetDownHistory(nextDown);
-          setNetUpHistory(nextUp);
+          setNetDownHistory([...downBuf]);
+          setNetUpHistory([...upBuf]);
         }
       },
       onClipboardUpdate: (item) => {
@@ -510,6 +520,26 @@ export function App() {
         } else if (action === "openSettings") {
           setPinned(true);
           setActiveTab("settings");
+        } else if (action === "checkUpdates") {
+          setPinned(true);
+          setActiveTab("settings");
+          setCheckingUpdate(true);
+          setUpdateError(null);
+          void checkForUpdates()
+            .then((info) => {
+              setUpdateInfo(info);
+              showNotice(
+                info.updateAvailable
+                  ? `Update v${info.latestVersion} available!`
+                  : `Up to date (v${info.currentVersion})`
+              );
+            })
+            .catch((err) => {
+              const msg = err instanceof Error ? err.message : String(err);
+              setUpdateError(msg);
+              showNotice(msg);
+            })
+            .finally(() => setCheckingUpdate(false));
         }
       },
       onMediaNotice: (msg) => showNotice(msg),
@@ -613,28 +643,33 @@ export function App() {
     };
   }, [expanded, activeTab]);
 
-  // Engage WebView2 LOW memory target after 15s collapsed even in normal/Dim modes.
+  // Engage WebView2 LOW memory target + working-set trim 6s after collapsing.
   useEffect(() => {
     if (expanded || fullscreenHidden) {
       setCollapsedIdleLowMem(false);
       return;
     }
-    const id = window.setTimeout(() => setCollapsedIdleLowMem(true), 15_000);
+    const id = window.setTimeout(() => setCollapsedIdleLowMem(true), 6_000);
     return () => window.clearTimeout(id);
   }, [expanded, fullscreenHidden]);
 
   // Flush buffered network sparkline history immediately whenever Home tab becomes visible.
   useEffect(() => {
     if (expanded && activeTab === "home") {
-      setNetDownHistory(netDownRef.current);
-      setNetUpHistory(netUpRef.current);
+      setNetDownHistory([...netDownRef.current]);
+      setNetUpHistory([...netUpRef.current]);
     }
   }, [expanded, activeTab]);
 
   // Fetch synced lyrics once per track identity (cached permanently in SQLite).
   useEffect(() => {
-    if (!settings.syncedLyricsEnabled || !media.title || media.status === "none") {
-      setLyrics([]);
+    if (
+      !settings.syncedLyricsEnabled ||
+      !media.title ||
+      media.status === "none" ||
+      media.status === "stopped"
+    ) {
+      setLyrics((prev) => (prev.length > 0 ? [] : prev));
       return;
     }
     let active = true;
@@ -693,9 +728,11 @@ export function App() {
     if (pinned || hovered || shelfDragHover) {
       setExpanded(true);
       setRenderExpandedLayer(true);
+      setQuickMenuOpen(false);
     } else {
       leaveTimerRef.current = window.setTimeout(() => {
         setExpanded(false);
+        setQuickMenuOpen(false);
         setTypingFocus(false);
       }, HOVER_LEAVE_GRACE_MS);
     }
@@ -713,6 +750,7 @@ export function App() {
     activity.kind === "screenRecording" ||
     activity.kind === "timerRunning" ||
     activity.kind === "timerAlert" ||
+    (activity.kind === "meeting" && (activity.inProgress || activity.startsInMins <= 5)) ||
     media.status === "playing";
 
   const { isStealthCollapsed, isOledDimmed, pixelShift } = useOledCare(
@@ -737,6 +775,7 @@ export function App() {
       if (e.key === "Escape") {
         setPinned(false);
         setHovered(false);
+        setQuickMenuOpen(false);
         setTypingFocus(false);
       }
     };
@@ -804,11 +843,12 @@ export function App() {
           isStealthCollapsed ? 22 : Math.round(targetBodyH),
           Math.round(targetBodyH) + waveH
         );
+    const quickMenuExtraH = !expanded && !isTucked && quickMenuOpen ? 46 : 0;
     setHitRegion({
       x,
       y: 0,
-      width: totalW,
-      height: bodyHitH + topOffset,
+      width: Math.max(totalW, quickMenuOpen && !expanded ? 286 : totalW),
+      height: bodyHitH + topOffset + quickMenuExtraH,
     });
   }, [
     targetBodyW,
@@ -819,6 +859,9 @@ export function App() {
     settings.anchor,
     isStealthCollapsed,
     isTabDodged,
+    expanded,
+    isTucked,
+    quickMenuOpen,
   ]);
 
   const handleCollapsedSettled = useCallback(() => {
@@ -1129,6 +1172,32 @@ export function App() {
     void openExternalUrl(url).catch((err) => showNotice(String(err)));
   }, [updateInfo, showNotice]);
 
+  const handleOpenMeetingUrl = useCallback(
+    (url: string) => {
+      void openExternalUrl(url).catch((err) => showNotice(String(err)));
+    },
+    [showNotice]
+  );
+
+  const handleExportBackup = useCallback(() => {
+    void exportProfileBackup()
+      .then((path) => {
+        if (path) showNotice("Settings backup exported");
+      })
+      .catch((err) => showNotice(err instanceof Error ? err.message : String(err)));
+  }, [showNotice]);
+
+  const handleImportBackup = useCallback(() => {
+    void importProfileBackup()
+      .then((res) => {
+        if (!res) return;
+        setSettings(res.settings);
+        setPinnedApps(res.pinnedApps);
+        showNotice("Settings backup restored");
+      })
+      .catch((err) => showNotice(err instanceof Error ? err.message : String(err)));
+  }, [showNotice]);
+
   const browserDevProps = isTauriRuntime()
     ? {}
     : {
@@ -1282,7 +1351,15 @@ export function App() {
             ) : (
               <div
                 ref={compactWheelRef}
-                onClick={() => setPinned(true)}
+                onClick={() => {
+                  setQuickMenuOpen(false);
+                  setPinned(true);
+                }}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setQuickMenuOpen((prev) => !prev);
+                }}
                 onMouseDown={(e) => {
                   if (e.button === 1) {
                     e.preventDefault();
@@ -1326,6 +1403,7 @@ export function App() {
                   pixelShift={pixelShift}
                   onStopRecording={handleStopRecording}
                   onTogglePlayPause={handleTogglePlayPause}
+                  onOpenMeetingUrl={handleOpenMeetingUrl}
                 />
               </div>
             )}
@@ -1684,7 +1762,11 @@ export function App() {
                       <TogglesTab
                         audio={audio}
                         keepAwake={keepAwake}
+                        autoKeepAwakeApps={settings.autoKeepAwakeApps}
                         onSetKeepAwake={handleSetKeepAwake}
+                        onToggleAutoKeepAwake={(enabled) =>
+                          handleSettingsChange({ ...settings, autoKeepAwakeApps: enabled })
+                        }
                         onToggleMicMute={handleToggleMicMute}
                         onNotice={showNotice}
                       />
@@ -1701,6 +1783,8 @@ export function App() {
                         onCheckUpdate={handleCheckUpdate}
                         onInstallUpdate={handleInstallUpdate}
                         onOpenRelease={handleOpenRelease}
+                        onExportBackup={handleExportBackup}
+                        onImportBackup={handleImportBackup}
                         onQuit={quitApp}
                       />
                     )}
@@ -1739,6 +1823,93 @@ export function App() {
             </div>
           )}
         </div>
+
+        {/* Compact Pill Right-Click Quick Action Bar (0 idle DOM when closed) */}
+        {!expanded && !isTucked && quickMenuOpen && (
+          <div
+            role="menu"
+            aria-label="Quick island actions"
+            className="tab-enter relative z-20 mt-1.5 flex items-center gap-1 rounded-full px-1.5 py-1 shadow-xl"
+            style={{
+              backgroundColor: "var(--island-popover)",
+              border: "1px solid var(--island-hairline)",
+            }}
+          >
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                handleToggleKeepAwake();
+                setQuickMenuOpen(false);
+              }}
+              className="island-focus-ring inline-flex cursor-pointer items-center gap-1 rounded-full px-2 py-1 text-[10.5px] font-semibold transition-colors hover:bg-[var(--island-surface-hover)]"
+              style={{
+                color: keepAwake.active ? "var(--island-warn)" : "var(--island-text-primary)",
+              }}
+              title="Toggle Keep Awake"
+            >
+              <Coffee className="h-3 w-3" />
+              Awake
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                cycleAudioOutput();
+                setQuickMenuOpen(false);
+              }}
+              className="island-focus-ring inline-flex cursor-pointer items-center gap-1 rounded-full px-2 py-1 text-[10.5px] font-semibold text-[var(--island-text-primary)] transition-colors hover:bg-[var(--island-surface-hover)]"
+              title="Cycle Audio Output"
+            >
+              <Headphones className="h-3 w-3" />
+              Audio
+            </button>
+            {audio.hasMic && (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  handleToggleMicMute();
+                  setQuickMenuOpen(false);
+                }}
+                className="island-focus-ring inline-flex cursor-pointer items-center gap-1 rounded-full px-2 py-1 text-[10.5px] font-semibold transition-colors hover:bg-[var(--island-surface-hover)]"
+                style={{
+                  color: audio.micMuted ? "var(--island-danger)" : "var(--island-text-primary)",
+                }}
+                title="Toggle Microphone Mute"
+              >
+                {audio.micMuted ? <MicOff className="h-3 w-3" /> : <Mic className="h-3 w-3" />}
+                Mic
+              </button>
+            )}
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setQuickMenuOpen(false);
+                setPinned(true);
+              }}
+              className="island-focus-ring inline-flex cursor-pointer items-center gap-1 rounded-full px-2 py-1 text-[10.5px] font-semibold text-[var(--island-text-primary)] transition-colors hover:bg-[var(--island-surface-hover)]"
+              title="Pin Hub Open"
+            >
+              <Pin className="h-3 w-3" />
+              Pin
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setQuickMenuOpen(false);
+                setActiveTab("settings");
+                setPinned(true);
+              }}
+              className="island-focus-ring inline-flex cursor-pointer items-center gap-1 rounded-full px-2 py-1 text-[10.5px] font-semibold text-[var(--island-text-primary)] transition-colors hover:bg-[var(--island-surface-hover)]"
+              title="Open Settings"
+            >
+              <Settings className="h-3 w-3" />
+            </button>
+          </div>
+        )}
 
         {/* Live Album-Tinted Audio-Reactive Bottom Liquid Wave */}
         {waveActive && (

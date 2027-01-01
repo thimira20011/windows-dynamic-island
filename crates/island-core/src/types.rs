@@ -424,6 +424,12 @@ pub struct IslandSettings {
     /// Customizable global hotkeys for Area Screenshot, OCR, Mic Mute, and Clipboard Vault.
     #[serde(default)]
     pub tool_hotkeys: ToolHotkeys,
+    /// Automatically engage Keep Awake while presentation, meeting, or streaming apps are active.
+    #[serde(default)]
+    pub auto_keep_awake_apps: bool,
+    /// Optional read-only `https://` `.ics` calendar feed URL for meeting countdown pill alerts.
+    #[serde(default)]
+    pub calendar_ics_url: Option<String>,
 }
 
 const fn default_scale() -> f32 {
@@ -512,6 +518,8 @@ impl Default for IslandSettings {
             home_tiles: default_home_tiles(),
             clipboard_retention_hours: None,
             tool_hotkeys: ToolHotkeys::default(),
+            auto_keep_awake_apps: false,
+            calendar_ics_url: None,
         }
     }
 }
@@ -553,6 +561,10 @@ impl IslandSettings {
         self.clipboard_retention_hours =
             sanitize_clipboard_retention(self.clipboard_retention_hours);
         self.tool_hotkeys = self.tool_hotkeys.sanitized();
+        self.calendar_ics_url = self
+            .calendar_ics_url
+            .as_deref()
+            .and_then(crate::calendar::validate_ics_url);
         self
     }
 }
@@ -873,12 +885,110 @@ impl HitRect {
 #[serde(rename_all = "camelCase")]
 pub struct KeepAwakeSnapshot {
     pub active: bool,
-    /// Optional preset duration in minutes (`None` = indefinite).
+    /// Optional preset duration in minutes (`None` = indefinite or auto-rule).
     pub duration_mins: Option<u32>,
     /// Epoch milliseconds when timed Keep Awake automatically expires (`None` = indefinite or off).
     pub ends_at_ms: Option<i64>,
     /// Remaining seconds for timed Keep Awake (`None` = indefinite or off).
     pub remaining_secs: Option<u64>,
+    /// Friendly name of the foreground app engaging Auto Keep Awake (`None` when manual or off).
+    #[serde(default)]
+    pub auto_app: Option<String>,
+}
+
+/// Identifies presentation, meeting, and streaming executables eligible for Auto Keep Awake.
+#[must_use]
+pub fn is_keep_awake_app_exe(exe_lower: &str) -> Option<&'static str> {
+    match exe_lower {
+        "powerpnt.exe" => Some("PowerPoint"),
+        "obs64.exe" | "obs32.exe" => Some("OBS Studio"),
+        "zoom.exe" => Some("Zoom"),
+        "ms-teams.exe" | "teams.exe" => Some("Teams"),
+        "webex.exe" | "ciscocollabhost.exe" => Some("Webex"),
+        "vlc.exe" => Some("VLC"),
+        "mpv.exe" => Some("mpv"),
+        _ => None,
+    }
+}
+
+/// Decodes a Windows `DEV_BROADCAST_VOLUME.dbcv_unitmask` bitmask into drive letters (`'A'..='Z'`).
+#[must_use]
+pub fn decode_volume_drive_letters(unit_mask: u32) -> Vec<char> {
+    let mut out = Vec::new();
+    for bit in 0..26u32 {
+        if (unit_mask & (1u32 << bit)) != 0 {
+            out.push((b'A' + bit as u8) as char);
+        }
+    }
+    out
+}
+
+/// Pinned dock app metadata exported in a portable JSON profile backup (no binary icons).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupPinnedApp {
+    pub name: String,
+    pub target_path: String,
+}
+
+/// Portable JSON backup of non-sensitive user preferences and pinned dock apps (excludes DPAPI keys,
+/// clipboard history, and notes).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfileBackup {
+    pub version: u32,
+    pub settings: IslandSettings,
+    #[serde(default)]
+    pub pinned_apps: Vec<BackupPinnedApp>,
+}
+
+impl ProfileBackup {
+    pub const CURRENT_VERSION: u32 = 1;
+    pub const MAX_JSON_BYTES: usize = 512 * 1024;
+
+    /// Serializes a sanitized profile backup to pretty-printed JSON.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`serde_json::Error`] if serialization fails.
+    pub fn to_json_pretty(&self) -> std::result::Result<String, serde_json::Error> {
+        let clean = Self {
+            version: Self::CURRENT_VERSION,
+            settings: self.settings.clone().sanitized(),
+            pinned_apps: self.pinned_apps.iter().take(24).cloned().collect(),
+        };
+        serde_json::to_string_pretty(&clean)
+    }
+
+    /// Parses and sanitizes a JSON backup string, rejecting oversized payloads or unknown versions.
+    ///
+    /// # Errors
+    ///
+    /// Returns a human-readable validation error if the backup is invalid.
+    pub fn from_json(raw: &str) -> std::result::Result<Self, String> {
+        if raw.len() > Self::MAX_JSON_BYTES {
+            return Err("Backup file exceeds 512 KB size limit".into());
+        }
+        let mut parsed: Self =
+            serde_json::from_str(raw).map_err(|e| format!("Invalid backup JSON: {e}"))?;
+        if parsed.version == 0 || parsed.version > Self::CURRENT_VERSION {
+            return Err(format!(
+                "Unsupported backup schema version {}",
+                parsed.version
+            ));
+        }
+        parsed.settings = parsed.settings.sanitized();
+        parsed.pinned_apps.truncate(24);
+        parsed.pinned_apps.retain(|a| {
+            let p = a.target_path.trim();
+            !a.name.trim().is_empty()
+                && !p.is_empty()
+                && !p.starts_with(r"\\")
+                && !p.starts_with("//")
+                && !p.contains("://")
+        });
+        Ok(parsed)
+    }
 }
 
 /// Pure cycling helper returning the index of the next WASAPI output device to activate.
@@ -1295,6 +1405,56 @@ mod tests {
     fn media_command_seek_deserializes_camel_case_position_secs() -> serde_json::Result<()> {
         let cmd: MediaCommand = serde_json::from_str(r#"{"action":"seek","positionSecs":95}"#)?;
         assert_eq!(cmd, MediaCommand::Seek { position_secs: 95 });
+        Ok(())
+    }
+
+    #[test]
+    fn decodes_volume_drive_mask_and_matches_keep_awake_apps() {
+        // Bit 4 = 'E', Bit 6 = 'G'
+        assert_eq!(
+            decode_volume_drive_letters((1 << 4) | (1 << 6)),
+            vec!['E', 'G']
+        );
+        assert!(decode_volume_drive_letters(0).is_empty());
+        assert_eq!(is_keep_awake_app_exe("powerpnt.exe"), Some("PowerPoint"));
+        assert_eq!(is_keep_awake_app_exe("obs64.exe"), Some("OBS Studio"));
+        assert_eq!(is_keep_awake_app_exe("notepad.exe"), None);
+    }
+
+    #[test]
+    fn profile_backup_roundtrips_and_rejects_unsafe_paths_or_unknown_versions() -> Result<(), String>
+    {
+        let backup = ProfileBackup {
+            version: ProfileBackup::CURRENT_VERSION,
+            settings: IslandSettings {
+                scale: 9.0,
+                auto_keep_awake_apps: true,
+                calendar_ics_url: Some("https://example.com/cal.ics".into()),
+                ..Default::default()
+            },
+            pinned_apps: vec![
+                BackupPinnedApp {
+                    name: "Notepad".into(),
+                    target_path: r"C:\Windows\System32\notepad.exe".into(),
+                },
+                BackupPinnedApp {
+                    name: "BadUNC".into(),
+                    target_path: r"\\evil\share\run.exe".into(),
+                },
+            ],
+        };
+        let json = backup.to_json_pretty().map_err(|e| e.to_string())?;
+        let restored = ProfileBackup::from_json(&json)?;
+        assert!((restored.settings.scale - IslandSettings::MAX_SCALE).abs() < f32::EPSILON);
+        assert!(restored.settings.auto_keep_awake_apps);
+        assert_eq!(
+            restored.settings.calendar_ics_url.as_deref(),
+            Some("https://example.com/cal.ics")
+        );
+        assert_eq!(restored.pinned_apps.len(), 1);
+        assert_eq!(restored.pinned_apps[0].name, "Notepad");
+
+        assert!(ProfileBackup::from_json(r#"{"version":99,"settings":{}}"#).is_err());
         Ok(())
     }
 }

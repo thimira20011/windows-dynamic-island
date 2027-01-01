@@ -18,6 +18,7 @@ import {
   type ColorSwatch,
   type CommandAppEntry,
   type HitRect,
+  type ImportBackupResult,
   type IslandSettings,
   type KeepAwakeSnapshot,
   type LyricLine,
@@ -151,6 +152,7 @@ function browserPreviewBootstrap(): BootstrapPayload {
       durationMins: null,
       endsAtMs: null,
       remainingSecs: null,
+      autoApp: null,
     },
     recording: {
       active: false,
@@ -619,6 +621,7 @@ export async function setKeepAwake(
       durationMins: active ? durationMins : null,
       endsAtMs,
       remainingSecs: active && durationMins ? durationMins * 60 : null,
+      autoApp: null,
     };
   }
   return invoke<KeepAwakeSnapshot>("set_keep_awake", { active, durationMins });
@@ -740,8 +743,8 @@ export async function testAiConnection(params: {
 export async function checkForUpdates(): Promise<UpdateInfo> {
   if (!isTauriRuntime()) {
     return {
-      currentVersion: "1.5.1",
-      latestVersion: "1.5.1",
+      currentVersion: "1.6.0",
+      latestVersion: "1.6.0",
       updateAvailable: false,
       installKind: "portable",
       releaseUrl: "https://github.com/thimira20011/windows-dynamic-island/releases",
@@ -763,6 +766,16 @@ export async function installAppUpdate(params: {
   isInstaller: boolean;
 }): Promise<void> {
   return invoke("install_app_update", params);
+}
+
+export async function exportProfileBackup(): Promise<string | null> {
+  if (!isTauriRuntime()) return "windows-dynamic-island-backup.json";
+  return invoke<string | null>("export_profile_backup");
+}
+
+export async function importProfileBackup(): Promise<ImportBackupResult | null> {
+  if (!isTauriRuntime()) return null;
+  return invoke<ImportBackupResult | null>("import_profile_backup");
 }
 
 export async function getMonitors(): Promise<MonitorDescriptor[]> {
@@ -787,7 +800,7 @@ export interface IslandEventHandlers {
   onTelemetryUpdate: (telemetry: SystemTelemetry) => void;
   onClipboardUpdate: (item: ClipboardItem) => void;
   onSettingsUpdate: (settings: IslandSettings) => void;
-  onTrayAction: (action: "togglePin" | "openSettings") => void;
+  onTrayAction: (action: "togglePin" | "openSettings" | "checkUpdates") => void;
   onMediaNotice: (message: string) => void;
   onShelfUpdate: (items: ShelfItem[]) => void;
   onShelfDragHover: (active: boolean) => void;
@@ -833,7 +846,7 @@ export async function subscribeIslandEvents(
     listen<IslandSettings>("island://settings-update", (e) =>
       handlers.onSettingsUpdate(e.payload)
     ),
-    listen<"togglePin" | "openSettings">("island://tray-action", (e) =>
+    listen<"togglePin" | "openSettings" | "checkUpdates">("island://tray-action", (e) =>
       handlers.onTrayAction(e.payload)
     ),
     listen<string>("island://media-notice", (e) => handlers.onMediaNotice(e.payload)),

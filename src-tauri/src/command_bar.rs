@@ -42,6 +42,13 @@ impl CommandIndex {
         }
     }
 
+    /// Frees the cached Start Menu `.lnk` list when idle so unused heap pages return to the OS.
+    pub fn evict_cache(&self) {
+        if let Ok(mut guard) = self.entries.try_lock() {
+            *guard = None;
+        }
+    }
+
     fn ensure_loaded(&self) {
         let needs_scan = self.entries.lock().is_ok_and(|g| g.is_none());
         if needs_scan {

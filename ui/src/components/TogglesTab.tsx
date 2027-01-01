@@ -29,7 +29,9 @@ import { FluidSlider } from "./FluidSlider";
 interface TogglesTabProps {
   audio: AudioState;
   keepAwake: KeepAwakeSnapshot;
+  autoKeepAwakeApps: boolean;
   onSetKeepAwake: (active: boolean, durationMins: number | null) => void;
+  onToggleAutoKeepAwake: (enabled: boolean) => void;
   onToggleMicMute: () => void;
   onNotice: (msg: string) => void;
 }
@@ -43,6 +45,7 @@ const AWAKE_PRESETS: ReadonlyArray<{ mins: number | null; label: string }> = [
 
 function formatAwakeRemaining(snap: KeepAwakeSnapshot): string {
   if (!snap.active) return "Off";
+  if (snap.autoApp) return `Auto · ${snap.autoApp}`;
   if (snap.remainingSecs === null) return "Indefinite";
   const mins = Math.ceil(snap.remainingSecs / 60);
   if (mins >= 60) {
@@ -56,7 +59,9 @@ function formatAwakeRemaining(snap: KeepAwakeSnapshot): string {
 export function TogglesTab({
   audio,
   keepAwake,
+  autoKeepAwakeApps,
   onSetKeepAwake,
+  onToggleAutoKeepAwake,
   onToggleMicMute,
   onNotice,
 }: TogglesTabProps) {
@@ -386,7 +391,8 @@ export function TogglesTab({
 
         <div className="flex shrink-0 items-center gap-1">
           {AWAKE_PRESETS.map(({ mins, label }) => {
-            const selected = keepAwake.active && keepAwake.durationMins === mins;
+            const selected =
+              keepAwake.active && !keepAwake.autoApp && keepAwake.durationMins === mins;
             return (
               <button
                 key={label}
@@ -411,6 +417,23 @@ export function TogglesTab({
               </button>
             );
           })}
+          <button
+            type="button"
+            onClick={() => onToggleAutoKeepAwake(!autoKeepAwakeApps)}
+            className="island-focus-ring cursor-pointer rounded-md px-2 py-1 text-[10px] font-semibold transition-colors"
+            style={{
+              backgroundColor: autoKeepAwakeApps
+                ? "var(--island-badge-ok-bg)"
+                : "var(--island-surface-active)",
+              border: autoKeepAwakeApps
+                ? "1px solid var(--island-badge-ok-border)"
+                : "1px solid transparent",
+              color: autoKeepAwakeApps ? "var(--island-ok)" : "var(--island-text-secondary)",
+            }}
+            title="Auto Keep Awake while PowerPoint, Zoom, Teams, OBS, VLC, or mpv is active"
+          >
+            Auto
+          </button>
         </div>
       </div>
 

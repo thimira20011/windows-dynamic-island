@@ -51,9 +51,11 @@ impl IslandStore {
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
-        // Cap SQLite page cache to ~1 MB, cap WAL file growth to 1 MB, and keep sorts in memory.
-        conn.pragma_update(None, "cache_size", -1024)?;
-        conn.pragma_update(None, "journal_size_limit", 1_048_576_i64)?;
+        // Tight SQLite RAM footprint: 512 KB page cache, 512 KB WAL cap, and disabled mmap so
+        // resident memory stays minimal when collapsed or idle.
+        conn.pragma_update(None, "cache_size", -512)?;
+        conn.pragma_update(None, "journal_size_limit", 524_288_i64)?;
+        conn.pragma_update(None, "mmap_size", 0_i64)?;
         conn.pragma_update(None, "temp_store", "MEMORY")?;
 
         let mut store = Self { conn };

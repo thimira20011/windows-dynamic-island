@@ -22,6 +22,7 @@ pub enum ActivityKey {
     AgentAttention,
     Download,
     TimerRunning,
+    Meeting,
     Media,
     Privacy,
     Vpn,
@@ -58,6 +59,12 @@ pub enum Activity {
         remaining_secs: u64,
         total_secs: u64,
     },
+    Meeting {
+        title: String,
+        starts_in_mins: i64,
+        in_progress: bool,
+        join_url: Option<String>,
+    },
     Media {
         title: String,
         artist: String,
@@ -90,6 +97,10 @@ impl Activity {
                 ..
             } => 90,
             Self::Download { .. } => 80,
+            Self::Meeting {
+                in_progress: true, ..
+            } => 72,
+            Self::Meeting { starts_in_mins, .. } if *starts_in_mins <= 5 => 72,
             Self::TimerRunning { .. } => 70,
             Self::AgentAttention {
                 waiting_approval: false,
@@ -98,6 +109,7 @@ impl Activity {
             Self::Media {
                 is_playing: true, ..
             } => 60,
+            Self::Meeting { .. } => 58,
             Self::Privacy { .. } => 55,
             Self::Media {
                 is_playing: false, ..
@@ -245,6 +257,17 @@ mod tests {
         })?;
         assert_eq!(media["isPlaying"], true);
         assert_eq!(media["accentHex"], "#e85d75");
+
+        let meeting = serde_json::to_value(Activity::Meeting {
+            title: "Standup".into(),
+            starts_in_mins: 5,
+            in_progress: false,
+            join_url: Some("https://meet.google.com/abc-defg-hij".into()),
+        })?;
+        assert_eq!(meeting["kind"], "meeting");
+        assert_eq!(meeting["startsInMins"], 5);
+        assert_eq!(meeting["inProgress"], false);
+        assert_eq!(meeting["joinUrl"], "https://meet.google.com/abc-defg-hij");
 
         Ok(())
     }
